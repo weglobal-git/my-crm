@@ -57,6 +57,8 @@ model User {
   sentNotifications     Notification[]           @relation("SentNotifications")
   opportunities         Opportunity[]            @relation("OpportunityOwner")
   quotations            Quotation[]              @relation("QuotationCreator")
+  ownedQuotations       Quotation[]              @relation("QuotationSalesOwner")
+  createdProductAliases QuotationProductAlias[]  @relation("QuotationAliasCreator")
   sessions              Session[]
   departments           Department[]             @relation("DepartmentToUser")
   teamOpportunities     Opportunity[]            @relation("OpportunityTeam")
@@ -166,9 +168,10 @@ model Company {
   contacts      Contact[]
   opportunities Opportunity[]
   quotations    Quotation[]
-  addresses     CompanyAddress[]
-  logs          CompanyLog[]
-  saleTargets   CompanySaleTarget[]
+  addresses      CompanyAddress[]
+  logs           CompanyLog[]
+  saleTargets    CompanySaleTarget[]
+  productAliases QuotationProductAlias[]
 
   @@index([status])
   @@index([starRating])
@@ -237,6 +240,7 @@ model Contact {
   company           Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
   department        Department?   @relation(fields: [departmentId], references: [id])
   logs              ContactLog[]
+  quotations        Quotation[]   @relation("QuotationContact")
 
   @@index([companyId])
   @@index([departmentId])
@@ -463,6 +467,7 @@ model Product {
   updatedAt        DateTime         @updatedAt
 
   variants         ProductVariant[]
+  aiAliases        QuotationProductAlias[]
 
   @@index([status])
   @@index([starRating])
@@ -521,6 +526,7 @@ model ProductVariant {
 
   customPrices      CompanyPrice[]
   quotationItems    QuotationItem[]
+  aiAliases         QuotationProductAlias[]
 
   @@index([productId])
   @@index([order])
@@ -530,51 +536,154 @@ model ProductVariant {
 }
 
 model CompanyPrice {
-  id        String         @id @default(cuid())
-  price     Float
-  variantId String
-  companyId String
-  company   Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  id                String         @id @default(cuid())
+  price             Float
+  currency          String         @default("THB")
+  updatedAt         DateTime       @default(now()) @updatedAt
+  sourceQuotationId String?
+  variantId         String
+  companyId         String
+  company           Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  variant           ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  sourceQuotation   Quotation?     @relation("CompanyPriceSourceQuotation", fields: [sourceQuotationId], references: [id], onDelete: SetNull)
 
   @@unique([variantId, companyId])
   @@index([companyId])
+  @@index([sourceQuotationId])
 }
 
 model Quotation {
-  id            String          @id @default(cuid())
-  quoteNumber   String          @unique
-  status        QuoteStatus     @default(DRAFT)
-  totalAmount   Float           @default(0)
-  totalWeight   Float           @default(0)
-  totalCBM      Float           @default(0)
-  companyId     String
-  opportunityId String?
-  creatorId     String
-  validUntil    DateTime?
-  createdAt     DateTime        @default(now())
-  updatedAt     DateTime        @updatedAt
-  company       Company         @relation(fields: [companyId], references: [id])
-  creator       User            @relation("QuotationCreator", fields: [creatorId], references: [id])
-  opportunity   Opportunity?    @relation(fields: [opportunityId], references: [id])
-  items         QuotationItem[]
+  id                  String          @id @default(cuid())
+  quoteNumber         String          @unique
+  documentType        String          @default("QUOTATION")
+  documentDate        DateTime?
+  title               String?
+  status              QuoteStatus     @default(DRAFT)
+  currency            String          @default("THB")
+  exchangeRate        Float?
+  incoterm            String?         @default("FACTORY EX-WORK")
+  shippedFrom         String?         @default("Bangkok, Thailand")
+  shippedTo           String?
+  preparedBy          String?
+  countryOfOrigin     String?         @default("Thailand")
+  shippingMark        String?
+  paymentTerm         String?
+  note                String?         @db.Text
+  discountType        String?         @default("NONE")
+  discountValue       Float           @default(0)
+  discountLabel       String?
+  discountAmount      Float           @default(0)
+  vatRate             Float           @default(0)
+  vatAmount           Float           @default(0)
+  subtotalAmount      Float           @default(0)
+  includeOrderQty     Boolean         @default(false)
+  totalCartons        Int             @default(0)
+  totalPieces         Int             @default(0)
+  totalAmount         Float           @default(0)
+  totalNetWeight      Float           @default(0)
+  totalWeight         Float           @default(0)
+  totalCBM            Float           @default(0)
+  customerSnapshot    Json?
+  bankAccountSnapshot Json?
+  importantNotes      Json?
+  layoutOptions       Json?
+  companyId           String
+  contactId           String?
+  opportunityId       String?
+  creatorId           String
+  salesOwnerId        String?
+  revisionOfId        String?
+  validUntil          DateTime?
+  sentAt              DateTime?
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+  company             Company         @relation(fields: [companyId], references: [id])
+  contact             Contact?        @relation("QuotationContact", fields: [contactId], references: [id], onDelete: SetNull)
+  creator             User            @relation("QuotationCreator", fields: [creatorId], references: [id])
+  salesOwner          User?           @relation("QuotationSalesOwner", fields: [salesOwnerId], references: [id], onDelete: SetNull)
+  opportunity         Opportunity?    @relation(fields: [opportunityId], references: [id])
+  revisionOf          Quotation?      @relation("QuotationRevisions", fields: [revisionOfId], references: [id], onDelete: SetNull)
+  revisions           Quotation[]     @relation("QuotationRevisions")
+  sourcedCompanyPrices CompanyPrice[] @relation("CompanyPriceSourceQuotation")
+  items               QuotationItem[]
+
+  @@index([companyId, createdAt(sort: Desc)])
+  @@index([contactId])
+  @@index([creatorId, createdAt(sort: Desc)])
+  @@index([salesOwnerId, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+  @@index([documentType, createdAt(sort: Desc)])
+  @@index([createdAt(sort: Desc)])
+  @@index([revisionOfId])
 }
 
 model QuotationItem {
-  id          String         @id @default(cuid())
-  quantity    Int
-  unitPrice   Float
-  discount    Float          @default(0)
-  totalPrice  Float
-  totalWeight Float?
-  totalCBM    Float?
-  quotationId String
-  variantId   String
-  variant     ProductVariant @relation(fields: [variantId], references: [id])
-  quotation   Quotation      @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  id                      String          @id @default(cuid())
+  sortOrder               Int             @default(0)
+  itemType                String          @default("PRODUCT")
+  freeKeyCategory         String?
+  quantity                Int             @default(0)
+  units                   Int             @default(0)
+  unitPrice               Float
+  discount                Float           @default(0)
+  totalPrice              Float           @default(0)
+  totalNetWeight          Float?
+  totalWeight             Float?
+  totalCBM                Float?
+  productId               String?
+  productNameSnapshot     String          @default("")
+  formulaNameSnapshot     String?
+  thaiDescriptionSnapshot String?         @db.Text
+  brandSnapshot           String?
+  categorySnapshot        String?
+  imageUrlSnapshot        String?         @db.Text
+  websiteUrlSnapshot      String?         @db.Text
+  formulasSnapshot        String[]        @default([])
+  hsCodeSnapshot          String?
+  cartonQtySnapshot       Int?
+  netWeightSnapshot       Float?
+  cartonGwSnapshot        Float?
+  cartonDimSnapshot       String?
+  cbmSnapshot             Float?
+  stepTiersSnapshot       Json?
+  isManualPrice           Boolean         @default(false)
+  quotationId             String
+  variantId               String?
+  variant                 ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  quotation               Quotation       @relation(fields: [quotationId], references: [id], onDelete: Cascade)
 
   @@index([quotationId])
   @@index([variantId])
+  @@index([productId])
+}
+
+model QuotationProductAlias {
+  id               String          @id @default(cuid())
+  scopeKey         String          @default("GLOBAL") // "GLOBAL" or Company.id
+  normalizedPhrase String
+  rawExamples      Json?
+  productId        String
+  variantId        String?
+  companyId        String?
+  defaultUnitType  String?         // "CARTON" | "UNIT"
+  usageCount       Int             @default(1)
+  rejectCount      Int             @default(0)
+  createdById      String?
+  lastUsedAt       DateTime        @default(now())
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  product          Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant          ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  company          Company?        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  createdBy        User?           @relation("QuotationAliasCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([scopeKey, normalizedPhrase])
+  @@index([normalizedPhrase])
+  @@index([companyId])
+  @@index([productId])
+  @@index([variantId])
+  @@index([lastUsedAt(sort: Desc)])
 }
 
 enum Role {

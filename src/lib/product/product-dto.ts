@@ -24,6 +24,7 @@ export interface ProductListItemDTO {
   maxPrice: number;
   primaryImageUrl: string | null;
   formulas: string[];
+  availableFormulas?: string[];
   createdAt: string;
   updatedAt: string;
   revision: string;
@@ -182,6 +183,93 @@ export function getProductFilterKey(params: ProductFilterParams): string {
     `ps:${params.pageSize || 20}`,
   ];
   return parts.join("|");
+}
+
+export function isVariantInStock(
+  variant: { status?: ProductStatus | null } | null | undefined
+): boolean {
+  if (!variant) return false;
+  return (variant.status ?? ProductStatus.AVAILABLE) === ProductStatus.AVAILABLE;
+}
+
+export interface CatalogPrintVariantSummary {
+  inStockVariants: ProductVariantDTO[];
+  primaryVariant: ProductVariantDTO | null;
+  formulaList: string[];
+  formulaCount: number;
+  formulaNames: string;
+}
+
+/**
+ * Resolves the printable variants and formula summary for catalog PDF/CSV output.
+ * Out of Stock (UNAVAILABLE) variants are excluded because they are no longer produced.
+ */
+export function resolveCatalogPrintProductVariants(
+  sp: Pick<ProductListItemDTO, "formulas" | "availableFormulas" | "status">,
+  dp?: Pick<ProductOverviewDTO, "variants"> | null
+): CatalogPrintVariantSummary {
+  const allVariants = dp?.variants ?? [];
+
+  if (dp && allVariants.length > 0) {
+    const inStockVariants = allVariants.filter(isVariantInStock);
+    const primaryVariant =
+      inStockVariants.find((v) => v.isDefault) ||
+      inStockVariants[0] ||
+      allVariants.find((v) => v.isDefault) ||
+      allVariants[0] ||
+      null;
+
+    if (inStockVariants.length === 0) {
+      return {
+        inStockVariants: [],
+        primaryVariant,
+        formulaList: [],
+        formulaCount: 0,
+        formulaNames: "",
+      };
+    }
+
+    const formulaList = inStockVariants
+      .map((v) => v.formula?.trim() || "")
+      .filter((f): f is string => Boolean(f));
+
+    return {
+      inStockVariants,
+      primaryVariant,
+      formulaList,
+      formulaCount: formulaList.length > 0 ? formulaList.length : inStockVariants.length,
+      formulaNames: formulaList.length > 0 ? formulaList.join(", ") : "Standard",
+    };
+  }
+
+  const rawFallback =
+    sp.availableFormulas !== undefined
+      ? sp.availableFormulas
+      : sp.status === ProductStatus.UNAVAILABLE
+      ? []
+      : sp.formulas || [];
+  const formulaList = rawFallback
+    .map((f) => f.trim())
+    .filter((f): f is string => Boolean(f));
+
+  if (formulaList.length > 0) {
+    return {
+      inStockVariants: [],
+      primaryVariant: null,
+      formulaList,
+      formulaCount: formulaList.length,
+      formulaNames: formulaList.join(", "),
+    };
+  }
+
+  const isUnavailableProduct = sp.status === ProductStatus.UNAVAILABLE;
+  return {
+    inStockVariants: [],
+    primaryVariant: null,
+    formulaList: [],
+    formulaCount: isUnavailableProduct ? 0 : 1,
+    formulaNames: isUnavailableProduct ? "" : "Standard",
+  };
 }
 
 export function getProductOverviewKey(productId: string): [string, string] {

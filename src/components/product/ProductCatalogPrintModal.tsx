@@ -1,6 +1,9 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo } from "react";
+import Link from "next/link";
+import { useSession } from "next-auth/react";
+import { QuoteStatus } from "@prisma/client";
 import {
   X,
   Printer,
@@ -23,6 +26,12 @@ import {
   FileSpreadsheet,
   FolderTree,
   Flame,
+  Save,
+  ExternalLink,
+  AlertCircle,
+  AlertTriangle,
+  RefreshCw,
+  Loader2,
 } from "lucide-react";
 import {
   ProductListItemDTO,
@@ -30,10 +39,20 @@ import {
   parsePriceConditions,
   calculateTierPrice,
   PriceStepTier,
+  resolveCatalogPrintProductVariants,
 } from "@/lib/product/product-dto";
 import { getBatchProductOverviews } from "@/lib/actions/product";
+import {
+  QuotationDetailDTO,
+  RequoteSeed,
+} from "@/lib/quotation/quotation-dto";
 import { getOptimizedCloudinaryUrl } from "@/lib/utils";
 import { SBHeader } from "@/components/common/SBHeader";
+import { QuotationFormalDocument } from "@/components/quotation/QuotationFormalDocument";
+import { QuotationSidebarControls } from "@/components/quotation/QuotationSidebarControls";
+import { QuotationFgProductPicker } from "@/components/quotation/QuotationFgProductPicker";
+import { QuotationAiQuickQuoteModal } from "@/components/quotation/QuotationAiQuickQuoteModal";
+import { useFormalQuotationComposer } from "@/components/quotation/useFormalQuotationComposer";
 
 interface ProductCatalogPrintModalProps {
   isOpen: boolean;
@@ -43,6 +62,11 @@ interface ProductCatalogPrintModalProps {
   availableCategories?: { id?: string; category: string; count: number; order?: number; isDefault?: boolean }[];
   availableBrands?: { id?: string; brand: string; count: number; order?: number; isDefault?: boolean }[];
   isExplicitSelection?: boolean;
+  initialMode?: "catalog" | "quotation";
+  initialOpenAiQuickQuote?: boolean;
+  initialOverviews?: ProductOverviewDTO[];
+  initialQuotationSeed?: RequoteSeed | null;
+  onQuotationSaved?: (quotation: QuotationDetailDTO) => void;
 }
 
 // Concentric circle bullet matching the user screenshot exactly
@@ -201,12 +225,34 @@ export function ProductCatalogPrintModal({
   availableCategories = [],
   availableBrands = [],
   isExplicitSelection = false,
+  initialMode,
+  initialOpenAiQuickQuote = false,
+  initialOverviews,
+  initialQuotationSeed = null,
+  onQuotationSaved,
 }: ProductCatalogPrintModalProps) {
+  const { data: session } = useSession();
+  const preparedByName = session?.user?.name || session?.user?.email || "SB Interlab Sales";
+
   // Direct selected products passed from the main product list
   const effectiveSelectedProducts = selectedProducts;
 
+  // Document Mode: Catalog vs Formal Quotation
+  const [docMode, setDocMode] = useState<"catalog" | "quotation">(
+    initialMode || (initialQuotationSeed || initialOpenAiQuickQuote ? "quotation" : "catalog")
+  );
+  const [isAiQuickQuoteOpen, setIsAiQuickQuoteOpen] = useState<boolean>(
+    Boolean(initialOpenAiQuickQuote)
+  );
+
   // Details cache fetched from server
-  const [detailsCache, setDetailsCache] = useState<Record<string, ProductOverviewDTO>>({});
+  const [detailsCache, setDetailsCache] = useState<Record<string, ProductOverviewDTO>>(() => {
+    const initial: Record<string, ProductOverviewDTO> = {};
+    (initialOverviews || []).forEach((dp) => {
+      initial[dp.id] = dp;
+    });
+    return initial;
+  });
   const [isLoading, setIsLoading] = useState(false);
 
   // Specification Filters (Toggles)
@@ -222,7 +268,7 @@ export function ProductCatalogPrintModal({
 
   // Pricing Filters (Toggles)
   const [showExportPrice, setShowExportPrice] = useState(true);
-  const [showStepPrice, setShowStepPrice] = useState(false);
+  const [showStepPrice, setShowStepPrice] = useState(true);
   const [maxSteps, setMaxSteps] = useState<number | "all">("all");
   const [showOnlyStep, setShowOnlyStep] = useState<number | null>(null);
   const [showExclusiveDistributor, setShowExclusiveDistributor] = useState(false);
@@ -232,15 +278,15 @@ export function ProductCatalogPrintModal({
   const [showDocFooter, setShowDocFooter] = useState(true);
 
   // Layout Style: "grid" vs "list"
-  const [layoutMode, setLayoutMode] = useState<"grid" | "list">("grid");
+  const [layoutMode, setLayoutMode] = useState<"grid" | "list">("list");
 
   // Sort State: "type" | "brand" | "default"
   const [sortBy, setSortBy] = useState<"type" | "brand" | "default">("type");
 
   // Group by Category Toggle
-  const [groupByCategory, setGroupByCategory] = useState(false);
+  const [groupByCategory, setGroupByCategory] = useState(true);
 
-  // Pricing Mode: Auto vs Manual Overrides
+  // Pricing Mode: Auto vs Manual Overrides (Catalog mode)
   const [pricingMode, setPricingMode] = useState<"auto" | "manual">("auto");
   const [manualOverrides, setManualOverrides] = useState<
     Record<
@@ -254,6 +300,67 @@ export function ProductCatalogPrintModal({
       >
     >
   >({});
+
+  // Ensure full overview (variants/weights/step prices) is loaded for any dynamically added FG product
+  const ensureProductOverview = React.useCallback(
+    async (productId: string): Promise<ProductOverviewDTO | null> => {
+      if (!productId) return null;
+      if (detailsCache[productId]) return detailsCache[productId];
+      try {
+        const res = await getBatchProductOverviews([productId]);
+        if (res && res.length > 0) {
+          setDetailsCache((prev) => {
+            const next = { ...prev };
+            res.forEach((dp) => {
+              next[dp.id] = dp;
+            });
+            return next;
+          });
+          return res.find((dp) => dp.id === productId) || res[0] || null;
+        }
+      } catch (err) {
+        console.error("Failed to fetch overview for added FG product:", err);
+      }
+      return null;
+    },
+    [detailsCache]
+  );
+
+  // Formal Quotation / Invoice / Packing List Composer (isolated feature hook)
+  const quotationComposer = useFormalQuotationComposer({
+    isActive: isOpen && docMode === "quotation",
+    selectedProducts: effectiveSelectedProducts,
+    allProducts,
+    detailsCache,
+    onEnsureProductOverview: ensureProductOverview,
+    preparedByDefault: preparedByName,
+    preparedByUserId: session?.user?.id || null,
+    initialQuotationSeed,
+    onQuotationSaved,
+  });
+
+  // Unsaved quotation close confirmation guard
+  const [showUnsavedCloseConfirm, setShowUnsavedCloseConfirm] = useState(false);
+
+  const requestClose = React.useCallback(() => {
+    if (docMode === "quotation" && quotationComposer.hasUnsavedWork) {
+      setShowUnsavedCloseConfirm(true);
+      return;
+    }
+    onClose();
+  }, [docMode, quotationComposer.hasUnsavedWork, onClose]);
+
+  useEffect(() => {
+    if (!isOpen || docMode !== "quotation" || !quotationComposer.hasUnsavedWork) {
+      return;
+    }
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [isOpen, docMode, quotationComposer.hasUnsavedWork]);
 
   // Fetch missing product details reactively
   useEffect(() => {
@@ -407,7 +514,7 @@ export function ProductCatalogPrintModal({
     return pages;
   }, [sortedProducts, pageSize, groupByCategory, groupedCategoryList]);
 
-  // Print Action
+  // Print Action (Catalog mode direct print)
   const handlePrint = () => {
     window.print();
   };
@@ -542,10 +649,13 @@ export function ProductCatalogPrintModal({
       : sortedProducts;
 
     exportTargetProducts.forEach(({ sp, dp }) => {
-      const variants = dp?.variants || [];
-      const fallbackFormulas = sp.formulas || [];
+      const { inStockVariants, primaryVariant, formulaList } =
+        resolveCatalogPrintProductVariants(sp, dp);
+      const hasLoadedVariants = Boolean(dp && dp.variants.length > 0);
 
       const grossWeight =
+        primaryVariant?.cartonGrossWeight ??
+        dp?.cartonGrossWeight ??
         dp?.variants?.[0]?.cartonGrossWeight ??
         sp.cartonGrossWeight ??
         sp.minGrossWeight ??
@@ -559,8 +669,8 @@ export function ProductCatalogPrintModal({
       const cartons20ft = numericCbm > 0 ? Math.floor(28 / numericCbm) : "";
       const cartons40ft = numericCbm > 0 ? Math.floor(58 / numericCbm) : "";
 
-      if (variants.length > 0) {
-        variants.forEach((v) => {
+      if (hasLoadedVariants) {
+        inStockVariants.forEach((v) => {
           const vOverride = manualOverrides[sp.id]?.[v.id];
           const exportPrice =
             pricingMode === "manual" && vOverride?.exportPrice !== undefined
@@ -617,14 +727,14 @@ export function ProductCatalogPrintModal({
               numericCbm > 0 ? numericCbm.toFixed(4) : "",
               cartons20ft,
               cartons40ft,
-              sp.status || "AVAILABLE",
+              v.status || sp.status || "AVAILABLE",
             ]
               .map(escapeCsv)
               .join(",")
           );
         });
-      } else if (fallbackFormulas.length > 0) {
-        fallbackFormulas.forEach((formulaName) => {
+      } else if (formulaList.length > 0) {
+        formulaList.forEach((formulaName) => {
           const vOverride = manualOverrides[sp.id]?.["default"];
           const exportPrice =
             pricingMode === "manual" && vOverride?.exportPrice !== undefined
@@ -657,7 +767,7 @@ export function ProductCatalogPrintModal({
               .join(",")
           );
         });
-      } else {
+      } else if (sp.status !== "UNAVAILABLE") {
         const vOverride = manualOverrides[sp.id]?.["default"];
         const exportPrice =
           pricingMode === "manual" && vOverride?.exportPrice !== undefined
@@ -715,7 +825,9 @@ export function ProductCatalogPrintModal({
       className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-6 overflow-y-auto"
     >
       {/* High-Fidelity Print Stylesheet */}
-      <style jsx global>{`
+      <style
+        dangerouslySetInnerHTML={{
+          __html: `
         input.print-manual-input::-webkit-outer-spin-button,
         input.print-manual-input::-webkit-inner-spin-button {
           -webkit-appearance: none;
@@ -726,11 +838,11 @@ export function ProductCatalogPrintModal({
           appearance: textfield;
           field-sizing: content;
         }
+        @page {
+          size: A4 portrait;
+          margin: 10mm 0;
+        }
         @media print {
-          @page {
-            size: A4 portrait;
-            margin: 8mm;
-          }
           body {
             background: white !important;
             color: #0f172a !important;
@@ -759,6 +871,7 @@ export function ProductCatalogPrintModal({
             position: static !important;
             width: 100% !important;
             max-width: 100% !important;
+            height: auto !important;
             max-height: none !important;
             overflow: visible !important;
             box-shadow: none !important;
@@ -787,9 +900,13 @@ export function ProductCatalogPrintModal({
           #catalog-print-container {
             position: static !important;
             width: 100% !important;
+            box-sizing: border-box !important;
             background: transparent !important;
             color: #0f172a !important;
-            padding: 0 !important;
+            padding-top: 0 !important;
+            padding-bottom: 0 !important;
+            padding-left: 10mm !important;
+            padding-right: 10mm !important;
             border: none !important;
             box-shadow: none !important;
           }
@@ -798,8 +915,9 @@ export function ProductCatalogPrintModal({
           }
           .catalog-page {
             width: 100% !important;
-            height: 275mm !important;
-            max-height: 275mm !important;
+            box-sizing: border-box !important;
+            height: 274mm !important;
+            max-height: 274mm !important;
             page-break-after: always !important;
             break-after: page !important;
             margin: 0 !important;
@@ -859,11 +977,54 @@ export function ProductCatalogPrintModal({
             font-weight: inherit !important;
             color: inherit !important;
           }
+          #catalog-print-overlay header.sb-header {
+            display: block !important;
+            visibility: visible !important;
+          }
+          #catalog-print-overlay .formal-quotation-sheet header.sb-header {
+            display: flex !important;
+            visibility: visible !important;
+          }
+          .catalog-list-sheet,
+          .formal-quotation-sheet {
+            width: 100% !important;
+            max-width: 100% !important;
+            box-sizing: border-box !important;
+            border: none !important;
+            border-radius: 0 !important;
+            padding: 2mm 0 !important;
+            margin: 0 !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+          .formal-quotation-sheet thead {
+            display: table-header-group !important;
+          }
+          .formal-quotation-sheet tfoot {
+            display: table-row-group !important;
+          }
+          .formal-doc-row {
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
+          }
+          .formal-quotation-sheet input,
+          .formal-quotation-sheet textarea,
+          .formal-quotation-sheet select {
+            border: none !important;
+            background: transparent !important;
+            box-shadow: none !important;
+            outline: none !important;
+            appearance: none !important;
+            font-size: inherit !important;
+            line-height: inherit !important;
+          }
           .print-hidden {
             display: none !important;
           }
         }
-      `}</style>
+      `,
+        }}
+      />
 
       {/* Modal Container: Full-height sleek layout without top bar clutter */}
       <div
@@ -874,21 +1035,115 @@ export function ProductCatalogPrintModal({
         <div className="print-flex-container flex-1 min-h-0 flex flex-row overflow-hidden">
           {/* Left Sidebar: Options + Sticky Bottom Export */}
           <aside className="w-72 sm:w-80 shrink-0 bg-[#202123] border-r border-[#353638] flex flex-col h-full print-hidden select-none">
-            {/* Sidebar Top: Header Title & Count */}
-            <div className="p-3 border-b border-[#353638] flex items-center justify-between gap-2 shrink-0 bg-[#252627]">
-              <div className="flex items-center gap-2">
-                <SlidersHorizontal className="w-4 h-4 text-[#C7F33C]" />
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-200">
-                  Catalog Options
+            {/* Sidebar Top: Header Title & Count + Mode Switch */}
+            <div className="p-3 border-b border-[#353638] space-y-2.5 shrink-0 bg-[#252627]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 text-[#C7F33C]" />
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                    {docMode === "quotation" ? "Quotation Builder" : "Catalog Options"}
+                  </span>
+                </div>
+                <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-[#C7F33C]/15 text-[#C7F33C] border border-[#C7F33C]/30 tabular-nums">
+                  {docMode === "quotation"
+                    ? `${quotationComposer.rowCount} rows`
+                    : `${effectiveSelectedProducts.length} items`}
                 </span>
               </div>
-              <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-[#C7F33C]/15 text-[#C7F33C] border border-[#C7F33C]/30 tabular-nums">
-                {effectiveSelectedProducts.length} items
-              </span>
+
+              {/* 1-Click Mode Switch: Catalog vs Formal Quotation */}
+              <div className="grid grid-cols-2 gap-1 p-1 bg-[#18191A] rounded-xl border border-[#353638]">
+                <button
+                  type="button"
+                  onClick={() => setDocMode("catalog")}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    docMode === "catalog"
+                      ? "bg-[#C7F33C] text-black font-bold"
+                      : "text-slate-400 hover:text-white hover:bg-[#353638]"
+                  }`}
+                >
+                  <Package className="w-3.5 h-3.5" />
+                  <span>Catalog</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDocMode("quotation")}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    docMode === "quotation"
+                      ? "bg-[#C7F33C] text-black font-bold"
+                      : "text-slate-400 hover:text-white hover:bg-[#353638]"
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Quotation</span>
+                </button>
+              </div>
             </div>
 
             {/* Sidebar Options Area (Scrollable) */}
             <div className="flex-1 overflow-y-auto p-3.5 space-y-4 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
+              {docMode === "quotation" ? (
+                <QuotationSidebarControls
+                  revisionOfQuoteNumber={initialQuotationSeed?.revisionOfQuoteNumber || null}
+                  documentType={quotationComposer.documentType}
+                  documentNumber={quotationComposer.documentNumber}
+                  isCustomDocumentNumber={quotationComposer.isCustomDocumentNumber}
+                  documentNumberConflict={quotationComposer.documentNumberConflict}
+                  onChangeDocumentType={quotationComposer.handleChangeDocumentType}
+                  onChangeDocumentNumber={(val) =>
+                    quotationComposer.editHandlers.onChangeDocumentNumber?.(val)
+                  }
+                  onResetAutoDocumentNumber={() =>
+                    quotationComposer.editHandlers.onResetAutoDocumentNumber?.()
+                  }
+                  customers={quotationComposer.customers}
+                  isLoadingCustomers={quotationComposer.isLoadingCustomers}
+                  customerPickerFocusTick={quotationComposer.customerPickerFocusTick}
+                  selectedCustomerId={quotationComposer.selectedCustomerId}
+                  selectedContactId={quotationComposer.selectedContactId}
+                  selectedOpportunityId={quotationComposer.selectedOpportunityId}
+                  salesReps={quotationComposer.salesReps}
+                  selectedSalesOwnerId={quotationComposer.selectedSalesOwnerId}
+                  matchedCustomPriceCount={quotationComposer.matchedCustomPriceCount}
+                  customPricesApplied={quotationComposer.customPricesApplied}
+                  savedHigherThanExportCount={quotationComposer.savedHigherThanExportCount}
+                  savedHigherUsingSavedCount={quotationComposer.savedHigherUsingSavedCount}
+                  onSelectCustomer={quotationComposer.handleSelectCustomer}
+                  onSelectContactId={quotationComposer.handleSelectContactId}
+                  onSelectSalesOwnerId={quotationComposer.handleSelectSalesOwnerId}
+                  onChangeOpportunityId={quotationComposer.setSelectedOpportunityId}
+                  onSetPricingMode={quotationComposer.handleSetPricingMode}
+                  onUseExportForHigherRows={quotationComposer.handleUseExportForHigherRows}
+                  onAddFgProduct={() => quotationComposer.openFgPicker()}
+                  onAddFreeKeyRow={quotationComposer.handleAddFreeKeyRow}
+                  onOpenAiQuickQuote={() => setIsAiQuickQuoteOpen(true)}
+                  currency={quotationComposer.currency}
+                  exchangeRate={quotationComposer.exchangeRate}
+                  onChangeCurrency={quotationComposer.setCurrency}
+                  onChangeExchangeRate={quotationComposer.setExchangeRate}
+                  discountType={quotationComposer.discountType}
+                  discountValue={quotationComposer.discountValue}
+                  onChangeDiscount={(patch) =>
+                    quotationComposer.editHandlers.onChangeDiscount?.(patch)
+                  }
+                  vatRate={quotationComposer.vatRate}
+                  onChangeVatRate={quotationComposer.setVatRate}
+                  termOfDelivery={quotationComposer.termOfDelivery}
+                  onChangeTermOfDelivery={(val) =>
+                    quotationComposer.editHandlers.onChangeTermOfDelivery?.(val)
+                  }
+                  paymentTerm={quotationComposer.paymentTerm}
+                  onChangePaymentTerm={(val) =>
+                    quotationComposer.editHandlers.onChangePaymentTerm?.(val)
+                  }
+                  bankAccount={quotationComposer.bankAccount}
+                  onSelectBankAccount={(bank) =>
+                    quotationComposer.editHandlers.onSelectBankAccount?.(bank)
+                  }
+                  layoutOptions={quotationComposer.layoutOptions}
+                  onToggleOption={quotationComposer.handleToggleOption}
+                />
+              ) : (
                 <div className="space-y-4">
                   {/* Presets & View Layout */}
                   <div className="space-y-2 pb-3 border-b border-[#353638]">
@@ -1226,33 +1481,106 @@ export function ProductCatalogPrintModal({
                     />
                   </div>
                 </div>
-              </div>
+              )}
+            </div>
 
-            {/* Sidebar Sticky Bottom: Dual Export Actions (2 Columns, Compact) */}
-            <div className="sticky bottom-0 bg-[#202123] border-t border-[#353638] p-3 shrink-0">
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={handleExportCSV}
-                  disabled={effectiveSelectedProducts.length === 0}
-                  className="py-2.5 px-2 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-50 disabled:cursor-not-allowed text-white border border-[#45474A] font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                  title={`Export ${effectiveSelectedProducts.length} items to CSV`}
-                >
-                  <FileSpreadsheet className="w-4 h-4 text-[#C7F33C]" />
-                  <span>CSV ({effectiveSelectedProducts.length})</span>
-                </button>
+            {/* Sidebar Sticky Bottom: Catalog Export OR 1-Click Quotation Save & Print */}
+            <div className="sticky bottom-0 bg-[#202123] border-t border-[#353638] p-3 shrink-0 space-y-2">
+              {docMode === "quotation" ? (
+                <>
+                  {quotationComposer.saveError && (
+                    <div className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-lg bg-red-900/30 border border-red-900/50 text-[10.5px] text-red-300 leading-tight">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>{quotationComposer.saveError}</span>
+                    </div>
+                  )}
 
-                <button
-                  type="button"
-                  onClick={handlePrint}
-                  disabled={effectiveSelectedProducts.length === 0}
-                  className="py-2.5 px-2 bg-[#C7F33C] hover:bg-[#b0d635] disabled:opacity-50 disabled:cursor-not-allowed text-black font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
-                  title="Print or Save as PDF (A4)"
-                >
-                  <Printer className="w-4 h-4 text-black" />
-                  <span>PDF (A4)</span>
-                </button>
-              </div>
+                  {!quotationComposer.selectedCustomerId && !quotationComposer.saveError && (
+                    <p className="text-[10px] text-slate-400 text-center leading-tight">
+                      Select a CRM customer account above to save this document.
+                    </p>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void quotationComposer.saveDocument(QuoteStatus.SENT, true)}
+                    disabled={
+                      quotationComposer.rowCount === 0 ||
+                      !quotationComposer.selectedCustomerId ||
+                      Boolean(quotationComposer.documentNumberConflict) ||
+                      quotationComposer.isSaving
+                    }
+                    className="w-full py-2.5 px-3 bg-[#C7F33C] hover:bg-[#b0d635] disabled:opacity-45 disabled:cursor-not-allowed text-black font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    title="Save formal document snapshot to history and print A4 PDF"
+                  >
+                    {quotationComposer.isSaving ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Printer className="w-4 h-4 text-black" />
+                    )}
+                    <span>
+                      {quotationComposer.isSaving
+                        ? "Saving..."
+                        : quotationComposer.savedQuotation && !quotationComposer.hasUnsavedChanges
+                        ? `Print ${quotationComposer.savedQuotation.quoteNumber}`
+                        : "Save & Print PDF"}
+                    </span>
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void quotationComposer.saveDocument(QuoteStatus.DRAFT, false)}
+                      disabled={
+                        quotationComposer.rowCount === 0 ||
+                        !quotationComposer.selectedCustomerId ||
+                        Boolean(quotationComposer.documentNumberConflict) ||
+                        quotationComposer.isSaving
+                      }
+                      className="py-2 px-2 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-45 disabled:cursor-not-allowed text-slate-100 border border-[#45474A] font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      title="Save draft without printing"
+                    >
+                      <Save className="w-3.5 h-3.5 text-[#C7F33C]" />
+                      <span>Save Draft</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={quotationComposer.exportDocumentCsv}
+                      disabled={quotationComposer.rowCount === 0}
+                      className="py-2 px-2 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-45 disabled:cursor-not-allowed text-white border border-[#45474A] font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      title="Export document line items to CSV"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-[#C7F33C]" />
+                      <span>CSV ({quotationComposer.rowCount})</span>
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportCSV}
+                    disabled={effectiveSelectedProducts.length === 0}
+                    className="py-2.5 px-2 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-50 disabled:cursor-not-allowed text-white border border-[#45474A] font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    title={`Export ${effectiveSelectedProducts.length} items to CSV`}
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-[#C7F33C]" />
+                    <span>CSV ({effectiveSelectedProducts.length})</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handlePrint}
+                    disabled={effectiveSelectedProducts.length === 0}
+                    className="py-2.5 px-2 bg-[#C7F33C] hover:bg-[#b0d635] disabled:opacity-50 disabled:cursor-not-allowed text-black font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    title="Print or Save as PDF (A4)"
+                  >
+                    <Printer className="w-4 h-4 text-black" />
+                    <span>PDF (A4)</span>
+                  </button>
+                </div>
+              )}
             </div>
           </aside>
 
@@ -1261,25 +1589,244 @@ export function ProductCatalogPrintModal({
             {/* Pinned Close Button at top-right of preview area - stays fixed, does not scroll with pages */}
             <button
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               className="absolute top-4 right-4 z-40 p-2 bg-[#252627]/85 hover:bg-[#353638] text-slate-300 hover:text-white rounded-xl border border-[#3E4042] shadow-md backdrop-blur-md transition-all cursor-pointer print-hidden"
               title="Close Catalog"
             >
               <X className="w-4 h-4" />
             </button>
 
+            {/* Unsaved Quotation Changes Confirmation Modal */}
+            {showUnsavedCloseConfirm && (
+              <div
+                className="fixed inset-0 z-[460] bg-black/75 flex items-center justify-center p-4 print-hidden"
+                onClick={() => setShowUnsavedCloseConfirm(false)}
+              >
+                <div
+                  className="w-full max-w-md bg-[#252728] border border-[#4E4F50] rounded-2xl p-5 space-y-4"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-start gap-3">
+                    <span className="w-9 h-9 rounded-xl bg-amber-950/50 border border-amber-700/60 text-amber-400 flex items-center justify-center shrink-0">
+                      <AlertTriangle className="w-4 h-4" />
+                    </span>
+                    <div className="space-y-1 min-w-0">
+                      <h3 className="text-sm font-bold text-slate-100">
+                        Unsaved Quotation Changes
+                      </h3>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        You have unsaved edits in this quotation. If you close without saving, your changes will be lost.
+                      </p>
+                      {!quotationComposer.selectedCustomerId && (
+                        <p className="text-[11px] text-amber-300 pt-0.5">
+                          Select a CRM customer account first to enable Save Draft.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 flex-wrap pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowUnsavedCloseConfirm(false)}
+                      className="px-3 py-2 rounded-xl bg-[#3A3B3C] hover:bg-[#4E4F50] border border-[#4E4F50] text-xs font-semibold text-slate-200 cursor-pointer transition-colors"
+                    >
+                      Keep Editing
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowUnsavedCloseConfirm(false);
+                        onClose();
+                      }}
+                      className="px-3 py-2 rounded-xl bg-red-900/30 hover:bg-red-900/50 border border-red-900/60 text-xs font-semibold text-red-300 cursor-pointer transition-colors"
+                    >
+                      Discard &amp; Close
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        quotationComposer.isSaving ||
+                        !quotationComposer.selectedCustomerId ||
+                        quotationComposer.rowCount === 0 ||
+                        Boolean(quotationComposer.documentNumberConflict)
+                      }
+                      onClick={async () => {
+                        const ok = await quotationComposer.saveDocument(
+                          QuoteStatus.DRAFT,
+                          false
+                        );
+                        if (ok) {
+                          setShowUnsavedCloseConfirm(false);
+                          onClose();
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-[#C7F33C] hover:bg-[#b0d635] disabled:opacity-45 disabled:cursor-not-allowed text-black text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      {quotationComposer.isSaving ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Save className="w-3.5 h-3.5" />
+                      )}
+                      <span>Save Draft &amp; Close</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Scrollable Printable Document Container */}
             <div
               id="catalog-print-scroll-body"
               className="flex-1 min-w-0 min-h-0 overflow-y-auto p-4 sm:p-6 lg:p-8 flex flex-col items-center [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
             >
+              {/* Re-quote Integrity Warnings Banner (Deleted products / Out-of-Stock formulas) */}
+              {docMode === "quotation" && quotationComposer.requoteWarnings.length > 0 && (
+                <div className="w-full max-w-[820px] mb-4 px-4 py-3 rounded-xl bg-amber-950/40 border border-amber-700/60 flex items-start justify-between gap-3 print-hidden">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="text-xs text-amber-100 space-y-1 min-w-0">
+                      <p className="font-bold text-amber-200">
+                        Re-quote Catalog Alert ({quotationComposer.requoteWarnings.length}{" "}
+                        {quotationComposer.requoteWarnings.length === 1 ? "item" : "items"} changed since original quote)
+                      </p>
+                      <ul className="space-y-0.5 text-[11px] text-amber-200/90 list-disc pl-4">
+                        {quotationComposer.requoteWarnings.map((w, idx) => (
+                          <li key={idx}>
+                            {w.type === "PRODUCT_DELETED" ? (
+                              <>
+                                <strong>{w.productName}</strong> is no longer available in Master Catalog and was skipped.
+                              </>
+                            ) : (
+                              <>
+                                <strong>{w.productName}</strong>
+                                {w.formulaName ? ` (${w.formulaName})` : ""} is out of stock
+                                {w.fallbackFormulaName
+                                  ? ` — switched to "${w.fallbackFormulaName}". Click product name to choose another formula.`
+                                  : " — please click product name to pick an available formula."}
+                              </>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={quotationComposer.dismissRequoteWarnings}
+                    className="p-1 rounded-lg hover:bg-amber-900/50 text-amber-300 hover:text-white cursor-pointer shrink-0"
+                    title="Dismiss alert"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {/* Saved Quotation Confirmation Banner + Controlled 1-Click Sync to CompanyPrice */}
+              {docMode === "quotation" && quotationComposer.savedQuotation && (
+                <div className="w-full max-w-[820px] mb-4 px-4 py-2.5 rounded-xl bg-[#252728] border border-[#C7F33C]/40 flex flex-wrap items-center justify-between gap-2 print-hidden">
+                  <div className="flex items-center gap-2 text-xs text-slate-100 min-w-0">
+                    <span className="w-5 h-5 rounded-full bg-[#C7F33C] text-black flex items-center justify-center shrink-0">
+                      <Check className="w-3 h-3 stroke-[3]" />
+                    </span>
+                    <div className="min-w-0">
+                      <span>
+                        Saved{" "}
+                        <strong className="font-mono text-[#C7F33C]">
+                          {quotationComposer.savedQuotation.quoteNumber}
+                        </strong>{" "}
+                        for {quotationComposer.savedQuotation.companyName}
+                        {quotationComposer.hasUnsavedChanges
+                          ? " (edited — click Save again for new copy)"
+                          : ""}
+                      </span>
+                      {quotationComposer.syncPricesResult && (
+                        <p className="text-[10.5px] text-emerald-400 font-semibold mt-0.5">
+                          Synced {quotationComposer.syncPricesResult.syncedCount} variant{" "}
+                          {quotationComposer.syncPricesResult.syncedCount === 1 ? "price" : "prices"} to Customer Price List (THB).
+                        </p>
+                      )}
+                      {quotationComposer.syncPricesError && (
+                        <p className="text-[10.5px] text-red-400 mt-0.5">
+                          {quotationComposer.syncPricesError}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    {quotationComposer.savedQuotation.items.some(
+                      (it) => it.itemType === "PRODUCT" && Boolean(it.variantId) && it.unitPrice > 0
+                    ) && (
+                      <button
+                        type="button"
+                        disabled={quotationComposer.isSyncingPrices}
+                        onClick={() => void quotationComposer.handleSyncPricesToCompanyPrice()}
+                        title="Update Customer Price List (CompanyPrice in THB) from this saved quotation without deleting other items"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#3A3B3C] hover:bg-[#4E4F50] border border-[#4E4F50] text-[11px] font-semibold text-slate-100 hover:text-[#C7F33C] transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 text-[#C7F33C] ${
+                            quotationComposer.isSyncingPrices ? "animate-spin" : ""
+                          }`}
+                        />
+                        <span>
+                          {quotationComposer.isSyncingPrices
+                            ? "Syncing..."
+                            : quotationComposer.syncPricesResult
+                            ? "Re-sync Price List"
+                            : "Sync to Customer Price List"}
+                        </span>
+                      </button>
+                    )}
+                    <Link
+                      href="/quotations"
+                      onClick={onClose}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#3A3B3C] hover:bg-[#4E4F50] border border-[#4E4F50] text-[11px] font-semibold text-[#C7F33C] transition-colors"
+                    >
+                      <span>View in Quotations</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </Link>
+                  </div>
+                </div>
+              )}
 
             {/* Main Paper Container */}
             <div
               id="catalog-print-container"
               className="w-full flex flex-col items-center gap-8 print:gap-0"
             >
-              {effectiveSelectedProducts.length === 0 ? (
+              {docMode === "quotation" ? (
+                <>
+                  <QuotationFormalDocument
+                    data={quotationComposer.documentData}
+                    editable={true}
+                    handlers={quotationComposer.editHandlers}
+                  />
+                  <QuotationFgProductPicker
+                    isOpen={quotationComposer.fgPickerState.open}
+                    mode={quotationComposer.fgPickerState.mode}
+                    initialProductId={quotationComposer.fgPickerState.initialProductId}
+                    initialVariantId={quotationComposer.fgPickerState.initialVariantId}
+                    products={quotationComposer.availableFgProducts}
+                    detailsCache={detailsCache}
+                    onEnsureProductOverview={ensureProductOverview}
+                    isLoading={quotationComposer.isLoadingFgCatalog}
+                    existingProductIds={quotationComposer.existingFgProductIds}
+                    onSelectProductFormula={quotationComposer.handleSelectFgProductFormula}
+                    onSelectMultipleProductFormulas={
+                      quotationComposer.handleSelectMultipleFgProductFormulas
+                    }
+                    onClose={quotationComposer.closeFgPicker}
+                  />
+                  <QuotationAiQuickQuoteModal
+                    isOpen={isAiQuickQuoteOpen}
+                    companyId={quotationComposer.selectedCustomerId}
+                    companyName={quotationComposer.documentData.customer?.companyName || null}
+                    onApplyItems={quotationComposer.handleApplyAiQuickQuoteItems}
+                    onClose={() => setIsAiQuickQuoteOpen(false)}
+                  />
+                </>
+              ) : effectiveSelectedProducts.length === 0 ? (
                 <div className="w-full max-w-md my-auto text-center py-20 text-slate-400 space-y-3">
                   <Package className="w-12 h-12 mx-auto text-slate-600 stroke-1" />
                   <p className="text-sm font-semibold text-slate-300">No items selected</p>
@@ -1324,10 +1871,12 @@ export function ProductCatalogPrintModal({
                     {/* 2x2 Grid Items */}
                     <div className="print-grid-layout grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-7 flex-1 my-2">
                       {page.items.map(({ sp, dp }) => {
-                        const variants = dp?.variants || [];
-                        const fallbackFormulas = sp.formulas || [];
+                        const { primaryVariant, formulaCount, formulaNames } =
+                          resolveCatalogPrintProductVariants(sp, dp);
 
                         const grossWeight =
+                          primaryVariant?.cartonGrossWeight ??
+                          dp?.cartonGrossWeight ??
                           dp?.variants?.[0]?.cartonGrossWeight ??
                           sp.cartonGrossWeight ??
                           sp.minGrossWeight ??
@@ -1341,7 +1890,6 @@ export function ProductCatalogPrintModal({
                         const cartons20ft = numericCbm > 0 ? Math.floor(28 / numericCbm) : 0;
                         const cartons40ft = numericCbm > 0 ? Math.floor(58 / numericCbm) : 0;
 
-                        const primaryVariant = variants[0] || null;
                         const primaryVarId = primaryVariant?.id || "default";
                         const vOverride = manualOverrides[sp.id]?.[primaryVarId];
 
@@ -1365,12 +1913,6 @@ export function ProductCatalogPrintModal({
                           pricingMode,
                           vOverride,
                         });
-
-                        const formulaCount = fallbackFormulas.length || variants.length || 1;
-                        const formulaNames =
-                          fallbackFormulas.length > 0
-                            ? fallbackFormulas.join(", ")
-                            : variants.map((v) => v.formula).filter(Boolean).join(", ") || "Standard";
 
                         const isBestSelling = (sp.starRating || dp?.starRating || 0) > 0;
 
@@ -1628,7 +2170,7 @@ export function ProductCatalogPrintModal({
                 ))
               ) : (
                 /* LIST ROWS VIEW */
-                <div className="w-full max-w-4xl bg-white text-slate-900 rounded-2xl p-5 sm:p-7 space-y-4 border border-slate-200">
+                <div className="catalog-list-sheet w-full max-w-4xl bg-white text-slate-900 rounded-2xl p-5 sm:p-7 space-y-4 border border-slate-200">
                   {/* Document Header */}
                   {showDocHeader && (
                     <SBHeader documentTitle="Commercial Product Catalog" />
@@ -1655,10 +2197,12 @@ export function ProductCatalogPrintModal({
 
                         <div className="print-list-layout flex flex-col">
                           {section.items.map(({ sp, dp }) => {
-                      const variants = dp?.variants || [];
-                      const fallbackFormulas = sp.formulas || [];
+                      const { primaryVariant, formulaCount, formulaNames } =
+                        resolveCatalogPrintProductVariants(sp, dp);
 
                       const grossWeight =
+                        primaryVariant?.cartonGrossWeight ??
+                        dp?.cartonGrossWeight ??
                         dp?.variants?.[0]?.cartonGrossWeight ??
                         sp.cartonGrossWeight ??
                         sp.minGrossWeight ??
@@ -1672,7 +2216,6 @@ export function ProductCatalogPrintModal({
                       const cartons20ft = numericCbm > 0 ? Math.floor(28 / numericCbm) : 0;
                       const cartons40ft = numericCbm > 0 ? Math.floor(58 / numericCbm) : 0;
 
-                      const primaryVariant = variants[0] || null;
                       const primaryVarId = primaryVariant?.id || "default";
                       const vOverride = manualOverrides[sp.id]?.[primaryVarId];
 
@@ -1696,12 +2239,6 @@ export function ProductCatalogPrintModal({
                         pricingMode,
                         vOverride,
                       });
-
-                      const formulaCount = fallbackFormulas.length || variants.length || 1;
-                      const formulaNames =
-                        fallbackFormulas.length > 0
-                          ? fallbackFormulas.join(", ")
-                          : variants.map((v) => v.formula).filter(Boolean).join(", ") || "Standard";
 
                       const isBestSelling = (sp.starRating || dp?.starRating || 0) > 0;
 
@@ -1761,7 +2298,7 @@ export function ProductCatalogPrintModal({
                               )}
 
                               {/* 🔘 Formula Count & List */}
-                              {showFormulas && (
+                              {showFormulas && formulaNames && (
                                 <div className="flex items-start">
                                   <BulletIcon />
                                   <span>
@@ -1837,7 +2374,7 @@ export function ProductCatalogPrintModal({
                           </div>
 
                           {/* Right: Quotation Price Column (Seamless Manual Inline Editing) */}
-                          <div className="print-price-panel w-40 sm:w-44 shrink-0 bg-[#F8FAFC] p-2.5 sm:p-3 flex flex-col justify-start">
+                          <div className="print-price-panel w-44 sm:w-48 shrink-0 bg-[#F8FAFC] p-2.5 sm:p-3 flex flex-col justify-start">
                             {(showExportPrice || (showStepPrice && showOnlyStep !== null)) && (
                               <div className="flex flex-col items-end text-right">
                                 <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
@@ -1846,7 +2383,6 @@ export function ProductCatalogPrintModal({
 
                                 <div className="flex flex-col items-end">
                                   <div className="flex items-baseline gap-0.5 mt-0.5">
-
                                     {pricingMode === "manual" ? (
                                       <input
                                         type="number"
@@ -1906,7 +2442,7 @@ export function ProductCatalogPrintModal({
                                     return (
                                       <div
                                         key={idx}
-                                        className="text-[10.5px] flex items-center justify-between w-full"
+                                        className="text-[10.5px] flex items-center justify-between w-full rounded px-1 -mx-1"
                                       >
                                         <span className="text-sky-800 font-medium">
                                           {tier.maxQuantity

@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from "react"
 import dynamic from "next/dynamic";
 import { ProductStatus } from "@prisma/client";
 import { preload } from "swr";
-import { FolderTree, Plus, Printer, SlidersHorizontal, Eye, TrendingUp, Rows3, Rows2 } from "lucide-react";
+import { BookOpen, FileText, FolderTree, Plus, SlidersHorizontal, Sparkles, Eye, TrendingUp, Rows3, Rows2 } from "lucide-react";
 import { WorkspaceLayout } from "@/components/layout/WorkspaceLayout";
 import { useSidebar } from "@/components/layout/SidebarContext";
 import {
@@ -138,8 +138,11 @@ export function ProductView({
     initialProducts[0]?.id || null
   );
 
-  // Print & Overview Report modal state
+  // Print, Quotation, AI Quick Quote & Overview Report modal state
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
+  const [printModalLaunchMode, setPrintModalLaunchMode] = useState<
+    "catalog" | "quotation" | "ai_quick_quote"
+  >("catalog");
   const [isOverviewReportOpen, setIsOverviewReportOpen] = useState(false);
   const [selectedForPrintIds, setSelectedForPrintIds] = useState<Set<string>>(new Set());
   const [viewOnlySelected, setViewOnlySelected] = useState(false);
@@ -913,11 +916,12 @@ export function ProductView({
                     )}
                   </button>
 
-                  {/* Print / Export Catalog Button */}
+                  {/* Product Catalog Button */}
                   <button
                     type="button"
                     onClick={() => {
                       void loadProductCatalogPrintModal();
+                      setPrintModalLaunchMode("catalog");
                       setIsPrintModalOpen(true);
                     }}
                     className={`hidden md:flex w-8 h-8 rounded-full items-center justify-center border transition-all cursor-pointer relative shrink-0 ${
@@ -927,16 +931,57 @@ export function ProductView({
                     }`}
                     title={
                       selectedForPrintIds.size > 0
-                        ? `Print & Export Catalog (${selectedForPrintIds.size} selected)`
-                        : "Print & Export Catalog"
+                        ? `Product Catalog (${selectedForPrintIds.size} selected)`
+                        : "Product Catalog"
                     }
                   >
-                    <Printer className="w-3.5 h-3.5" />
+                    <BookOpen className="w-3.5 h-3.5" />
                     {selectedForPrintIds.size > 0 && (
                       <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center tabular-nums">
                         {selectedForPrintIds.size}
                       </span>
                     )}
+                  </button>
+
+                  {/* Quotation Builder Button */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void loadProductCatalogPrintModal();
+                      setPrintModalLaunchMode("quotation");
+                      setIsPrintModalOpen(true);
+                    }}
+                    className={`hidden md:flex w-8 h-8 rounded-full items-center justify-center border transition-all cursor-pointer relative shrink-0 ${
+                      selectedForPrintIds.size > 0
+                        ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C] hover:bg-[#C7F33C]/20"
+                        : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-white hover:bg-[#3A3B3C]"
+                    }`}
+                    title={
+                      selectedForPrintIds.size > 0
+                        ? `Create Quotation (${selectedForPrintIds.size} selected)`
+                        : "Create Quotation"
+                    }
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    {selectedForPrintIds.size > 0 && (
+                      <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center tabular-nums">
+                        {selectedForPrintIds.size}
+                      </span>
+                    )}
+                  </button>
+
+                  {/* AI Quick Quote Button */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void loadProductCatalogPrintModal();
+                      setPrintModalLaunchMode("ai_quick_quote");
+                      setIsPrintModalOpen(true);
+                    }}
+                    className="hidden md:flex w-8 h-8 rounded-full items-center justify-center border border-[#688523] bg-[#242D16] text-[#C7F33C] hover:bg-[#2E3A1C] transition-all cursor-pointer shrink-0"
+                    title="AI Quick Quote (Paste order text)"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
                   </button>
 
                   {/* Add Product Button (Matches ContactView primary CTA) */}
@@ -1108,16 +1153,24 @@ export function ProductView({
         />
       )}
 
-      {/* Product Catalog Print & Export Modal */}
+      {/* Product Catalog / Quotation / AI Quick Quote Modal */}
       {isPrintModalOpen && (
         <ProductCatalogPrintModal
           isOpen={isPrintModalOpen}
           onClose={() => setIsPrintModalOpen(false)}
-          selectedProducts={printTargetProducts}
+          selectedProducts={
+            printModalLaunchMode === "catalog"
+              ? printTargetProducts
+              : selectedForPrintIds.size > 0
+              ? printTargetProducts
+              : []
+          }
           allProducts={products}
           availableCategories={availableCategories}
           availableBrands={availableBrands}
           isExplicitSelection={selectedForPrintIds.size > 0}
+          initialMode={printModalLaunchMode === "catalog" ? "catalog" : "quotation"}
+          initialOpenAiQuickQuote={printModalLaunchMode === "ai_quick_quote"}
         />
       )}
 

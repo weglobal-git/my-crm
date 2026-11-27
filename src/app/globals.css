@@ -122,8 +122,9 @@
     }
   }
 
-  /* iOS Safari zooms the viewport when an editable control computes below 16px. */
-  @media (max-width: 767px) {
+  /* iOS Safari zooms the viewport when an editable control computes below 16px.
+     Scoped strictly to screen media so A4 print (~718px viewport) never inflates form controls. */
+  @media screen and (max-width: 767px) {
     input:is([type="text"], [type="email"], [type="password"], [type="search"], [type="tel"], [type="url"], [type="number"], [type="date"], [type="time"], [type="datetime-local"], [type="month"], [type="week"]),
     textarea,
     select,
@@ -235,7 +236,7 @@
   }
 
   /* Force hide all standard page chrome and navigation during print */
-  header:not(.print-report-header),
+  header:not(.print-report-header):not(.sb-header),
   aside,
   nav,
   .no-print,

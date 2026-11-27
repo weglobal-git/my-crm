@@ -1,11 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { ProductStatus } from '@prisma/client';
 import {
   ProductListItemDTO,
+  ProductVariantDTO,
   productMatchesFilters,
   getProductFilterKey,
   getProductOverviewKey,
+  isVariantInStock,
+  resolveCatalogPrintProductVariants,
   parsePriceConditions,
   serializePriceConditions,
   calculateTierPrice,
@@ -324,6 +328,158 @@ describe('Product Card Density Preference', () => {
   it('scopes storage key per user id', () => {
     assert.equal(getProductCardDensityStorageKey('user-42'), 'crm_product_card_density_user-42');
     assert.equal(getProductCardDensityStorageKey(''), 'crm_product_card_density_default');
+  });
+});
+
+describe('Catalog Print Variant Filtering & Header Print Contract', () => {
+  const makeVariant = (overrides: Partial<ProductVariantDTO>): ProductVariantDTO => ({
+    id: 'var-1',
+    productId: 'prod-hair-wax',
+    sku: 'TMFS-250X2-08',
+    fullName: 'Carebeau Fantasy Hair Treatment Wax (250ml) (2 pcs) - Sakura Sweet',
+    thaiName: null,
+    formula: 'Sakura Sweet',
+    imageUrl: null,
+    price: 45,
+    productCost: 20,
+    priceCondition: null,
+    netWeight: null,
+    cartonGrossWeight: 12.5,
+    status: ProductStatus.AVAILABLE,
+    isDefault: false,
+    order: 0,
+    customPrices: [],
+    ...overrides,
+  });
+
+  it('excludes Out of Stock (UNAVAILABLE) variants from print formulas and prefers an in-stock primary variant', () => {
+    assert.equal(isVariantInStock({ status: ProductStatus.AVAILABLE }), true);
+    assert.equal(isVariantInStock({ status: ProductStatus.UNAVAILABLE }), false);
+    assert.equal(isVariantInStock({ status: null }), true);
+    assert.equal(isVariantInStock(null), false);
+
+    const sp: Pick<ProductListItemDTO, 'formulas' | 'availableFormulas' | 'status'> = {
+      status: ProductStatus.AVAILABLE,
+      formulas: ['Sakura Sweet', 'Coconut & Coffee', 'Sakura'],
+      availableFormulas: ['Sakura Sweet'],
+    };
+
+    const dp = {
+      variants: [
+        makeVariant({
+          id: 'var-default-oos',
+          formula: 'Coconut & Coffee',
+          status: ProductStatus.UNAVAILABLE,
+          isDefault: true,
+          price: 40,
+        }),
+        makeVariant({
+          id: 'var-in-stock-1',
+          formula: 'Sakura Sweet',
+          status: ProductStatus.AVAILABLE,
+          isDefault: false,
+          price: 45,
+        }),
+        makeVariant({
+          id: 'var-oos-2',
+          formula: 'Sakura',
+          status: ProductStatus.UNAVAILABLE,
+          isDefault: false,
+          price: 45,
+        }),
+        makeVariant({
+          id: 'var-in-stock-2',
+          formula: 'Aloe Vera',
+          status: ProductStatus.AVAILABLE,
+          isDefault: false,
+          price: 45,
+        }),
+      ],
+    };
+
+    const resolved = resolveCatalogPrintProductVariants(sp, dp);
+    assert.deepEqual(
+      resolved.inStockVariants.map((v) => v.formula),
+      ['Sakura Sweet', 'Aloe Vera']
+    );
+    assert.equal(resolved.primaryVariant?.id, 'var-in-stock-1');
+    assert.deepEqual(resolved.formulaList, ['Sakura Sweet', 'Aloe Vera']);
+    assert.equal(resolved.formulaCount, 2);
+    assert.equal(resolved.formulaNames, 'Sakura Sweet, Aloe Vera');
+  });
+
+  it('omits discontinued formulas when every variant is Out of Stock', () => {
+    const sp: Pick<ProductListItemDTO, 'formulas' | 'availableFormulas' | 'status'> = {
+      status: ProductStatus.UNAVAILABLE,
+      formulas: ['Coconut & Coffee', 'Sakura'],
+      availableFormulas: [],
+    };
+    const dp = {
+      variants: [
+        makeVariant({
+          id: 'var-1',
+          formula: 'Coconut & Coffee',
+          status: ProductStatus.UNAVAILABLE,
+          isDefault: true,
+        }),
+        makeVariant({
+          id: 'var-2',
+          formula: 'Sakura',
+          status: ProductStatus.UNAVAILABLE,
+        }),
+      ],
+    };
+
+    const resolved = resolveCatalogPrintProductVariants(sp, dp);
+    assert.equal(resolved.inStockVariants.length, 0);
+    assert.equal(resolved.formulaCount, 0);
+    assert.equal(resolved.formulaNames, '');
+    assert.deepEqual(resolved.formulaList, []);
+  });
+
+  it('uses availableFormulas fallback before overview details finish loading', () => {
+    const sp: Pick<ProductListItemDTO, 'formulas' | 'availableFormulas' | 'status'> = {
+      status: ProductStatus.AVAILABLE,
+      formulas: ['Sakura Sweet', 'Coconut & Coffee', 'Sakura'],
+      availableFormulas: ['Sakura Sweet'],
+    };
+
+    const resolved = resolveCatalogPrintProductVariants(sp, null);
+    assert.deepEqual(resolved.formulaList, ['Sakura Sweet']);
+    assert.equal(resolved.formulaCount, 1);
+    assert.equal(resolved.formulaNames, 'Sakura Sweet');
+  });
+
+  it('keeps SBHeader visible during print despite global chrome-hiding header rules', () => {
+    const sbHeaderSource = readFileSync(
+      new URL('../../components/common/SBHeader.tsx', import.meta.url),
+      'utf8'
+    );
+    const globalCssSource = readFileSync(
+      new URL('../../app/globals.css', import.meta.url),
+      'utf8'
+    );
+    const printModalSource = readFileSync(
+      new URL('../../components/product/ProductCatalogPrintModal.tsx', import.meta.url),
+      'utf8'
+    );
+
+    assert.match(sbHeaderSource, /sb-header print-report-header/);
+    assert.match(globalCssSource, /header:not\(\.print-report-header\):not\(\.sb-header\)/);
+    assert.match(printModalSource, /#catalog-print-overlay header\.sb-header/);
+  });
+
+  it('defaults Catalog Layout to List, Group by Category and Step Price to ON, and enforces built-in horizontal print margins', () => {
+    const printModalSource = readFileSync(
+      new URL('../../components/product/ProductCatalogPrintModal.tsx', import.meta.url),
+      'utf8'
+    );
+
+    assert.match(printModalSource, /const \[layoutMode, setLayoutMode\] = useState<"grid" \| "list">\("list"\);/);
+    assert.match(printModalSource, /const \[showStepPrice, setShowStepPrice\] = useState\(true\);/);
+    assert.match(printModalSource, /const \[groupByCategory, setGroupByCategory\] = useState\(true\);/);
+    assert.match(printModalSource, /@page\s*\{\s*size:\s*A4 portrait;\s*margin:\s*10mm 0;\s*\}/);
+    assert.match(printModalSource, /#catalog-print-container\s*\{[\s\S]*?padding-left:\s*10mm !important;[\s\S]*?padding-right:\s*10mm !important;/);
   });
 });
 

@@ -79,7 +79,7 @@ export function SBHeader({
 
   return (
     <header
-      className={`sb-header w-full text-slate-900 select-none print:select-text ${
+      className={`sb-header print-report-header shrink-0 w-full text-slate-900 select-none print:select-text ${
         showDivider
           ? "pb-2 mb-2 sm:pb-2.5 sm:mb-2.5 border-b border-slate-200/80 print:border-slate-300"
           : ""

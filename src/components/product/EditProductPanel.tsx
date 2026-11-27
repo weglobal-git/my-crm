@@ -788,7 +788,11 @@ export function EditProductPanel({
       const res = await updateVariantStatus(variantId, nextStatus);
       setStatus(res.productStatus);
       if (productId) {
-        onProductUpdated?.({ id: productId, status: res.productStatus });
+        onProductUpdated?.({
+          id: productId,
+          status: res.productStatus,
+          availableFormulas: res.availableFormulas,
+        });
       }
       void mutate();
     } catch (err) {

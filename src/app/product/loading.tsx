@@ -1,12 +1,14 @@
 import React from "react";
 import {
+  BookOpen,
   Check,
+  FileText,
   Search,
   Plus,
   SlidersHorizontal,
+  Sparkles,
   FolderTree,
   TrendingUp,
-  Printer,
   Rows3,
   Rows2,
 } from "lucide-react";
@@ -170,7 +172,13 @@ export default function ProductLoading() {
                       <TrendingUp className="w-3.5 h-3.5" />
                     </div>
                     <div className="hidden md:flex w-8 h-8 rounded-full items-center justify-center border bg-[#252728] border-[#3A3B3C] text-slate-300">
-                      <Printer className="w-3.5 h-3.5" />
+                      <BookOpen className="w-3.5 h-3.5" />
+                    </div>
+                    <div className="hidden md:flex w-8 h-8 rounded-full items-center justify-center border bg-[#252728] border-[#3A3B3C] text-slate-300">
+                      <FileText className="w-3.5 h-3.5" />
+                    </div>
+                    <div className="hidden md:flex w-8 h-8 rounded-full items-center justify-center border border-[#688523] bg-[#242D16] text-[#C7F33C]">
+                      <Sparkles className="w-3.5 h-3.5" />
                     </div>
 
                     {/* Add Product Button skeleton */}

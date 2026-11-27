@@ -145,6 +145,7 @@ function mapProductToListItemDTO(
           imageUrl: true;
           isDefault: true;
           cartonGrossWeight: true;
+          status: true;
         };
       };
     };
@@ -162,6 +163,11 @@ function mapProductToListItemDTO(
     null;
 
   const formulas = variants
+    .map((v) => v.formula)
+    .filter((f): f is string => Boolean(f && f.trim() !== ""));
+
+  const availableFormulas = variants
+    .filter((v) => (v.status ?? ProductStatus.AVAILABLE) === ProductStatus.AVAILABLE)
     .map((v) => v.formula)
     .filter((f): f is string => Boolean(f && f.trim() !== ""));
 
@@ -198,6 +204,7 @@ function mapProductToListItemDTO(
     maxPrice,
     primaryImageUrl,
     formulas,
+    availableFormulas,
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
     revision: p.updatedAt.toISOString(),
@@ -281,6 +288,7 @@ export async function getProductsWithFilters({
               imageUrl: true,
               isDefault: true,
               cartonGrossWeight: true,
+              status: true,
             },
             orderBy: [{ order: "asc" }, { createdAt: "asc" }, { id: "asc" }],
           },
@@ -302,6 +310,7 @@ export async function getProductsWithFilters({
               imageUrl: true,
               isDefault: true,
               cartonGrossWeight: true,
+              status: true,
             },
             orderBy: [{ order: "asc" }, { createdAt: "asc" }, { id: "asc" }],
           },
@@ -562,6 +571,7 @@ export async function updateVariantStatus(
   variantId: string;
   status: ProductStatus;
   productStatus: ProductStatus;
+  availableFormulas: string[];
   updatedAt: string;
 }> {
   const session = await requireProductAccess();
@@ -572,13 +582,18 @@ export async function updateVariantStatus(
     select: { id: true, updatedAt: true, productId: true, status: true },
   });
 
-  // Calculate parent product status based on all variants
+  // Calculate parent product status and in-stock formulas based on all variants
   const allVariants = await prisma.productVariant.findMany({
     where: { productId: updated.productId },
-    select: { status: true },
+    select: { status: true, formula: true },
+    orderBy: [{ order: "asc" }, { createdAt: "asc" }, { id: "asc" }],
   });
-  const hasAvailable = allVariants.some((v) => v.status === ProductStatus.AVAILABLE);
+  const availableVariants = allVariants.filter((v) => v.status === ProductStatus.AVAILABLE);
+  const hasAvailable = availableVariants.length > 0;
   const nextProductStatus = hasAvailable ? ProductStatus.AVAILABLE : ProductStatus.UNAVAILABLE;
+  const availableFormulas = availableVariants
+    .map((v) => v.formula)
+    .filter((f): f is string => Boolean(f && f.trim() !== ""));
 
   await prisma.product.update({
     where: { id: updated.productId },
@@ -593,6 +608,7 @@ export async function updateVariantStatus(
     variantId: updated.id,
     status: updated.status,
     productStatus: nextProductStatus,
+    availableFormulas,
     updatedAt: updated.updatedAt.toISOString(),
   };
 }
@@ -676,6 +692,7 @@ export async function updateProductDetails(
           imageUrl: true,
           isDefault: true,
           cartonGrossWeight: true,
+          status: true,
         },
       },
     },
@@ -743,6 +760,7 @@ export async function createProduct(data: {
           imageUrl: true,
           isDefault: true,
           cartonGrossWeight: true,
+          status: true,
         },
       },
     },
@@ -904,6 +922,7 @@ export async function createProductVariant(
           imageUrl: true,
           isDefault: true,
           cartonGrossWeight: true,
+          status: true,
         },
         orderBy: [{ order: "asc" }, { createdAt: "asc" }, { id: "asc" }],
       },
@@ -1005,6 +1024,7 @@ export async function deleteProductVariant(
           imageUrl: true,
           isDefault: true,
           cartonGrossWeight: true,
+          status: true,
         },
         orderBy: [{ order: "asc" }, { createdAt: "asc" }, { id: "asc" }],
       },

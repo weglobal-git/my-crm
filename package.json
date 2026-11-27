@@ -9,6 +9,7 @@
     "test:calendar": "node --import tsx --test src/lib/calendar/calendar-recurrence.test.ts src/lib/calendar/calendar-month.test.ts src/lib/calendar/calendar-crud.test.ts src/lib/calendar/calendar-realtime.test.ts src/lib/calendar/calendar-deal-date.test.ts src/lib/calendar/calendar-move.test.ts src/lib/calendar/calendar-filters.test.ts src/lib/calendar/calendar-reminder-policy.test.ts src/lib/calendar/calendar-presentation.test.ts src/lib/holiday-config.test.ts",
     "test:contact": "node --import tsx --test src/lib/contact/account-cards.test.ts",
     "test:product": "node --import tsx --test src/lib/product/product-dto.test.ts src/lib/product/company-cost-overhead.test.ts",
+    "test:quotation": "node --import tsx --test src/lib/quotation/quotation-dto.test.ts",
     "verify:pipeline": "npx tsc --noEmit && npm run test:pipeline"
   },
   "dependencies": {
