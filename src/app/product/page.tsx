@@ -8,6 +8,7 @@ import {
   getProductBrands,
 } from "@/lib/actions/product";
 import { ProductView } from "@/components/product/ProductView";
+import { getStoredProductCardDensityServer } from "@/lib/product/product-card-density-server";
 
 export const dynamic = "force-dynamic";
 
@@ -20,20 +21,23 @@ export default async function ProductPage() {
 
   const { id: userId, role } = session.user as { id: string; role: string };
 
-  // Run permission check and taxonomy preload in parallel to eliminate server waterfall
-  const [visibleKeys, categories, brands] = await Promise.all([
-    role !== "ADMIN" ? getUserVisibleMenuKeys(userId) : Promise.resolve(null),
+  // Enforce permission BEFORE querying product data so unauthorized users redirect cleanly instead of throwing Forbidden
+  if (role !== "ADMIN") {
+    const visibleKeys = await getUserVisibleMenuKeys(userId);
+    if (
+      !visibleKeys.includes("product") &&
+      !visibleKeys.includes("pipeline.information")
+    ) {
+      redirect("/");
+    }
+  }
+
+  // Run taxonomy preload and density preference in parallel
+  const [categories, brands, initialCardDensity] = await Promise.all([
     getProductCategories(),
     getProductBrands(),
+    getStoredProductCardDensityServer(userId),
   ]);
-
-  if (
-    visibleKeys &&
-    !visibleKeys.includes("product") &&
-    !visibleKeys.includes("pipeline.information")
-  ) {
-    redirect("/");
-  }
 
   const defaultCategories = categories.filter((c) => c.isDefault).map((c) => c.category);
   const defaultBrands = brands.filter((b) => b.isDefault).map((b) => b.brand);
@@ -52,6 +56,8 @@ export default async function ProductPage() {
       initialTotal={total}
       initialCategories={categories}
       initialBrands={brands}
+      initialCardDensity={initialCardDensity}
+      actorId={userId}
     />
   );
 }

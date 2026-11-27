@@ -38,6 +38,6 @@ export default async function RootPage() {
     redirect("/product");
   }
 
-  redirect("/pipeline");
+  redirect("/profile");
 }
 

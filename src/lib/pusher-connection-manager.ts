@@ -101,10 +101,12 @@ export function triggerTargetedRecovery() {
     window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED_EVENT));
   }
 
-  // 2. Active Pipeline board & accelerators
+  // 2. Active Pipeline board, accelerators, mounted team chat & unread mention counters
   if (typeof window !== "undefined" && window.location.pathname.startsWith("/pipeline")) {
     void mutate((key) => Array.isArray(key) && key[0] === "pipeline-deals");
     void mutate(isPendingAcceleratorsKey);
+    void mutate((key) => Array.isArray(key) && key[0] === "deal-team-chat");
+    void mutate((key) => Array.isArray(key) && key[0] === "team-chat-unread-mentions");
   }
 
   // 3. Active Contacts view (notify state owner via event & revalidate overview SWR)

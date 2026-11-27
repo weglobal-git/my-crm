@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getDriveService } from '@/lib/google';
 import { requireOpportunityAccess } from '@/lib/pipeline-security';
+import { requireAnyMenuPermission } from '@/lib/access/menu-guard';
 
 export async function GET(
   _req: Request,
@@ -21,6 +22,7 @@ export async function GET(
         opportunityId: true,
         fileName: true,
         fileType: true,
+        scope: true,
       },
     });
 
@@ -28,7 +30,10 @@ export async function GET(
       return NextResponse.json({ error: 'Archived attachment not found' }, { status: 404 });
     }
 
-    await requireOpportunityAccess(attachment.opportunityId, { capability: 'deal:view' });
+    const { actor } = await requireOpportunityAccess(attachment.opportunityId, { capability: 'deal:view' });
+    await requireAnyMenuPermission(actor.id, actor.role, [
+      attachment.scope === 'TEAM_CHAT' ? 'pipeline.teamChat' : 'pipeline.activity',
+    ]);
 
     const config = await prisma.systemConfig.findUnique({
       where: { id: 'global' },

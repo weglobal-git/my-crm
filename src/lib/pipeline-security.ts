@@ -56,6 +56,12 @@ async function getPipelineActorFromSession(): Promise<PipelineActor> {
 // In-memory TTL caches to optimize latency and eliminate duplicate queries
 const pipelinePermissionCache = new Map<string, { expiresAt: number; allowed: boolean }>();
 const pipelineRecipientCache = new Map<string, { expiresAt: number; userIds: string[] }>();
+type RecipientPermissionMeta = {
+  id: string;
+  isAdmin: boolean;
+  permKeys: Set<string>;
+};
+const pipelineRecipientMetaCache = new Map<string, { expiresAt: number; recipients: RecipientPermissionMeta[] }>();
 const opportunityReadAccessCache = new Map<string, { expiresAt: number; opportunity: any }>();
 
 export function invalidateOpportunityReadAccess(opportunityId?: string) {
@@ -211,8 +217,10 @@ export async function requireOpportunityDateEdit(
 export function invalidatePipelineRecipientCache(opportunityId?: string) {
   if (opportunityId) {
     pipelineRecipientCache.delete(opportunityId);
+    pipelineRecipientMetaCache.delete(opportunityId);
   } else {
     pipelineRecipientCache.clear();
+    pipelineRecipientMetaCache.clear();
   }
 }
 
@@ -258,13 +266,14 @@ export async function getPipelineRecipientUserIds(opportunityId: string): Promis
     // broadcast to all users authorized to view the Pipeline workspace.
     userIds = await resolvePipelineAudience();
   } else {
-    // Include ADMINs, direct deal owners/members, and all colleagues in the deal's departments
+    // Include ADMINs, direct deal owners/members, and MANAGEMENT colleagues in the deal's departments
+    // (Matches buildOpportunityAccessWhere: GENERAL colleagues who are not owner/teamMember must NOT receive private deal events)
     const users = await prisma.user.findMany({
       where: {
         OR: [
           { role: 'ADMIN' },
           ...(directUserIds.length > 0 ? [{ id: { in: directUserIds } }] : []),
-          { departments: { some: { id: { in: [...departmentIds] } } } },
+          { role: 'MANAGEMENT', departments: { some: { id: { in: [...departmentIds] } } } },
         ],
       },
       select: { id: true },
@@ -276,29 +285,206 @@ export async function getPipelineRecipientUserIds(opportunityId: string): Promis
   return userIds;
 }
 
-export async function notifyPrivatePipelineUpdate(
+const ACTIVITY_ONLY_ACTIONS = new Set([
+  'ACTIVITY_ADDED',
+  'ACTIVITY_UPDATED',
+  'ACTIVITY_DELETED',
+  'DEAL_ACCELERATORS_UPDATED',
+  'ACCELERATORS_UPDATED',
+  'HOT_NOTE_UPDATED',
+]);
+const NOTES_ONLY_ACTIONS = new Set(['NOTE_ADDED', 'NOTE_UPDATED', 'NOTE_DELETED']);
+const SUMMARY_ONLY_ACTIONS = new Set(['DEAL_SUMMARY_UPDATED']);
+const TEAM_CHAT_ACTIONS = new Set([
+  'TEAM_CHAT_ADDED',
+  'TEAM_CHAT_UPDATED',
+  'TEAM_CHAT_LIKED',
+  'TEAM_CHAT_DELETED',
+]);
+const PROGRESS_ACTIONS = new Set(['PROGRESS_UPDATED']);
 
+function sanitizePayloadForOperations(payload: unknown): unknown {
+  if (!payload || typeof payload !== 'object') return payload;
+  const record = payload as Record<string, unknown>;
+  const cloned: Record<string, unknown> = { ...record };
+
+  if (cloned.deal && typeof cloned.deal === 'object') {
+    const dealCopy = { ...(cloned.deal as Record<string, unknown>) };
+    delete dealCopy.value;
+    delete dealCopy.currency;
+    delete dealCopy.activityLogs;
+    delete dealCopy.dueDate;
+    delete dealCopy.hotNote;
+    delete dealCopy.lossReason;
+    delete dealCopy.dealSummary;
+    cloned.deal = dealCopy;
+  }
+
+  delete cloned.activityLog;
+  delete cloned.hotNote;
+  delete cloned.dueDate;
+  return cloned;
+}
+
+async function getPipelineRecipientMeta(
+  opportunityId: string,
+  additionalRecipientIds: string[] = []
+): Promise<RecipientPermissionMeta[]> {
+  const now = Date.now();
+  let base = pipelineRecipientMetaCache.get(opportunityId);
+
+  if (!base || base.expiresAt <= now) {
+    const baseUserIds = await getPipelineRecipientUserIds(opportunityId);
+    if (baseUserIds.length === 0) {
+      base = { expiresAt: now + 10_000, recipients: [] };
+    } else {
+      const users = await prisma.user.findMany({
+        where: { id: { in: baseUserIds } },
+        select: {
+          id: true,
+          role: true,
+          departments: {
+            select: {
+              permissions: {
+                where: {
+                  visible: true,
+                  menuItem: {
+                    key: {
+                      in: [
+                        'pipeline.activity',
+                        'pipeline.notes',
+                        'pipeline.summary',
+                        'pipeline.teamChat',
+                        'pipeline.progress',
+                      ],
+                    },
+                  },
+                },
+                select: {
+                  menuItem: { select: { key: true } },
+                },
+              },
+            },
+          },
+        },
+      });
+      const recipients: RecipientPermissionMeta[] = users.map((u) => {
+        const permKeys = new Set<string>();
+        for (const dept of u.departments) {
+          for (const perm of dept.permissions) {
+            permKeys.add(perm.menuItem.key);
+          }
+        }
+        return {
+          id: u.id,
+          isAdmin: u.role === 'ADMIN',
+          permKeys,
+        };
+      });
+      base = { expiresAt: now + 10_000, recipients };
+    }
+    pipelineRecipientMetaCache.set(opportunityId, base);
+  }
+
+  const existingIds = new Set(base.recipients.map((r) => r.id));
+  const missingExtraIds = additionalRecipientIds.filter((id) => id && !existingIds.has(id));
+  if (missingExtraIds.length === 0) return base.recipients;
+
+  const extraUsers = await prisma.user.findMany({
+    where: { id: { in: missingExtraIds } },
+    select: {
+      id: true,
+      role: true,
+      departments: {
+        select: {
+          permissions: {
+            where: {
+              visible: true,
+              menuItem: {
+                key: {
+                  in: [
+                    'pipeline.activity',
+                    'pipeline.notes',
+                    'pipeline.summary',
+                    'pipeline.teamChat',
+                    'pipeline.progress',
+                  ],
+                },
+              },
+            },
+            select: { menuItem: { select: { key: true } } },
+          },
+        },
+      },
+    },
+  });
+
+  const extraMeta: RecipientPermissionMeta[] = extraUsers.map((u) => {
+    const permKeys = new Set<string>();
+    for (const dept of u.departments) {
+      for (const perm of dept.permissions) {
+        permKeys.add(perm.menuItem.key);
+      }
+    }
+    return { id: u.id, isAdmin: u.role === 'ADMIN', permKeys };
+  });
+
+  return [...base.recipients, ...extraMeta];
+}
+
+export async function notifyPrivatePipelineUpdate(
   opportunityId: string,
   payload: unknown,
   additionalRecipientIds: string[] = [],
 ) {
   try {
-    const rawRecipients = await getPipelineRecipientUserIds(opportunityId);
-    const recipientIds = new Set([
-      ...rawRecipients,
-      ...additionalRecipientIds,
-    ]);
-    console.log(`[PUSHER-SERVER-TRIGGER] notifyPrivatePipelineUpdate for deal="${opportunityId}", recipients count=${recipientIds.size}:`, [...recipientIds]);
-    if (recipientIds.size === 0) {
+    const recipients = await getPipelineRecipientMeta(opportunityId, additionalRecipientIds);
+    if (recipients.length === 0) {
       console.warn(`[PUSHER-SERVER-TRIGGER] No recipients found for deal="${opportunityId}", aborting trigger.`);
       return;
     }
 
-    const channels = [...recipientIds].map(userId => `private-pipeline-${userId}`);
     const action = (payload as { action?: string } | null | undefined)?.action || "UNKNOWN";
-    console.log(`[PUSHER-SERVER-TRIGGER] Triggering event="pipeline-updated" action="${action}" on ${channels.length} channels:`, channels);
-    const response = await pusherServer.trigger(channels, 'pipeline-updated', payload);
-    console.log(`[PUSHER-SERVER-TRIGGER] Pusher trigger response status: ${response?.status || 'OK'}`);
+
+    // Filter recipients by menu permission for sensitive tab-scoped events
+    let requiredPerm: string | null = null;
+    if (ACTIVITY_ONLY_ACTIONS.has(action)) requiredPerm = 'pipeline.activity';
+    else if (NOTES_ONLY_ACTIONS.has(action)) requiredPerm = 'pipeline.notes';
+    else if (SUMMARY_ONLY_ACTIONS.has(action)) requiredPerm = 'pipeline.summary';
+    else if (TEAM_CHAT_ACTIONS.has(action)) requiredPerm = 'pipeline.teamChat';
+    else if (PROGRESS_ACTIONS.has(action)) requiredPerm = 'pipeline.progress';
+
+    if (requiredPerm) {
+      const allowedChannels = recipients
+        .filter((r) => r.isAdmin || r.permKeys.has(requiredPerm!))
+        .map((r) => `private-pipeline-${r.id}`);
+      if (allowedChannels.length === 0) return;
+
+      for (let i = 0; i < allowedChannels.length; i += 90) {
+        await pusherServer.trigger(allowedChannels.slice(i, i + 90), 'pipeline-updated', payload);
+      }
+      return;
+    }
+
+    // For deal-level updates, send full payload to Sales/Admin and sanitized payload to Operations-only users
+    const fullChannels = recipients
+      .filter((r) => r.isAdmin || r.permKeys.has('pipeline.activity'))
+      .map((r) => `private-pipeline-${r.id}`);
+    const opsChannels = recipients
+      .filter((r) => !r.isAdmin && !r.permKeys.has('pipeline.activity'))
+      .map((r) => `private-pipeline-${r.id}`);
+
+    const triggers: Promise<unknown>[] = [];
+    for (let i = 0; i < fullChannels.length; i += 90) {
+      triggers.push(pusherServer.trigger(fullChannels.slice(i, i + 90), 'pipeline-updated', payload));
+    }
+    if (opsChannels.length > 0) {
+      const safeOpsPayload = sanitizePayloadForOperations(payload);
+      for (let i = 0; i < opsChannels.length; i += 90) {
+        triggers.push(pusherServer.trigger(opsChannels.slice(i, i + 90), 'pipeline-updated', safeOpsPayload));
+      }
+    }
+    await Promise.all(triggers);
   } catch (error) {
     console.error('[PUSHER-SERVER-TRIGGER] Private pipeline Pusher trigger error:', error);
   }

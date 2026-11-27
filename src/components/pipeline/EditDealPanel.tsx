@@ -28,14 +28,24 @@ import { EditDealSubBar, SubBarTab, SubBarActionItem } from "./EditDealSubBar";
 import { ActivityFeedTab } from "./ActivityFeedTab";
 
 import { CustomerTab } from "./CustomerTab";
+import { DealCardInfoTab } from "./DealCardInfoTab";
+import { DealProgressTab } from "./DealProgressTab";
+import { DealProgressSystemTab } from "./DealProgressSystemTab";
+import { DealTeamChatTab, applyTeamChatEvent } from "./DealTeamChatTab";
 import { NotesTab } from "./NotesTab";
 import { SharedMediaTab } from "./SharedMediaTab";
 import { DealSummaryTab } from "./DealSummaryTab";
 import { DealSystemLogsTab } from "./DealSystemLogsTab";
 import { DealManagerCallTab } from "./DealManagerCallTab";
 import { DealCollaborateTab } from "./DealCollaborateTab";
+import { getDealTeamChatMessages, type DealTeamChatMessageDTO } from "@/lib/actions/team-chat";
+import { getDealProgressFlow, startDealProgressFlow } from "@/lib/actions/progress-flow";
+import type { StartFlowUserItem } from "./StartProductionFlowDrawer";
 
 const MemberSelectDrawer = dynamic(() => import("./MemberSelectDrawer").then((m) => m.MemberSelectDrawer), {
+  ssr: false,
+});
+const StartProductionFlowDrawer = dynamic(() => import("./StartProductionFlowDrawer").then((m) => m.StartProductionFlowDrawer), {
   ssr: false,
 });
 const DealActionsDrawer = dynamic(() => import("./DealActionsDrawer").then((m) => m.DealActionsDrawer), {
@@ -62,6 +72,7 @@ import {
 import { renderCommentText } from "@/components/ui/HighlightText";
 export { renderCommentText };
 import { acquireChannelWhenConnected } from "@/lib/pusher-subscription-manager";
+import { PIPELINE_REALTIME_BRIDGE_EVENT } from "@/lib/pusher-connection-manager";
 import { useSwipeToClose } from "@/hooks/useSwipeToClose";
 import {
   applyActivityEvent,
@@ -80,7 +91,7 @@ const formatDateTime = (date: Date | string) => {
   }).format(new Date(date));
 };
 
-export type TabType = 'activity' | 'system' | 'collaborate' | 'information' | 'notes' | 'sharedMedia' | 'summary' | 'manager-call';
+export type TabType = 'activity' | 'system' | 'collaborate' | 'information' | 'cardInfo' | 'progress' | 'teamChat' | 'notes' | 'sharedMedia' | 'summary' | 'manager-call';
 
 interface EditDealPanelProps {
   deal: OpportunityWithRelations;
@@ -88,30 +99,43 @@ interface EditDealPanelProps {
   isOpen: boolean;
   onClose: () => void;
   onDealClosed?: (dealId: string, status: "WON" | "LOST") => void;
+  onActiveTabChange?: (tab: TabType) => void;
 }
 
-export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, onDealClosed }: EditDealPanelProps) {
+export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, onDealClosed, onActiveTabChange }: EditDealPanelProps) {
   const { dragOffset, isDragging, isDismissed, swipeHandlers } = useSwipeToClose({
     onClose,
     isOpen,
   });
   const { mutate } = useSWRConfig();
   const [activitySearchQuery, setActivitySearchQuery] = useState("");
+  const [teamChatSearchQuery, setTeamChatSearchQuery] = useState("");
+  const [isSearchingTeamChat, setIsSearchingTeamChat] = useState(false);
   const { visibleRightMenus, canSee, isAdmin: isPermAdmin } = usePermissions();
   const canUseSalesDeal = canSee("pipeline.information");
+  const canSeeActivity = isPermAdmin || canSee("pipeline.activity");
   const rawRightMenus = visibleRightMenus("pipeline");
   const rightMenus = rawRightMenus.filter(m => {
-    if (m.key === 'pipeline.information') {
+    if (m.key === 'pipeline.information' || m.key === 'pipeline.cardInfo' || m.key === 'pipeline.progress') {
       return deal.type === 'SALES_DEAL';
     }
     return true;
   });
 
-  // Try to find the initial tab matching a visible right menu, fallback to the first one available
-  const allowedInitialTab = (initialTab === 'manager-call')
-    ? 'manager-call'
-    : rightMenus.find(m => m.key.endsWith(`.${initialTab}`)) ? initialTab : (rightMenus[0]?.key.split('.').pop() as TabType || 'activity');
-  const [activeTab, setActiveTab] = useState<TabType>(allowedInitialTab === ('duedate' as TabType) ? 'activity' : allowedInitialTab);
+  // Try to find the initial tab matching a visible right menu, fallback cleanly (never 'activity' if hidden)
+  const allowedInitialTab: TabType =
+    initialTab === 'manager-call' && canSeeActivity
+      ? 'manager-call'
+      : rightMenus.find(m => m.key.endsWith(`.${initialTab}`))
+      ? initialTab
+      : (rightMenus.find(m => m.key === 'pipeline.progress')
+          ? 'progress'
+          : (rightMenus[0]?.key.split('.').pop() as TabType || (canSeeActivity ? 'activity' : 'cardInfo')));
+  const [activeTab, setActiveTab] = useState<TabType>(allowedInitialTab === ('duedate' as TabType) ? (canSeeActivity ? 'activity' : 'cardInfo') : allowedInitialTab);
+
+  useEffect(() => {
+    onActiveTabChange?.(activeTab);
+  }, [activeTab, onActiveTabChange]);
 
   const { toast } = useDialog();
   const [showRewriteModal, setShowRewriteModal] = useState(false);
@@ -248,25 +272,51 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     userRole === "MANAGEMENT" &&
     (deal.owner as { departments?: { id: string; name: string }[] })?.departments?.some(d => userDepartments.includes(d.name))
   );
-  const canInvite = isOwner || isTeamMember || isAdmin;
+  const canInvite = isOwner || isAdmin || isManagerOfOwner || (isTeamMember && canSeeActivity);
   const canDelete = isAdmin || isOwner;
-  const canCloseDeal = (isAdmin || isOwner || isManagerOfOwner) && deal.status === "OPEN";
+  const canCloseDeal = (isAdmin || isOwner || isManagerOfOwner) && deal.status === "OPEN" && (isAdmin || canSeeActivity);
   const canConvert = deal.status === "OPEN" && dealType === 'INTERNAL_TASK' && (isOwner || isAdmin || isManagerOfOwner) && (canUseSalesDeal || isAdmin);
   const canConvertToInternal = isAdmin && deal.status === "OPEN" && dealType === 'SALES_DEAL';
   const hasCardActions = Boolean(canCloseDeal || canConvert || canConvertToInternal || canDelete);
-  const canEditDueDate = isOwner || isAdmin || userRole === "MANAGEMENT";
-  const canEditTopic = isOwner || isAdmin || isTeamMember;
-  const canUseManagerCall = Boolean(isAdmin || isManagerOfOwner);
+  const canEditDueDate = (isOwner || isAdmin || userRole === "MANAGEMENT") && (isAdmin || canSeeActivity);
+  const canEditTopic = isOwner || isAdmin || (isTeamMember && canSeeActivity);
+  const canUseManagerCall = Boolean((isAdmin || isManagerOfOwner) && (isAdmin || canSeeActivity));
 
 
   // Card Actions Drawer State (Standard Component)
   const [isActionsDrawerOpen, setIsActionsDrawerOpen] = useState(false);
+  const [isStartFlowDrawerOpen, setIsStartFlowDrawerOpen] = useState(false);
+  const [isStartingProductionFlow, setIsStartingProductionFlow] = useState(false);
+  const [localFlowStatus, setLocalFlowStatus] = useState<string | null>(
+    deal.progressFlow?.status ?? (deal.progressFlow ? "ACTIVE" : null)
+  );
+
+  // Keep localFlowStatus synced when deal changes
+  const [prevFlowSyncKey, setPrevFlowSyncKey] = useState(
+    `${deal.id}:${deal.progressFlow?.id ?? ""}:${deal.progressFlow?.status ?? ""}`
+  );
+  const nextFlowSyncKey = `${deal.id}:${deal.progressFlow?.id ?? ""}:${deal.progressFlow?.status ?? ""}`;
+  if (nextFlowSyncKey !== prevFlowSyncKey) {
+    setPrevFlowSyncKey(nextFlowSyncKey);
+    setLocalFlowStatus(
+      deal.progressFlow?.status ?? (deal.progressFlow ? "ACTIVE" : null)
+    );
+  }
+  const isProductionFlowActive = localFlowStatus === "ACTIVE";
+  const canManageProductionFlow = Boolean(
+    dealType === "SALES_DEAL" &&
+      deal.status === "OPEN" &&
+      (canUseSalesDeal || isAdmin)
+  );
 
   // Tab Sub-States
   const [sharedMediaSubTab, setSharedMediaSubTab] = useState<"images" | "links" | "files">("images");
   const [notesSubTab, setNotesSubTab] = useState<'todo' | 'completed'>('todo');
   const [noteSearchQuery, setNoteSearchQuery] = useState("");
   const [isSearchingNotes, setIsSearchingNotes] = useState(false);
+  const [progressSubTab, setProgressSubTab] = useState<'progress' | 'system'>('progress');
+  const [progressSystemSearchQuery, setProgressSystemSearchQuery] = useState("");
+  const [isSearchingProgressSystem, setIsSearchingProgressSystem] = useState(false);
   const customerTabRef = useRef<CustomerTabRef>(null);
   const [isSavingCustomerTab, setIsSavingCustomerTab] = useState(false);
 
@@ -289,7 +339,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     if (!deal?.id) return;
     if (tabId === 'notes') {
       void preload(['deal-notes', deal.id], () => getNotes(deal.id)).catch(() => {});
-    } else if (tabId === 'information' && deal.company?.id) {
+    } else if ((tabId === 'information' || tabId === 'cardInfo') && deal.company?.id) {
       const companyId = deal.company.id;
       void preload(getAccountOverviewKey(companyId), () =>
         getAccountOverview(companyId, { includeAddresses: true, includeLogs: false })
@@ -300,6 +350,10 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       void preload(['deal-summary-on-demand', deal.id], () => getLatestDealSummary(deal.id)).catch(() => {});
     } else if (tabId === 'collaborate') {
       void preload('all-users', () => getAllUsers()).catch(() => {});
+    } else if (tabId === 'teamChat') {
+      void preload(['deal-team-chat', deal.id], () => getDealTeamChatMessages(deal.id, 50)).catch(() => {});
+    } else if (tabId === 'progress') {
+      void preload(['deal-progress-flow', deal.id], () => getDealProgressFlow(deal.id)).catch(() => {});
     }
   }, [deal?.id, deal?.company?.id]);
 
@@ -340,6 +394,11 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
         emailVerified: null,
         image: l.user?.image ?? null,
         role: 'GENERAL' as Role,
+        lineUserId: null,
+        lineDisplayName: null,
+        lineNotifyEnabled: false,
+        lineLinkCode: null,
+        lineLinkCodeExpiresAt: null,
         createdAt: l.createdAt,
         updatedAt: l.createdAt,
         lastActive: l.createdAt,
@@ -849,12 +908,136 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       deletedQuestionId?: string;
       questionId?: string;
       answeredQuestion?: AcceleratorQuestion;
+      message?: DealTeamChatMessageDTO;
+      messageId?: string;
+      summary?: {
+        progressBoardBucket?: string;
+        progressCurrentStepTitle?: string | null;
+        progressCompletedSteps?: number;
+        progressTotalSteps?: number;
+        progressSlaDueAt?: string | null;
+      };
+      progressFlow?: {
+        id: string;
+        status?: string;
+        steps: Array<{
+          order: number;
+          code: string;
+          title: string;
+          status: string;
+          isOptional: boolean;
+          slaDueAt: string | null;
+          completedAt: string | null;
+          ownerDepartment: { id: string; name: string } | null;
+        }>;
+      };
+      addedMembers?: Array<{
+        id: string;
+        name: string | null;
+        email: string | null;
+        image: string | null;
+      }>;
+      clientMessageId?: string;
+      mentionedUserIds?: string[];
+      likes?: { userId: string; userName: string | null }[];
+      requiresRefetch?: boolean;
+      reserveId?: string | null;
+      factoryConfirmedReadyDate?: string | null;
+      factoryReadyDateAcknowledgedAt?: string | null;
     }) => {
       console.log(`[PANEL-PUSHER] Received event: action="${data?.action}" dealId="${data?.dealId}" (current deal.id="${deal.id}")`);
       if (data?.dealId === deal.id) {
         if (data?.action?.startsWith('ACTIVITY_')) {
           loadActivityLogs(pages => applyActivityEvent(pages, data as ActivityUpdateEvent), { revalidate: false });
           void mutate(['opportunity-shared-media', deal.id]);
+        } else if (data?.action?.startsWith('TEAM_CHAT_')) {
+          if (data.requiresRefetch) {
+            void mutate(['deal-team-chat', deal.id]);
+          } else {
+            void mutate(
+              ['deal-team-chat', deal.id],
+              (current: { data: DealTeamChatMessageDTO[]; nextCursor?: string } | undefined) =>
+                applyTeamChatEvent(current, {
+                  action: data.action,
+                  message: data.message,
+                  messageId: data.messageId,
+                  clientMessageId: data.clientMessageId,
+                  likes: data.likes,
+                }),
+              { revalidate: false }
+            );
+          }
+          if (data.message?.content?.includes('[ATTACHMENT:') || data.message?.content?.includes('http')) {
+            void mutate(['opportunity-shared-media', deal.id]);
+          }
+        } else if (data?.action === 'PROGRESS_UPDATED') {
+          if (data.progressFlow?.status) {
+            setLocalFlowStatus(data.progressFlow.status);
+          }
+          if (Array.isArray(data.addedMembers) && data.addedMembers.length > 0) {
+            applyPusherMemberEvent({
+              action: 'MEMBERS_ADDED',
+              dealId: deal.id,
+              users: data.addedMembers.map((m) => ({
+                id: m.id,
+                name: m.name,
+                email: m.email,
+                image: m.image,
+                role: 'GENERAL',
+              })),
+            });
+          }
+          void mutate(['deal-progress-flow', deal.id]);
+          if (data.summary) {
+            void mutate(
+              (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
+              (deals: OpportunityWithRelations[] | undefined) =>
+                deals?.map((d) =>
+                  d.id === deal.id
+                    ? {
+                        ...d,
+                        progressBoardBucket: data.summary?.progressBoardBucket ?? d.progressBoardBucket,
+                        progressCurrentStepTitle: data.summary?.progressCurrentStepTitle ?? d.progressCurrentStepTitle,
+                        progressCompletedSteps: data.summary?.progressCompletedSteps ?? d.progressCompletedSteps,
+                        progressTotalSteps: data.summary?.progressTotalSteps ?? d.progressTotalSteps,
+                        progressSlaDueAt: data.summary?.progressSlaDueAt
+                          ? new Date(data.summary.progressSlaDueAt)
+                          : null,
+                        ...(data.progressFlow
+                          ? {
+                              progressFlow: {
+                                id: data.progressFlow.id,
+                                status: data.progressFlow.status || 'ACTIVE',
+                                steps: data.progressFlow.steps.map((s) => ({
+                                  ...s,
+                                  status: s.status as "LOCKED" | "ACTIVE" | "PENDING" | "COMPLETED" | "SKIPPED",
+                                  slaDueAt: s.slaDueAt ? new Date(s.slaDueAt) : null,
+                                  completedAt: s.completedAt ? new Date(s.completedAt) : null,
+                                })),
+                              },
+                            }
+                          : {}),
+                        ...(data.reserveId !== undefined ? { reserveId: data.reserveId } : {}),
+                        ...(data.factoryConfirmedReadyDate !== undefined
+                          ? {
+                              factoryConfirmedReadyDate: data.factoryConfirmedReadyDate
+                                ? new Date(data.factoryConfirmedReadyDate)
+                                : null,
+                            }
+                          : {}),
+                        ...(data.factoryReadyDateAcknowledgedAt !== undefined
+                          ? {
+                              factoryReadyDateAcknowledgedAt: data.factoryReadyDateAcknowledgedAt
+                                ? new Date(data.factoryReadyDateAcknowledgedAt)
+                                : null,
+                            }
+                          : {}),
+                      }
+                    : d
+                ),
+              { revalidate: false }
+            );
+          }
         } else if (data?.action === 'DEAL_SUMMARY_UPDATED') {
           void mutate(['deal-summary-on-demand', deal.id]);
         } else if (data?.action === 'DEAL_ACCELERATORS_UPDATED') {
@@ -985,12 +1168,19 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       }
     };
 
+    const handleBridgeEvent = (e: Event) => {
+      const detail = (e as CustomEvent<Parameters<typeof handleUpdate>[0]>).detail;
+      if (detail) handleUpdate(detail);
+    };
+
     channel.bind('pipeline-updated', handleUpdate);
+    window.addEventListener(PIPELINE_REALTIME_BRIDGE_EVENT, handleBridgeEvent);
 
     return () => {
       channel.unbind('pusher:subscription_succeeded', onSubSucceeded);
       channel.unbind('pusher:subscription_error', onSubError);
       channel.unbind('pipeline-updated', handleUpdate);
+      window.removeEventListener(PIPELINE_REALTIME_BRIDGE_EVENT, handleBridgeEvent);
     };
     });
   }, [deal.id, isOpen, loadActivityLogs, mutate, mutateAccelerators, session?.user?.id, applyPusherMemberEvent]);
@@ -1335,6 +1525,17 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
             companyName={deal.company?.name}
             companyDisplayName={deal.company?.displayName}
             hasActions={hasCardActions}
+            showProductionFlowButton={canManageProductionFlow || (dealType === 'SALES_DEAL' && isProductionFlowActive)}
+            isProductionFlowActive={isProductionFlowActive}
+            onProductionFlowClick={() => {
+              if (isProductionFlowActive) {
+                setProgressSubTab('progress');
+                setActiveTab('progress');
+              } else {
+                void preload('all-users', getAllUsers);
+                setIsStartFlowDrawerOpen(true);
+              }
+            }}
             onOpenActions={() => {
               preloadDealTab('notes');
               setIsActionsDrawerOpen(true);
@@ -1447,6 +1648,69 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               );
             }
 
+            if (activeTab === 'cardInfo') {
+              return (
+                <EditDealSubBar
+                  leftContent={
+                    <span className="text-xs font-semibold text-slate-200 px-1">
+                      Card Info (Read-Only)
+                    </span>
+                  }
+                />
+              );
+            }
+
+            if (activeTab === 'progress') {
+              return (
+                <EditDealSubBar
+                  tabs={[
+                    { id: 'progress', label: 'Progress' },
+                    { id: 'system', label: 'System' },
+                  ]}
+                  activeTab={progressSubTab}
+                  onTabChange={(tabId) => {
+                    const next = tabId as 'progress' | 'system';
+                    setProgressSubTab(next);
+                    if (next !== 'system') {
+                      setIsSearchingProgressSystem(false);
+                    }
+                  }}
+                  search={
+                    progressSubTab === 'system'
+                      ? {
+                          isActive: isSearchingProgressSystem,
+                          query: progressSystemSearchQuery,
+                          placeholder: 'Search progress logs...',
+                          onToggle: () => setIsSearchingProgressSystem((prev) => !prev),
+                          onChange: setProgressSystemSearchQuery,
+                          onClear: () => setProgressSystemSearchQuery(''),
+                        }
+                      : undefined
+                  }
+                />
+              );
+            }
+
+            if (activeTab === 'teamChat') {
+              return (
+                <EditDealSubBar
+                  leftContent={
+                    <span className="text-xs font-semibold text-slate-200 px-1">
+                      Team Chat
+                    </span>
+                  }
+                  search={{
+                    isActive: isSearchingTeamChat,
+                    query: teamChatSearchQuery,
+                    placeholder: 'Search team chat...',
+                    onToggle: () => setIsSearchingTeamChat((prev) => !prev),
+                    onChange: setTeamChatSearchQuery,
+                    onClear: () => setTeamChatSearchQuery(''),
+                  }}
+                />
+              );
+            }
+
             if (activeTab === 'notes') {
               return (
                 <EditDealSubBar
@@ -1547,8 +1811,42 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               onShowRewriteModal={() => setShowRewriteModal(true)}
               toast={toast}
             />
+          ) : activeTab === 'teamChat' ? (
+            <DealTeamChatTab
+              deal={deal}
+              session={session}
+              searchQuery={teamChatSearchQuery}
+              onOpenPreview={handleOpenPreview}
+              toast={toast}
+            />
+          ) : activeTab === 'progress' && progressSubTab === 'progress' ? (
+            <DealProgressTab
+              deal={deal}
+              onNavigateToSaleDeal={
+                canUseSalesDeal || isAdmin ? () => setActiveTab('information') : undefined
+              }
+              onOpenStartFlowDrawer={() => {
+                void preload('all-users', getAllUsers);
+                setIsStartFlowDrawerOpen(true);
+              }}
+              onFlowStatusChange={(status) => setLocalFlowStatus(status)}
+              toast={toast}
+            />
           ) : (
             <div className="flex-1 overflow-y-auto overflow-x-hidden p-2 flex flex-col gap-8 custom-scrollbar">
+
+              {activeTab === 'cardInfo' && (
+                <DealCardInfoTab deal={deal} />
+              )}
+
+              {activeTab === 'progress' && progressSubTab === 'system' && (
+                <DealProgressSystemTab
+                  dealId={deal.id}
+                  searchQuery={progressSystemSearchQuery}
+                  isAdmin={isAdmin}
+                  toast={toast}
+                />
+              )}
 
               {activeTab === 'summary' && (
                 <DealSummaryTab
@@ -1599,6 +1897,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                 teamMembers={localTeamMembers}
                 isOwner={isOwner}
                 isAdmin={isAdmin}
+                hasActiveProgressFlow={isProductionFlowActive}
                 currentUserId={session?.user?.id}
                 currentUserEmail={session?.user?.email}
                 isRemovingId={isRemovingId}
@@ -1636,6 +1935,9 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
 
           {/* Activity Tab Bottom Dock (Full width across bottom of panel) */}
           <div id="deal-panel-activity-dock" className="w-full shrink-0 z-10 empty:hidden" />
+
+          {/* Team Chat Tab Bottom Dock (Full width across bottom of panel) */}
+          <div id="deal-panel-teamchat-dock" className="w-full shrink-0 z-10 empty:hidden" />
 
           {/* Notes Tab Bottom Dock (Full width across bottom of panel) */}
           <div id="deal-panel-notes-dock" className="w-full shrink-0 z-10 empty:hidden" />
@@ -1713,6 +2015,107 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           setIsActionsDrawerOpen(false);
           onDealClosed?.(dealId, "LOST");
           onClose();
+        }}
+      />
+
+      {/* Start Production Flow Drawer (requires >= 1 Factory & >= 1 Warehouse member) */}
+      <StartProductionFlowDrawer
+        isOpen={isStartFlowDrawerOpen}
+        onClose={() => setIsStartFlowDrawerOpen(false)}
+        dealTopic={topic}
+        currentOwnerId={deal.ownerId}
+        existingTeamMemberIds={localTeamMembers?.map((tm) => tm.id) || []}
+        isRestart={localFlowStatus === "CLOSED"}
+        isSubmitting={isStartingProductionFlow}
+        onConfirmStart={async (selectedNewUserIds: string[], drawerUsers: StartFlowUserItem[]) => {
+          setIsStartingProductionFlow(true);
+          try {
+            const res = await startDealProgressFlow(deal.id, {
+              memberUserIds: selectedNewUserIds,
+            });
+            setLocalFlowStatus("ACTIVE");
+            void mutate(
+              ['deal-progress-flow', deal.id],
+              (prev: Awaited<ReturnType<typeof getDealProgressFlow>> | undefined) =>
+                prev ? { ...prev, flow: res.flow } : prev,
+              { revalidate: true }
+            );
+            // Update local team members immediately with newly assigned Factory/Warehouse members
+            const userById = new Map(drawerUsers.map((u) => [u.id, u]));
+            const addedUsersList: TeamMemberItem[] = selectedNewUserIds
+              .map((uid) => userById.get(uid))
+              .filter((u): u is StartFlowUserItem => Boolean(u))
+              .map((u) => ({
+                id: u.id,
+                name: u.name,
+                email: u.email,
+                image: u.image,
+                role: u.role || 'GENERAL',
+                departments: (u.departments || []).map((d, idx) => ({
+                  id: d.id || `dept-${idx}`,
+                  name: d.name,
+                })),
+              }));
+            if (addedUsersList.length > 0) {
+              applyPusherMemberEvent({
+                action: 'MEMBERS_ADDED',
+                dealId: deal.id,
+                users: addedUsersList,
+              });
+            }
+            void mutate(
+              (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
+              (deals: OpportunityWithRelations[] | undefined) =>
+                deals?.map((d) =>
+                  d.id === deal.id
+                    ? {
+                        ...d,
+                        teamMembers: res.teamMembers,
+                        progressBoardBucket: res.summary.progressBoardBucket,
+                        progressCurrentStepTitle: res.summary.progressCurrentStepTitle,
+                        progressCompletedSteps: res.summary.progressCompletedSteps,
+                        progressTotalSteps: res.summary.progressTotalSteps,
+                        progressSlaDueAt: res.summary.progressSlaDueAt
+                          ? new Date(res.summary.progressSlaDueAt)
+                          : null,
+                        progressFlow: {
+                          id: res.flow.id,
+                          status: 'ACTIVE',
+                          steps: res.flow.steps.map((s) => ({
+                            order: s.order,
+                            code: s.code,
+                            title: s.title,
+                            status: s.status as "LOCKED" | "ACTIVE" | "PENDING" | "COMPLETED" | "SKIPPED",
+                            isOptional: s.isOptional,
+                            slaDueAt: s.slaDueAt ? new Date(s.slaDueAt) : null,
+                            completedAt: s.completedAt ? new Date(s.completedAt) : null,
+                            ownerDepartment: s.ownerDepartmentId
+                              ? { id: s.ownerDepartmentId, name: s.ownerDepartmentName || '' }
+                              : null,
+                          })),
+                        },
+                      }
+                    : d
+                ),
+              { revalidate: false }
+            );
+            setIsStartFlowDrawerOpen(false);
+            setProgressSubTab('progress');
+            setActiveTab('progress');
+            toast({
+              title: 'Production Flow Started',
+              description: `Started "${res.flow.templateName}" and assigned team members.`,
+              type: 'success',
+            });
+          } catch (err) {
+            toast({
+              title: 'Cannot start Production Flow',
+              description: err instanceof Error ? err.message : 'Please try again.',
+              type: 'error',
+            });
+          } finally {
+            setIsStartingProductionFlow(false);
+          }
         }}
       />
 

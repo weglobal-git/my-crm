@@ -1,7 +1,8 @@
 "use server";
 
 import prisma from "@/lib/prisma";
-import { requireOpportunityAccess, notifyPrivatePipelineUpdate } from "@/lib/pipeline-security";
+import { requireOpportunityAccess, requirePipelineActor, notifyPrivatePipelineUpdate } from "@/lib/pipeline-security";
+import { hasAnyMenuPermission, requireAnyMenuPermission } from "@/lib/access/menu-guard";
 import { aiGateway } from "@/lib/ai/gateway";
 import { GoogleGeminiAdapter } from "@/lib/ai/adapters/gemini";
 import { getServerSession } from "next-auth";
@@ -95,7 +96,8 @@ export async function getDealAccelerators(
 ): Promise<{ success: boolean; data?: DealAcceleratorsState; error?: string }> {
   try {
     if (!options?.bypassAuth) {
-      await requireOpportunityAccess(dealId, { capability: 'deal:view' });
+      const { actor } = await requireOpportunityAccess(dealId, { capability: 'deal:view' });
+      await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
     }
 
     const configRow = await prisma.systemConfig.findUnique({
@@ -184,6 +186,7 @@ export async function generateDealAccelerators(
     let actorId: string | undefined;
     if (!options?.bypassAuth) {
       const access = await requireOpportunityAccess(dealId, { capability: 'deal:interact' });
+      await requireAnyMenuPermission(access.actor.id, access.actor.role, ['pipeline.activity']);
       actorId = access.actor.id;
     }
     if (!actorId) {
@@ -535,6 +538,7 @@ export async function answerDealAccelerator(
     if (!options?.bypassAuth) {
       // ตรวจสอบสิทธิ์: อนุญาตให้ทุกคนที่มีสิทธิ์เข้าถึงดีลนี้ (เช่น อยู่ในกลุ่ม/ทีม, เจ้าของดีล, ผู้จัดการ, Admin) ตอบได้
       const { actor } = await requireOpportunityAccess(dealId, { capability: 'deal:interact' });
+      await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
       currentActorId = actor.id;
       const session = await getServerSession(authOptions);
       userName = session?.user?.name || options?.userName || "ผู้ใช้งาน";
@@ -704,6 +708,7 @@ export async function createManagerCallQuestion(
 ): Promise<{ success: boolean; data?: DealAcceleratorsState; error?: string }> {
   try {
     const { actor } = await requireOpportunityAccess(dealId, { capability: 'deal:interact' });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
     if (actor.role !== "ADMIN" && actor.role !== "MANAGEMENT") {
       return { success: false, error: "Only Admin or Management can send Manager Calls" };
     }
@@ -869,6 +874,7 @@ export async function deleteDealAcceleratorQuestion(
 ): Promise<{ success: boolean; data?: DealAcceleratorsState; error?: string }> {
   try {
     const { actor } = await requireOpportunityAccess(dealId, { capability: 'deal:interact' });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
     if (actor.role !== "ADMIN" && actor.role !== "MANAGEMENT") {
       return { success: false, error: "Only Admin or Management can delete questions" };
     }
@@ -942,7 +948,8 @@ export async function updateDealTargetGoal(
 ): Promise<{ success: boolean; data?: DealAcceleratorsState; error?: string }> {
   try {
     if (!options?.bypassAuth) {
-      await requireOpportunityAccess(dealId, { capability: 'deal:interact' });
+      const { actor } = await requireOpportunityAccess(dealId, { capability: 'deal:interact' });
+      await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
     }
 
     const configRow = await prisma.systemConfig.findUnique({
@@ -1000,6 +1007,10 @@ export async function getPendingAcceleratorsMap(
   if (!dealIds || dealIds.length === 0) return {};
 
   try {
+    const actor = await requirePipelineActor();
+    const canViewActivity = await hasAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    if (!canViewActivity) return {};
+
     const ids = dealIds.map(id => `deal_accelerators_${id}`);
     const rows = await prisma.systemConfig.findMany({
       where: { id: { in: ids } },

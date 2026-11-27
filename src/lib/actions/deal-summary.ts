@@ -2,6 +2,7 @@
 
 import prisma from "@/lib/prisma";
 import { requireOpportunityAccess, notifyPrivatePipelineUpdate } from "@/lib/pipeline-security";
+import { requireAnyMenuPermission } from "@/lib/access/menu-guard";
 import { aiGateway } from "@/lib/ai/gateway";
 import { GoogleGeminiAdapter } from "@/lib/ai/adapters/gemini";
 
@@ -296,7 +297,8 @@ export async function resetDealSummaryPromptConfig() {
  */
 export async function getLatestDealSummary(dealId: string): Promise<DealSummaryResponse> {
   try {
-    await requireOpportunityAccess(dealId, { capability: 'deal:view' });
+    const { actor } = await requireOpportunityAccess(dealId, { capability: 'deal:view' });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.summary']);
 
     const summaryRow = await prisma.systemConfig.findUnique({
       where: { id: `deal_summary_${dealId}` },
@@ -365,7 +367,8 @@ export async function getLatestDealSummary(dealId: string): Promise<DealSummaryR
  */
 export async function generateDealSummary(dealId: string): Promise<DealSummaryResponse> {
   try {
-    await requireOpportunityAccess(dealId, { capability: 'deal:interact' });
+    const { actor } = await requireOpportunityAccess(dealId, { capability: 'deal:interact' });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.summary']);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Unauthorized";
     return { success: false, error: "UNAUTHORIZED", message: msg };

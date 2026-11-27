@@ -10,6 +10,7 @@ import { Search } from 'lucide-react';
 import { useSession } from 'next-auth/react';
 import { updateProfileImage, updateProfileName } from '@/lib/actions/profile';
 import { useDialog } from '@/providers/DialogProvider';
+import { LineNotificationSettings } from '@/components/user/LineNotificationSettings';
 
 type Tab = 'profile' | 'language' | 'theme' | 'notifications';
 
@@ -329,22 +330,7 @@ export default function UserProfileClient() {
 
         {activeTab === 'notifications' && (
           <SettingsContent title="Notifications">
-            <SettingsGroup label="Integrations">
-              <SettingsRow>
-                <div className="flex items-center justify-between w-full py-1">
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-slate-100">LINE Notify</span>
-                    <span className="text-xs text-slate-400">Receive system alerts via LINE messaging</span>
-                  </div>
-                  <button className="flex items-center gap-2 bg-[#00B900] text-white px-4 py-2 rounded-lg text-xs font-medium hover:bg-[#009900] transition-colors">
-                    <div className="w-4 h-4 bg-white rounded-full flex items-center justify-center">
-                      <div className="w-2.5 h-2.5 bg-[#00B900] rounded-full"></div>
-                    </div>
-                    Connect LINE
-                  </button>
-                </div>
-              </SettingsRow>
-            </SettingsGroup>
+            <LineNotificationSettings />
           </SettingsContent>
         )}
 

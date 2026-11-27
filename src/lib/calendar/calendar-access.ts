@@ -13,6 +13,7 @@ export interface CalendarActor {
   role: Role;
   departments: string[];
   hasInformationPerm: boolean;
+  hasCardInfoPerm?: boolean;
 }
 
 /**
@@ -45,20 +46,24 @@ export async function getCalendarActorFromSession(): Promise<CalendarActor> {
   const role = dbUser.role || 'GENERAL';
   const departments = dbUser.departments.map((d: { name: string }) => d.name);
 
-  // Check pipeline.information menu permission for Goods Ready / Loading access
+  // Check pipeline.information (editable + financials) and pipeline.cardInfo (read-only milestones)
   let hasInformationPerm = role === 'ADMIN';
-  if (!hasInformationPerm) {
+  let hasCardInfoPerm = role === 'ADMIN';
+  if (role !== 'ADMIN') {
     const visibleKeys = await getUserVisibleMenuKeys(dbUser.id);
     hasInformationPerm = visibleKeys.includes('pipeline.information');
+    hasCardInfoPerm = visibleKeys.includes('pipeline.cardInfo');
   }
 
   return {
     id: dbUser.id,
     name: dbUser.name,
     email: dbUser.email,
+    image: dbUser.image,
     role,
     departments,
     hasInformationPerm,
+    hasCardInfoPerm,
   };
 }
 

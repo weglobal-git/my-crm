@@ -39,6 +39,7 @@ export interface CalendarFinancialInfoDTO {
   status: string;
   revision: number;
   canEdit: boolean;
+  canViewFinancials?: boolean;
 }
 
 export interface CalendarSearchResultDTO extends CalendarMonthItemDTO {

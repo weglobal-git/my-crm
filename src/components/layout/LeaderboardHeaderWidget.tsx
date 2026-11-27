@@ -4,6 +4,7 @@ import { useState, useMemo, useEffect, useRef } from "react";
 import useSWR, { preload } from "swr";
 import { useSession } from "next-auth/react";
 import { Trophy } from "lucide-react";
+import { usePermissions } from "@/providers/PermissionProvider";
 import {
   createScopeToken,
   dashboardLeaderboardKey,
@@ -32,6 +33,8 @@ function formatNavbarXp(score: number): string {
 
 export function LeaderboardHeaderWidget() {
   const { data: session } = useSession();
+  const { canSee, isAdmin, isLoading: isPermissionsLoading } = usePermissions();
+  const canViewLeaderboard = isAdmin || (!isPermissionsLoading && canSee("pipeline.activity"));
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [selectedDeptId, setSelectedDeptId] = useState<string | null>(null);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -64,7 +67,7 @@ export function LeaderboardHeaderWidget() {
   );
 
   const { data: winnerData, isLoading: isWidgetLoading, mutate: mutateWinner } = useSWR(
-    session?.user?.id ? winnerKey : null,
+    session?.user?.id && canViewLeaderboard ? winnerKey : null,
     async () => {
       return await getLeaderboardWinnerSummaryAction({
         departmentId: selectedDeptId,
@@ -92,7 +95,7 @@ export function LeaderboardHeaderWidget() {
   );
 
   const { data: drawerData, error, isLoading, mutate: mutateDrawer } = useSWR(
-    session?.user?.id && isDrawerOpen ? drawerKey : null,
+    session?.user?.id && canViewLeaderboard && isDrawerOpen ? drawerKey : null,
     async () => {
       return await getDashboardLeaderboardAction({
         departmentId: selectedDeptId,
@@ -117,12 +120,12 @@ export function LeaderboardHeaderWidget() {
   }, []);
 
   useEffect(() => {
-    if (!isDrawerOpen || !session?.user?.id) return;
+    if (!isDrawerOpen || !session?.user?.id || !canViewLeaderboard) return;
     void mutateWinner();
     void mutateDrawer();
-  }, [isDrawerOpen, mutateWinner, mutateDrawer, session?.user?.id]);
+  }, [isDrawerOpen, mutateWinner, mutateDrawer, session?.user?.id, canViewLeaderboard]);
 
-  if (!session?.user) return null;
+  if (!session?.user || !canViewLeaderboard) return null;
 
   const isCurrentPeriod = drawerMonth === currentMonth && drawerYear === currentYear;
   const drawerRank1 =

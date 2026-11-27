@@ -3,9 +3,11 @@ import prisma from "@/lib/prisma";
 import { getOpportunityAccessWhere, type PipelineActor } from "@/lib/pipeline-security";
 import {
   pipelineOpportunitySelect,
+  operationsCardSelect,
   buildPipelineSearchWhere,
   type KanbanCardDTO,
 } from "@/lib/pipeline-opportunities";
+import { hasAnyMenuPermission } from "@/lib/access/menu-guard";
 import { recordPipelineActionMetric } from "@/lib/pipeline-action-telemetry";
 
 export interface CompletedCursorResult {
@@ -173,18 +175,32 @@ export async function getCompletedOpportunitiesCursorForActor(
     }
   }
 
-  const rawDeals = await prisma.opportunity.findMany({
-    where: whereClause,
-    orderBy: [
-      { closedAt: { sort: "desc", nulls: "last" } },
-      { id: "desc" },
-    ],
-    take: limit + 1,
-    select: pipelineOpportunitySelect,
-  });
+  const useOperationsSelect =
+    actor.role !== "ADMIN" &&
+    !(await hasAnyMenuPermission(actor.id, actor.role, ["pipeline.activity"]));
+
+  const rawDeals = useOperationsSelect
+    ? await prisma.opportunity.findMany({
+        where: whereClause,
+        orderBy: [
+          { closedAt: { sort: "desc", nulls: "last" } },
+          { id: "desc" },
+        ],
+        take: limit + 1,
+        select: operationsCardSelect,
+      })
+    : await prisma.opportunity.findMany({
+        where: whereClause,
+        orderBy: [
+          { closedAt: { sort: "desc", nulls: "last" } },
+          { id: "desc" },
+        ],
+        take: limit + 1,
+        select: pipelineOpportunitySelect,
+      });
 
   const hasMore = rawDeals.length > limit;
-  const items = hasMore ? rawDeals.slice(0, limit) : rawDeals;
+  const items = (hasMore ? rawDeals.slice(0, limit) : rawDeals) as unknown as KanbanCardDTO[];
 
   let nextCursor: string | null = null;
   if (hasMore && items.length > 0) {

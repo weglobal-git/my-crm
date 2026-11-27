@@ -197,6 +197,11 @@ export function NotificationDrawer({
                 const isResponding = respondingId === notif.id;
                 const isRequestType = ["DEAL_TRANSFER_REQUEST", "TEAM_INVITE_REQUEST"].includes(notif.type);
                 const isCalendarReminder = notif.type === 'CALENDAR_REMINDER';
+                const isOperationsPipelineNotif = [
+                  'TEAM_CHAT_MESSAGE',
+                  'PROGRESS_HANDOFF',
+                  'PROGRESS_DATE_CONFIRMED',
+                ].includes(notif.type);
                 const [calendarEventId, occurrenceStartAt] = isCalendarReminder ? (notif.referenceId || '').split('|') : ['', ''];
                 const calendarMonth = occurrenceStartAt && !Number.isNaN(new Date(occurrenceStartAt).getTime())
                   ? new Date(occurrenceStartAt).toISOString().slice(0, 7)
@@ -226,7 +231,9 @@ export function NotificationDrawer({
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-sm font-semibold text-slate-200 truncate">
-                            {isCalendarReminder ? notif.title : (notif.sender?.name || "Team Member")}
+                            {isCalendarReminder || isOperationsPipelineNotif
+                              ? notif.title
+                              : (notif.sender?.name || "Team Member")}
                           </span>
                           <span className="text-xs text-slate-500 shrink-0">
                             {formatRelativeTime(notif.createdAt)}
@@ -278,6 +285,33 @@ export function NotificationDrawer({
                         >
                           <CalendarDays className="w-3.5 h-3.5" />
                           View calendar
+                        </Link>
+                        <button
+                          type="button"
+                          disabled={isResponding}
+                          onClick={() => handleDismiss(notif.id)}
+                          className="px-3 py-1.5 rounded-lg border border-[#4E4F50] text-slate-300 text-xs font-semibold hover:bg-[#3A3B3C] disabled:opacity-50"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    )}
+                    {isOperationsPipelineNotif && (
+                      <div className="flex items-center justify-end gap-2 pl-12">
+                        <Link
+                          href={
+                            notif.referenceId
+                              ? `/pipeline?dealId=${encodeURIComponent(notif.referenceId)}&tab=${
+                                  notif.type === "TEAM_CHAT_MESSAGE"
+                                    ? "teamChat"
+                                    : "progress"
+                                }`
+                              : "/pipeline"
+                          }
+                          onClick={() => { void handleDismiss(notif.id); onClose(); }}
+                          className="flex items-center justify-center gap-1.5 bg-[#C7F33C] text-slate-950 px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-[#b8e332] transition-colors"
+                        >
+                          Open Pipeline
                         </Link>
                         <button
                           type="button"

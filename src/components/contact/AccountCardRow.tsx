@@ -245,16 +245,16 @@ export const AccountCardRow = memo(function AccountCardRow({
       onKeyDown={handleKeyDown}
       onPointerEnter={() => onIntent?.(account.id)}
       onFocus={() => onIntent?.(account.id)}
-      className="group w-full text-left rounded-xl transition-all duration-150 cursor-pointer select-none px-6 py-1.5 mb-2.5 flex items-center min-h-[52px] border border-transparent bg-[#3A3B3C] hover:bg-[#2C2D30] text-slate-100"
+      className="group w-full text-left rounded-xl transition-colors duration-150 cursor-pointer select-none px-4 py-2 mb-2 flex items-center min-h-[56px] border border-transparent bg-[#3A3B3C] hover:bg-[#444648] text-slate-100"
     >
-      {/* Desktop Grid Layout */}
+      {/* Desktop Standard Card Layout (Matches ProductCardRow Standard card) */}
       <div className="hidden sm:grid grid-cols-[72px_minmax(0,1fr)_170px_120px_100px] gap-4 items-center w-full">
         {/* Col 1: Success Rate Percentage & Won/Total Valued Deals */}
-        <div className="w-[72px] shrink-0 flex flex-col justify-center">
-          <span className="text-lg font-bold tracking-tight leading-none text-white">
+        <div className="w-[72px] shrink-0 flex flex-col justify-center tabular-nums">
+          <span className="text-sm font-bold tracking-tight leading-none text-slate-100">
             {account.successRate}%
           </span>
-          <span className="text-[11px] font-medium leading-tight mt-0.5 tabular-nums text-slate-400">
+          <span className="text-[11px] font-normal leading-tight mt-0.5 text-slate-400">
             {account.wonDealsCount}/{account.totalDealsCount}
           </span>
         </div>
@@ -277,15 +277,15 @@ export const AccountCardRow = memo(function AccountCardRow({
                   e.stopPropagation();
                   onOpenAISummary?.(account.id);
                 }}
-                className="p-1 -my-1 rounded transition-all duration-150 shrink-0 cursor-pointer flex items-center justify-center text-[#C7F33C] hover:text-[#d4f85e] hover:bg-[#C7F33C]/15 active:scale-95"
+                className="w-5 h-5 rounded transition-colors shrink-0 cursor-pointer flex items-center justify-center text-[#C7F33C] hover:text-[#d4f85e] hover:bg-[#C7F33C]/15"
               >
-                <Bot className="w-5 h-5" />
+                <Bot className="w-4 h-4" />
               </button>
             )}
           </div>
           {showOfficialSubtitle && (
             <p
-              className="text-xs truncate mt-0.5 leading-tight text-slate-400 font-medium"
+              className="text-xs font-normal truncate mt-0.5 leading-tight text-slate-400"
               title={officialName}
             >
               {officialName}
@@ -295,7 +295,7 @@ export const AccountCardRow = memo(function AccountCardRow({
 
         {/* Col 3: Star Rating */}
         <div
-          className="w-[170px] shrink-0 flex items-center gap-1.5"
+          className="w-[170px] shrink-0 flex items-center gap-1.5 tabular-nums"
           onClick={(e) => e.stopPropagation()}
           onMouseLeave={() => setHoverRating(null)}
         >
@@ -333,33 +333,33 @@ export const AccountCardRow = memo(function AccountCardRow({
 
         {/* Col 4: Account Type */}
         <div className="w-[120px] shrink-0 flex items-center">
-          <span className="font-normal text-[13px] leading-tight truncate text-slate-200">
+          <span className="font-normal text-xs leading-tight truncate text-slate-300">
             {formattedType}
           </span>
         </div>
 
         {/* Col 5: Country */}
         <div className="w-[100px] shrink-0 flex items-center justify-end">
-          <span className="font-normal text-[13px] leading-tight truncate text-right text-slate-200">
+          <span className="font-normal text-xs leading-tight truncate text-right text-slate-300">
             {countryDisplay}
           </span>
         </div>
       </div>
 
       {/* Mobile Layout (Clean Single-Row for Mobile) */}
-      <div className="flex sm:hidden items-center justify-between w-full py-1">
+      <div className="flex sm:hidden items-center justify-between w-full py-0.5">
         <div className="flex items-center gap-3 min-w-0 flex-1">
-          <div className="shrink-0 flex flex-col items-center justify-center min-w-[50px]">
-            <span className="text-base font-bold tracking-tight leading-none text-white">
+          <div className="shrink-0 flex flex-col items-center justify-center min-w-[50px] tabular-nums">
+            <span className="text-sm font-bold tracking-tight leading-none text-slate-100">
               {account.successRate}%
             </span>
-            <span className="text-[10px] font-medium leading-tight mt-0.5 tabular-nums text-slate-400">
+            <span className="text-[10px] font-normal leading-tight mt-0.5 text-slate-400">
               {account.wonDealsCount}/{account.totalDealsCount}
             </span>
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0">
-              <h4 className="text-sm font-bold truncate text-white">
+              <h4 className="text-[13px] font-semibold truncate text-slate-100">
                 {displayName}
               </h4>
               {account.hasAiSummary && (
@@ -371,14 +371,14 @@ export const AccountCardRow = memo(function AccountCardRow({
                     e.stopPropagation();
                     onOpenAISummary?.(account.id);
                   }}
-                  className="p-1 -my-1 rounded transition-all duration-150 shrink-0 cursor-pointer flex items-center justify-center text-[#C7F33C] hover:text-[#d4f85e] hover:bg-[#C7F33C]/15 active:scale-95"
+                  className="w-5 h-5 rounded transition-colors shrink-0 cursor-pointer flex items-center justify-center text-[#C7F33C] hover:text-[#d4f85e] hover:bg-[#C7F33C]/15"
                 >
                   <Bot className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
             {showOfficialSubtitle && (
-              <p className="text-xs truncate text-slate-400">
+              <p className="text-xs font-normal truncate text-slate-400 mt-0.5">
                 {officialName}
               </p>
             )}

@@ -2,7 +2,8 @@
 
 import { after } from "next/server";
 import prisma from "@/lib/prisma";
-import { notifyPrivatePipelineUpdate, requireOpportunityAccess } from "@/lib/pipeline-security";
+import { notifyPrivatePipelineUpdate, requireOpportunityAccess, requirePipelineActor } from "@/lib/pipeline-security";
+import { hasAnyMenuPermission, requireAnyMenuPermission } from "@/lib/access/menu-guard";
 
 function runBackgroundJob(task: () => Promise<unknown>) {
   try {
@@ -22,9 +23,9 @@ function runBackgroundJob(task: () => Promise<unknown>) {
 
 export async function getNotes(opportunityId: string) {
   try {
-    const [, notes] = await Promise.all([
-      requireOpportunityAccess(opportunityId, { capability: 'deal:view' }),
-      prisma.note.findMany({
+    const { actor } = await requireOpportunityAccess(opportunityId, { capability: 'deal:view' });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.notes']);
+    const notes = await prisma.note.findMany({
       where: { opportunityId },
       include: {
         author: {
@@ -35,8 +36,7 @@ export async function getNotes(opportunityId: string) {
         { isPinned: "desc" },
         { createdAt: "desc" },
       ],
-    }),
-  ]);
+    });
 
     return notes;
   } catch (error) {
@@ -48,6 +48,7 @@ export async function getNotes(opportunityId: string) {
 export async function createNote(opportunityId: string, content: string, color?: string) {
   try {
     const { actor } = await requireOpportunityAccess(opportunityId, { capability: 'deal:interact' });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.notes']);
 
     const note = await prisma.note.create({
       data: {
@@ -82,6 +83,7 @@ export async function deleteNote(noteId: string) {
     });
     if (!note) throw new Error("Note not found");
     const { actor } = await requireOpportunityAccess(note.opportunityId, { capability: 'deal:interact' });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.notes']);
 
     if (note.authorId !== actor.id && actor.role !== "ADMIN") {
       throw new Error("Unauthorized to delete this note");
@@ -106,7 +108,8 @@ export async function togglePinNote(noteId: string, isPinned: boolean) {
       select: { id: true, opportunityId: true },
     });
     if (!existingNote) throw new Error("Note not found");
-    await requireOpportunityAccess(existingNote.opportunityId, { capability: 'deal:interact' });
+    const { actor } = await requireOpportunityAccess(existingNote.opportunityId, { capability: 'deal:interact' });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.notes']);
 
     const note = await prisma.note.update({
       where: { id: noteId },
@@ -132,7 +135,8 @@ export async function toggleCompleteNote(noteId: string, isCompleted: boolean) {
       select: { id: true, opportunityId: true },
     });
     if (!existingNote) throw new Error("Note not found");
-    await requireOpportunityAccess(existingNote.opportunityId, { capability: 'deal:interact' });
+    const { actor } = await requireOpportunityAccess(existingNote.opportunityId, { capability: 'deal:interact' });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.notes']);
 
     const note = await prisma.note.update({
       where: { id: noteId },
@@ -168,6 +172,10 @@ export async function getPendingTodosMap(
   if (!dealIds || dealIds.length === 0) return {};
 
   try {
+    const actor = await requirePipelineActor();
+    const canViewNotes = await hasAnyMenuPermission(actor.id, actor.role, ['pipeline.notes']);
+    if (!canViewNotes) return {};
+
     const notes = await prisma.note.findMany({
       where: {
         opportunityId: { in: dealIds },

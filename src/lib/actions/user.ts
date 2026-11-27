@@ -5,6 +5,7 @@ import { Role } from "@prisma/client";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { revalidatePath } from "next/cache";
+import { invalidatePermissionCache } from "@/lib/actions/permission";
 
 async function checkAdmin() {
   const session = await getServerSession(authOptions);
@@ -71,18 +72,57 @@ export async function createDepartment(name: string) {
 
 export async function deleteDepartment(id: string) {
   await checkAdmin();
-  // Check if department has users
-  const dept = await prisma.department.findUnique({
-    where: { id },
-    include: { _count: { select: { users: true } } }
-  });
+  // Check if department has users or is still referenced by Production Flow templates / active deal flows
+  const [dept, templateGroups, activeSteps] = await Promise.all([
+    prisma.department.findUnique({
+      where: { id },
+      include: { _count: { select: { users: true } } },
+    }),
+    prisma.progressFlowTemplateGroup.findMany({
+      select: { ownerDepartmentId: true, configJson: true },
+    }),
+    prisma.dealProgressStep.findMany({
+      where: {
+        flow: {
+          status: "ACTIVE",
+          opportunity: { status: "OPEN" },
+        },
+      },
+      select: { ownerDepartmentId: true, configSnapshotJson: true },
+    }),
+  ]);
 
   if (!dept) throw new Error("Department not found");
   if (dept._count.users > 0) {
     throw new Error("Cannot delete department because it has users assigned to it.");
   }
 
+  const matchesConfigDeptId = (cfg: unknown) => {
+    if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return false;
+    const obj = cfg as Record<string, unknown>;
+    return obj.factoryDepartmentId === id || obj.warehouseDepartmentId === id;
+  };
+
+  const usedInTemplate = templateGroups.some(
+    (g) => g.ownerDepartmentId === id || matchesConfigDeptId(g.configJson)
+  );
+  if (usedInTemplate) {
+    throw new Error(
+      "Cannot delete department because it is assigned in the Production Flow template."
+    );
+  }
+
+  const usedInActiveFlow = activeSteps.some(
+    (s) => s.ownerDepartmentId === id || matchesConfigDeptId(s.configSnapshotJson)
+  );
+  if (usedInActiveFlow) {
+    throw new Error(
+      "Cannot delete department because it is still assigned to active Production Flows on open deals."
+    );
+  }
+
   await prisma.department.delete({ where: { id } });
+  await invalidatePermissionCache();
   revalidatePath("/system");
   return true;
 }
@@ -187,6 +227,7 @@ export async function updateDepartmentName(id: string, name: string) {
     data: { name: name.trim() }
   });
   
+  await invalidatePermissionCache();
   revalidatePath("/system");
   return dept;
 }

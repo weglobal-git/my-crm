@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 import { ProductStatus, Prisma } from "@prisma/client";
+import { requireAnyMenuPermission } from "@/lib/access/menu-guard";
 import {
   ProductListItemDTO,
   ProductOverviewDTO,
@@ -14,7 +15,15 @@ import {
   resolveUnifiedPrice,
 } from "@/lib/product/product-dto";
 
+async function requireProductAccess() {
+  const session = await getServerSession(authOptions);
+  if (!session?.user?.id) throw new Error("Unauthorized");
+  await requireAnyMenuPermission(session.user.id, session.user.role, ["product", "pipeline.information"]);
+  return session;
+}
+
 export async function getProductCategories(): Promise<{ id?: string; category: string; count: number; order?: number; isDefault?: boolean }[]> {
+  await requireProductAccess();
   try {
     const dbCategoriesPromise: Promise<{ id: string; name: string; order: number; isDefault?: boolean }[]> =
       (prisma as any).productCategory
@@ -70,6 +79,7 @@ export async function getProductCategories(): Promise<{ id?: string; category: s
 }
 
 export async function getProductBrands(): Promise<{ id?: string; brand: string; count: number; order?: number; isDefault?: boolean }[]> {
+  await requireProductAccess();
   try {
     const dbBrandsPromise: Promise<{ id: string; name: string; order: number; isDefault?: boolean }[]> =
       (prisma as any).productBrand
@@ -208,6 +218,7 @@ export async function getProductsWithFilters({
   total: number;
   stats: { availableCount: number; unavailableCount: number; totalCount: number };
 }> {
+  await requireProductAccess();
   const where: Prisma.ProductWhereInput = {};
   let hasExtraFilters = false;
 
@@ -361,6 +372,7 @@ export async function getCachedInitialProducts(options?: {
 }
 
 export async function getProductOverview(productId: string): Promise<ProductOverviewDTO | null> {
+  await requireProductAccess();
   const product = await prisma.product.findUnique({
     where: { id: productId },
     include: {
@@ -448,8 +460,7 @@ export async function updateProductStarRating(
   productId: string,
   starRating: number
 ): Promise<{ success: boolean; starRating: number; updatedAt: string }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   const clamped = Math.max(0, Math.min(5, Math.round(starRating)));
   const updated = await prisma.product.update({
@@ -469,8 +480,7 @@ export async function updateProductStatus(
   productId: string,
   status: ProductStatus
 ): Promise<{ success: boolean; status: ProductStatus; updatedAt: string }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   const [updated] = await prisma.$transaction([
     prisma.product.update({
@@ -501,8 +511,7 @@ export async function updateVariantPrice(
     status?: ProductStatus;
   }
 ): Promise<{ success: boolean; variantId: string; updatedAt: string }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   const updated = await prisma.productVariant.update({
     where: { id: variantId },
@@ -555,8 +564,7 @@ export async function updateVariantStatus(
   productStatus: ProductStatus;
   updatedAt: string;
 }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   const updated = await prisma.productVariant.update({
     where: { id: variantId },
@@ -593,8 +601,7 @@ export async function setDefaultVariant(
   productId: string,
   variantId: string
 ): Promise<{ success: boolean; productId: string; variantId: string }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   await prisma.$transaction([
     prisma.productVariant.updateMany({
@@ -639,8 +646,7 @@ export async function updateProductDetails(
     starRating?: number;
   }
 ): Promise<{ success: boolean; product: ProductListItemDTO }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   const updated = await prisma.product.update({
     where: { id: productId },
@@ -707,8 +713,7 @@ export async function createProduct(data: {
   cartonGrossWeight?: number | null;
   remark?: string | null;
 }): Promise<{ success: boolean; product: ProductListItemDTO }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   const created = await prisma.product.create({
     data: {
@@ -764,8 +769,7 @@ export async function createProductVariant(
   variant: ProductVariantDTO;
   product: ProductListItemDTO;
 }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   const parentProduct = await prisma.product.findUnique({
     where: { id: productId },
@@ -944,8 +948,7 @@ export async function deleteProductVariant(
   newPrimaryVariantId: string | null;
   product: ProductListItemDTO;
 }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   const existing = await prisma.productVariant.findUnique({
     where: { id: variantId },
@@ -1023,8 +1026,7 @@ export async function deleteProduct(
   success: boolean;
   deletedProductId: string;
 }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   const existing = await prisma.product.findUnique({
     where: { id: productId },
@@ -1060,8 +1062,7 @@ export async function upsertCompanyPrice(
   companyId: string,
   price: number
 ): Promise<{ success: boolean }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   await prisma.companyPrice.upsert({
     where: {
@@ -1090,8 +1091,7 @@ export async function batchUpsertCompanyPrices(
     price: number;
   }>
 ): Promise<{ success: boolean; count: number }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
   if (!entries || entries.length === 0) return { success: true, count: 0 };
 
   const ops = entries.map((item) => {
@@ -1132,8 +1132,7 @@ export async function batchUpdateProductBasePrices(
     price: number;
   }>
 ): Promise<{ success: boolean; count: number }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
   if (!entries || entries.length === 0) return { success: true, count: 0 };
 
   const ops = entries.flatMap((item) => [
@@ -1247,8 +1246,7 @@ export async function saveProductAll(
   product: ProductListItemDTO;
   overview: ProductOverviewDTO;
 }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   const { details, variants = [], primaryVariantId, customerPrices = [] } = payload;
   const ops: Prisma.PrismaPromise<any>[] = [];
@@ -1504,8 +1502,7 @@ export async function saveProductAll(
 
 // Taxonomy Management Actions (Manage Categories & Brands)
 export async function createTaxonomyCategory(name: string) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
   const trimmed = name.trim();
   if (!trimmed) throw new Error("Category name required");
 
@@ -1517,8 +1514,7 @@ export async function createTaxonomyCategory(name: string) {
 }
 
 export async function updateTaxonomyCategory(id: string, name: string) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
   const trimmed = name.trim();
   const existing = await prisma.productCategory.findUnique({ where: { id } });
   if (!existing) throw new Error("Category not found");
@@ -1538,14 +1534,12 @@ export async function updateTaxonomyCategory(id: string, name: string) {
 }
 
 export async function deleteTaxonomyCategory(id: string) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
   return prisma.productCategory.delete({ where: { id } });
 }
 
 export async function reorderTaxonomyCategories(orderedIds: string[]) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   await prisma.$transaction(
     orderedIds.map((id, index) =>
@@ -1562,8 +1556,7 @@ export async function toggleDefaultTaxonomyCategory(
   id: string,
   isDefault?: boolean
 ): Promise<{ success: boolean; id: string; isDefault: boolean }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   const existing = await prisma.productCategory.findUnique({ where: { id } });
   if (!existing) throw new Error("Category not found");
@@ -1578,8 +1571,7 @@ export async function toggleDefaultTaxonomyCategory(
 }
 
 export async function clearAllDefaultCategories(): Promise<{ success: boolean }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   await prisma.productCategory.updateMany({
     data: { isDefault: false },
@@ -1592,8 +1584,7 @@ export async function setDefaultTaxonomyCategory(
   id: string | null,
   isDefault?: boolean
 ): Promise<{ success: boolean; defaultId: string | null }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   if (!id) {
     await prisma.productCategory.updateMany({
@@ -1615,8 +1606,7 @@ export async function setDefaultTaxonomyCategory(
 }
 
 export async function createTaxonomyBrand(name: string) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
   const trimmed = name.trim();
   if (!trimmed) throw new Error("Brand name required");
 
@@ -1628,8 +1618,7 @@ export async function createTaxonomyBrand(name: string) {
 }
 
 export async function updateTaxonomyBrand(id: string, name: string) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
   const trimmed = name.trim();
   const existing = await prisma.productBrand.findUnique({ where: { id } });
   if (!existing) throw new Error("Brand not found");
@@ -1649,14 +1638,12 @@ export async function updateTaxonomyBrand(id: string, name: string) {
 }
 
 export async function deleteTaxonomyBrand(id: string) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
   return prisma.productBrand.delete({ where: { id } });
 }
 
 export async function reorderTaxonomyBrands(orderedIds: string[]) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   await prisma.$transaction(
     orderedIds.map((id, index) =>
@@ -1673,8 +1660,7 @@ export async function toggleDefaultTaxonomyBrand(
   id: string,
   isDefault?: boolean
 ): Promise<{ success: boolean; id: string; isDefault: boolean }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   const existing = await prisma.productBrand.findUnique({ where: { id } });
   if (!existing) throw new Error("Brand not found");
@@ -1689,8 +1675,7 @@ export async function toggleDefaultTaxonomyBrand(
 }
 
 export async function clearAllDefaultBrands(): Promise<{ success: boolean }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   await prisma.productBrand.updateMany({
     data: { isDefault: false },
@@ -1703,8 +1688,7 @@ export async function setDefaultTaxonomyBrand(
   id: string | null,
   isDefault?: boolean
 ): Promise<{ success: boolean; defaultId: string | null }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   if (!id) {
     await prisma.productBrand.updateMany({
@@ -1729,8 +1713,7 @@ export async function reorderProductVariants(
   productId: string,
   orderedVariantIds: string[]
 ): Promise<{ success: boolean; productId: string }> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
 
   await prisma.$transaction(
     orderedVariantIds.map((id, index) =>
@@ -1752,8 +1735,7 @@ export async function reorderProductVariants(
 export async function getBatchProductOverviews(
   productIds: string[]
 ): Promise<ProductOverviewDTO[]> {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) throw new Error("Unauthorized");
+  const session = await requireProductAccess();
   if (!productIds || productIds.length === 0) return [];
 
   const rawProducts = await prisma.product.findMany({

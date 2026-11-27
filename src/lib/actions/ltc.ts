@@ -1,7 +1,8 @@
 "use server";
 
 import prisma from "@/lib/prisma";
-import { requirePipelineActor, notifyPipelineAudience, type PipelineActor } from "@/lib/pipeline-security";
+import { requirePipelineActor, notifyPipelineAudience } from "@/lib/pipeline-security";
+import { getUserVisibleMenuKeys } from "@/lib/actions/permission";
 import { safePusherTrigger } from "@/lib/pusher-server";
 import { dispatchDashboardInvalidation } from "@/lib/dashboard/dashboard-realtime-server";
 import { formatLtcDuration } from "@/lib/business-days";
@@ -26,11 +27,22 @@ export async function invalidateLtcCache(): Promise<void> {
   cachedLtcResult = null;
 }
 
+async function requireLtcActor() {
+  const actor = await requirePipelineActor();
+  if (actor.role !== "ADMIN") {
+    const visibleKeys = await getUserVisibleMenuKeys(actor.id);
+    if (!visibleKeys.includes("pipeline.information")) {
+      throw new Error("Forbidden");
+    }
+  }
+  return actor;
+}
+
 /**
  * Fetch all Qualified Customer accounts that meet LTC threshold criteria
  */
 export async function getLtcAccountsAction(): Promise<LtcSummaryResult> {
-  await requirePipelineActor();
+  await requireLtcActor();
 
   const now = new Date();
   if (cachedLtcResult && cachedLtcResult.expires > now.getTime()) {
@@ -224,7 +236,7 @@ export async function getLtcCountAction(): Promise<number> {
 export async function unqualifyAccountAction(
   companyId: string
 ): Promise<{ success: boolean }> {
-  const actor = await requirePipelineActor();
+  const actor = await requireLtcActor();
   cachedLtcResult = null;
 
   await prisma.company.update({
@@ -270,7 +282,7 @@ export async function createLtcDealAction(
   companyId: string,
   preferredStageId?: string
 ): Promise<{ success: boolean; deal: unknown }> {
-  const actor = await requirePipelineActor();
+  const actor = await requireLtcActor();
   cachedLtcResult = null;
 
   // Find leftmost stage if not specified

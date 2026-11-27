@@ -47,10 +47,12 @@ export function projectOpportunityDatesToCalendarItems(
       : { id: opp.ownerId, name: 'Unknown', image: null };
     const departmentId = opp.owner?.departments?.[0]?.id ?? null;
 
-    // 1. Goods Ready Date projection (requires pipeline.information & SALES_DEAL)
+    const canSeeMilestones = Boolean(actor.hasInformationPerm || actor.hasCardInfoPerm);
+
+    // 1. Goods Ready Date projection (requires pipeline.information OR pipeline.cardInfo & SALES_DEAL)
     if (
       opp.goodsReadyDate &&
-      actor.hasInformationPerm &&
+      canSeeMilestones &&
       (!opp.type || opp.type === 'SALES_DEAL')
     ) {
       const readyDate = new Date(opp.goodsReadyDate);
@@ -77,10 +79,10 @@ export function projectOpportunityDatesToCalendarItems(
       }
     }
 
-    // 2. Goods Loading Date projection (requires pipeline.information & SALES_DEAL)
+    // 2. Goods Loading Date projection (requires pipeline.information OR pipeline.cardInfo & SALES_DEAL)
     if (
       opp.goodsLoadingDate &&
-      actor.hasInformationPerm &&
+      canSeeMilestones &&
       (!opp.type || opp.type === 'SALES_DEAL')
     ) {
       const loadingDate = new Date(opp.goodsLoadingDate);
@@ -305,8 +307,9 @@ export async function getCalendarMonthSnapshot(
   }
 
   // Parallel query: Opportunities + CalendarEvents
+  const canSeeDealMilestones = Boolean(actor.hasInformationPerm || actor.hasCardInfoPerm);
   const [opportunities, calendarEvents] = await Promise.all([
-    actor.hasInformationPerm ? prisma.opportunity.findMany({
+    canSeeDealMilestones ? prisma.opportunity.findMany({
       where: {
         AND: [
           accessWhere,

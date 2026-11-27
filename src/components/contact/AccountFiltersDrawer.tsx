@@ -55,17 +55,21 @@ export interface AccountFilterContentProps {
 }
 
 const TYPE_LABEL_MAP: Record<string, string> = {
-  CUSTOMER: "CUSTOMER",
-  TRADER: "TRADING",
-  SHIPPING: "SHIPPING",
-  MY_OFFICE: "MY OFFICE",
-  SUPPLIER: "SUPPLIER",
-  PARTNER: "PARTNER",
-  OTHER: "OTHER",
+  CUSTOMER: "Customer",
+  TRADER: "Trading",
+  SHIPPING: "Shipping",
+  MY_OFFICE: "My Office",
+  SUPPLIER: "Supplier",
+  PARTNER: "Partner",
+  OTHER: "Other",
 };
 
 function formatTypeLabel(type: string): string {
-  return TYPE_LABEL_MAP[type] || type.replace(/_/g, " ").toUpperCase();
+  if (TYPE_LABEL_MAP[type]) return TYPE_LABEL_MAP[type];
+  return type
+    .replace(/_/g, " ")
+    .toLowerCase()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 const DEFAULT_COUNTRIES = [
@@ -774,7 +778,7 @@ export function AccountFiltersDrawer({
           </div>
 
           {/* Scrollable Filters Body */}
-          <div className="flex-1 overflow-y-auto custom-scrollbar p-6">
+          <div className="flex-1 overflow-y-auto hide-scrollbar p-6">
             <AccountFilterContent {...contentProps} onClose={onClose} />
           </div>
         </div>

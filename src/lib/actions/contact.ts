@@ -8,6 +8,7 @@ import { maskEmail, maskPhone } from "@/lib/contact-utils";
 import { safePusherTrigger } from "@/lib/pusher-server";
 import { normalizeCountryName } from "@/lib/data/countries";
 import { notifyPipelineAudience } from "@/lib/pipeline-security";
+import { requireAnyMenuPermission } from "@/lib/access/menu-guard";
 import { dispatchDashboardInvalidation } from "@/lib/dashboard/dashboard-realtime-server";
 import {
   actionFail,
@@ -127,6 +128,18 @@ export async function getContactActor(
   return actor;
 }
 
+async function requireContactPageActor(providedActor?: ContactActor): Promise<ContactActor> {
+  const actor = providedActor || (await getContactActor());
+  await requireAnyMenuPermission(actor.id, actor.role, ["contact"]);
+  return actor;
+}
+
+async function requireAccountOverviewActor(providedActor?: ContactActor): Promise<ContactActor> {
+  const actor = providedActor || (await getContactActor());
+  await requireAnyMenuPermission(actor.id, actor.role, ["contact", "pipeline.information", "pipeline.cardInfo"]);
+  return actor;
+}
+
 export interface GetContactsParams {
   status?: "ALL" | "QUALIFIED" | "UNQUALIFIED";
   type?: "ALL" | ContactType;
@@ -142,7 +155,7 @@ export async function getContacts({
   page = 1,
   pageSize = 50,
 }: GetContactsParams = {}) {
-  const actor = await getContactActor();
+  const actor = await requireContactPageActor();
 
   const where: Prisma.ContactWhereInput = {};
 
@@ -253,6 +266,7 @@ let lastCountriesFetch = 0;
 const COUNTRIES_CACHE_TTL_MS = 5 * 60 * 1000; // 5-minute memory cache
 
 export async function getCompanyCountries(): Promise<{ country: string; count: number }[]> {
+  await requireContactPageActor();
   const now = Date.now();
   if (cachedCountries && now - lastCountriesFetch < COUNTRIES_CACHE_TTL_MS) {
     return cachedCountries;
@@ -312,6 +326,7 @@ let lastTypesFetch = 0;
 const TYPES_CACHE_TTL_MS = 5 * 60 * 1000; // 5-minute memory cache
 
 export async function getCompanyTypes(): Promise<{ type: ContactType; count: number }[]> {
+  await requireContactPageActor();
   const now = Date.now();
   if (cachedTypes && now - lastTypesFetch < TYPES_CACHE_TTL_MS) {
     return cachedTypes;
@@ -354,7 +369,7 @@ export async function getCompaniesWithContacts({
   pageSize = 20,
   actor: providedActor,
 }: GetCompaniesParams = {}) {
-  if (!providedActor) await getContactActor();
+  await requireContactPageActor(providedActor);
 
   const where: Prisma.CompanyWhereInput = {};
 
@@ -668,6 +683,7 @@ function invalidateInitialCompaniesCache(includeFacetMetadata = false) {
 }
 
 export async function getCachedInitialCompanies(actor?: ContactActor): Promise<GetCompaniesResult> {
+  const resolvedActor = await requireContactPageActor(actor);
   const now = Date.now();
   if (cachedInitialCompanies && now - lastInitialCompaniesFetch < INITIAL_COMPANIES_CACHE_TTL) {
     return cachedInitialCompanies;
@@ -679,7 +695,7 @@ export async function getCachedInitialCompanies(actor?: ContactActor): Promise<G
     search: "",
     page: 1,
     pageSize: 20,
-    actor,
+    actor: resolvedActor,
   });
 
   cachedInitialCompanies = result;
@@ -691,7 +707,7 @@ export type GetContactsResult = Awaited<ReturnType<typeof getContacts>>;
 export type ContactWithRelations = GetContactsResult["contacts"][number];
 
 export async function getContactById(contactId: string) {
-  const actor = await getContactActor();
+  const actor = await requireContactPageActor();
 
   const contact = await prisma.contact.findUnique({
     where: { id: contactId },
@@ -844,7 +860,7 @@ export async function updateContactSafe(
   rawInput: UpdateContactInput
 ): Promise<ActionResult<{ success: true }>> {
   try {
-    const actor = await getContactActor();
+    const actor = await requireContactPageActor();
 
     const current = await prisma.contact.findUnique({
       where: { id: contactId },
@@ -1117,7 +1133,7 @@ export async function toggleContactStatusSafe(
   contactId: string
 ): Promise<ActionResult<ContactStatus>> {
   try {
-    const actor = await getContactActor();
+    const actor = await requireContactPageActor();
 
     const current = await prisma.contact.findUnique({
       where: { id: contactId },
@@ -1171,7 +1187,7 @@ export async function deleteContactSafe(
   contactId: string
 ): Promise<ActionResult<{ success: true }>> {
   try {
-    const actor = await getContactActor();
+    const actor = await requireContactPageActor();
 
     if (actor.role !== "ADMIN" && actor.role !== "MANAGEMENT") {
       return actionFail("Only Management or Admin can delete contacts.", "FORBIDDEN");
@@ -1269,7 +1285,7 @@ export async function createContactSafe(
   input: CreateContactInput
 ): Promise<ActionResult<CreatedContactRecord>> {
   try {
-    const actor = await getContactActor();
+    const actor = await requireContactPageActor();
 
     if (!input.name?.trim()) {
       return actionFail("Person name is required", "VALIDATION");
@@ -1374,7 +1390,7 @@ export async function toggleContactActiveSafe(
   isActive: boolean
 ): Promise<ActionResult<{ success: true; isActive: boolean }>> {
   try {
-    const actor = await getContactActor();
+    const actor = await requireContactPageActor();
 
     const current = await prisma.contact.findUnique({
       where: { id: contactId },
@@ -1428,7 +1444,7 @@ export async function toggleCompanyStatusSafe(
   mutationId?: string
 ): Promise<ActionResult<{ success: true; status: ContactStatus; revision: string; mutationId?: string }>> {
   try {
-    const actor = await getContactActor();
+    const actor = await requireContactPageActor();
 
     const current = await prisma.company.findUnique({
       where: { id: companyId },
@@ -1509,7 +1525,7 @@ export async function updateCompanyStarRatingSafe(
   }>
 > {
   try {
-    const actor = await getContactActor();
+    const actor = await requireContactPageActor();
 
     const current = await prisma.company.findUnique({
       where: { id: companyId },
@@ -1637,7 +1653,7 @@ export async function updateCompanyDetailsSafe(
   >
 > {
   try {
-    const actor = await getContactActor();
+    const actor = await requireContactPageActor();
 
     const company = await prisma.company.findUnique({
       where: { id: companyId },
@@ -1833,7 +1849,7 @@ export async function saveCompanyAccount(
   mutationId?: string
 ): Promise<ActionResult<SaveCompanyAccountResult>> {
   try {
-    const actor = await getContactActor();
+    const actor = await requireContactPageActor();
     const { details, updatedAddresses = [], newAddress } = input;
 
     const trimmedName = details.name?.trim();
@@ -2128,7 +2144,7 @@ export async function createCompanySafe(
   mutationId?: string
 ): Promise<ActionResult<CreatedCompanyPayload>> {
   try {
-    const actor = await getContactActor();
+    const actor = await requireContactPageActor();
 
     const trimmedName = input.name?.trim();
     if (!trimmedName) {
@@ -2295,7 +2311,7 @@ export async function createCompanyAddressSafe(
   input: CreateCompanyAddressInput
 ): Promise<ActionResult<SavedCompanyAddressRecord>> {
   try {
-    const actor = await getContactActor();
+    const actor = await requireContactPageActor();
 
     if (!input.addressLine1?.trim()) {
       return actionFail("Address Line 1 is required", "VALIDATION");
@@ -2375,7 +2391,7 @@ export async function updateCompanyAddressSafe(
   input: Partial<CreateCompanyAddressInput>
 ): Promise<ActionResult<SavedCompanyAddressRecord>> {
   try {
-    const actor = await getContactActor();
+    const actor = await requireContactPageActor();
 
     const current = await prisma.companyAddress.findUnique({
       where: { id: addressId },
@@ -2465,7 +2481,7 @@ export async function deleteCompanyAddressSafe(
   addressId: string
 ): Promise<ActionResult<{ success: true }>> {
   try {
-    const actor = await getContactActor();
+    const actor = await requireContactPageActor();
 
     const existing = await prisma.companyAddress.findUnique({
       where: { id: addressId },
@@ -2508,7 +2524,7 @@ export async function setDefaultCompanyAddressSafe(
   addressId: string
 ): Promise<ActionResult<{ success: true }>> {
   try {
-    const actor = await getContactActor();
+    const actor = await requireContactPageActor();
 
     const target = await prisma.companyAddress.findUnique({
       where: { id: addressId },
@@ -2592,7 +2608,7 @@ export type OverviewCompanyLog = {
 export async function getCompanySystemLogs(
   companyId: string
 ): Promise<OverviewCompanyLog[]> {
-  await getContactActor();
+  await requireContactPageActor();
   const logs = await prisma.companyLog.findMany({
     where: { companyId },
     include: {
@@ -2621,7 +2637,7 @@ export async function getCompanySystemLogs(
 export async function getContactSystemLogs(
   contactId: string
 ): Promise<OverviewContactLog[]> {
-  const actor = await getContactActor();
+  const actor = await requireContactPageActor();
   const [contact, logs] = await Promise.all([
     prisma.contact.findUnique({
       where: { id: contactId },
@@ -2684,7 +2700,7 @@ export async function getAccountOverview(
 ) {
   const includeAddresses = _options?.includeAddresses ?? true;
   const includeLogs = _options?.includeLogs ?? false;
-  const actor = _options?.actor || (await getContactActor());
+  const actor = await requireAccountOverviewActor(_options?.actor);
 
   // Parallel Phase 1: Company data + AI Config + Company-level Logs run concurrently
   const [company, aiCache, companyLogs] = await Promise.all([
@@ -3021,7 +3037,7 @@ export async function getAccountOverview(
 }
 
 export async function deleteContactsBulk(contactIds: string[]) {
-  const actor = await getContactActor();
+  const actor = await requireContactPageActor();
   if (actor.role !== "ADMIN" && actor.role !== "MANAGEMENT") {
     throw new Error("Forbidden. Only Management or Admin can delete contacts.");
   }
@@ -3070,7 +3086,7 @@ export interface AccountSharedMediaResult {
 }
 
 export async function getAccountSharedMedia(companyId: string): Promise<AccountSharedMediaResult> {
-  const actor = await getContactActor();
+  const actor = await requireContactPageActor();
 
   const opportunityWhere: Prisma.OpportunityWhereInput =
     actor.role === "ADMIN"

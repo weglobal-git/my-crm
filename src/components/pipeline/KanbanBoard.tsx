@@ -45,6 +45,8 @@ import { broadcastEventAcrossTabs, PIPELINE_REALTIME_BRIDGE_EVENT } from "@/lib/
 import useSWR, { mutate as globalMutate } from "swr";
 
 import { EditDealPanel } from "./EditDealPanel";
+import { applyTeamChatEvent } from "./DealTeamChatTab";
+import type { DealTeamChatLikeDTO, DealTeamChatMessageDTO } from "@/lib/actions/team-chat";
 
 const activeClass = "border-[#C7F33C] bg-[#252728] text-[#C7F33C]";
 
@@ -64,6 +66,36 @@ type PipelineUpdateEvent = {
   pendingCount?: number;
   revision?: number;
   mutationId?: string;
+  message?: DealTeamChatMessageDTO;
+  messageId?: string;
+  clientMessageId?: string;
+  mentionedUserIds?: string[];
+  likes?: DealTeamChatLikeDTO[];
+  requiresRefetch?: boolean;
+  summary?: {
+    progressBoardBucket?: string;
+    progressCurrentStepTitle?: string | null;
+    progressCompletedSteps?: number;
+    progressTotalSteps?: number;
+    progressSlaDueAt?: string | null;
+  };
+  progressFlow?: {
+    id: string;
+    status?: string;
+    steps: Array<{
+      order: number;
+      code: string;
+      title: string;
+      status: string;
+      isOptional: boolean;
+      slaDueAt: string | null;
+      completedAt: string | null;
+      ownerDepartment: { id: string; name: string } | null;
+    }>;
+  };
+  reserveId?: string | null;
+  factoryConfirmedReadyDate?: string | null;
+  factoryReadyDateAcknowledgedAt?: string | null;
 };
 
 export function DroppablePlaceholder({ id, label }: { id: string, label: string }) {
@@ -575,6 +607,43 @@ export function KanbanBoard({
   const [activePanelDeal, setActivePanelDeal] = useState<{deal: OpportunityWithRelations, tab: TabType} | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [closingTimeout, setClosingTimeout] = useState<NodeJS.Timeout | null>(null);
+  const consumedDeepLinkRef = useRef<string | null>(null);
+
+  // Auto-open deal drawer from LINE / Bell deep-link (?dealId=<id>&tab=progress|teamChat|activity)
+  const deepLinkDealId = searchParams.get("dealId");
+  const deepLinkTab = searchParams.get("tab");
+  useEffect(() => {
+    if (!deepLinkDealId || consumedDeepLinkRef.current === deepLinkDealId) return;
+    const pool = rawOpportunities ?? initialOpportunities ?? [];
+    const match = pool.find((d) => d.id === deepLinkDealId);
+    if (!match) return;
+    consumedDeepLinkRef.current = deepLinkDealId;
+    const validTabs: TabType[] = [
+      "activity",
+      "system",
+      "collaborate",
+      "information",
+      "cardInfo",
+      "progress",
+      "teamChat",
+      "notes",
+      "sharedMedia",
+      "summary",
+      "manager-call",
+    ];
+    const targetTab: TabType =
+      deepLinkTab && validTabs.includes(deepLinkTab as TabType)
+        ? (deepLinkTab as TabType)
+        : "progress";
+    setActivePanelDeal({ deal: match, tab: targetTab });
+    setPanelOpen(true);
+    if (typeof window !== "undefined") {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete("dealId");
+      nextUrl.searchParams.delete("tab");
+      window.history.replaceState({}, "", nextUrl.toString());
+    }
+  }, [deepLinkDealId, deepLinkTab, rawOpportunities, initialOpportunities]);
   const mutatePendingAcceleratorsRef = useRef(mutatePendingAccelerators);
   useEffect(() => {
     mutatePendingAcceleratorsRef.current = mutatePendingAccelerators;
@@ -824,6 +893,98 @@ export function KanbanBoard({
       } else if (data?.action?.startsWith('ACTIVITY_')) {
         // Ignore activity log updates for the board, as they don't affect Kanban columns directly.
         // This prevents the massive 10-second full board refetch bottleneck.
+        return;
+      } else if (data?.action?.startsWith('TEAM_CHAT_')) {
+        // Patch warm Team Chat cache in-memory and unread mention badges without refetching the Kanban board
+        if (data.dealId) {
+          if (data.requiresRefetch) {
+            void globalMutate(['deal-team-chat', data.dealId]);
+          } else {
+            void globalMutate(
+              ['deal-team-chat', data.dealId],
+              (current: { data: DealTeamChatMessageDTO[]; nextCursor?: string } | undefined) =>
+                applyTeamChatEvent(current, {
+                  action: data.action,
+                  message: data.message,
+                  messageId: data.messageId,
+                  clientMessageId: data.clientMessageId,
+                  likes: data.likes,
+                }),
+              { revalidate: false }
+            );
+          }
+          if (
+            data.action === 'TEAM_CHAT_ADDED' &&
+            Array.isArray(data.mentionedUserIds) &&
+            data.mentionedUserIds.includes(currentUserId)
+          ) {
+            void globalMutate(
+              (key) => Array.isArray(key) && key[0] === 'team-chat-unread-mentions',
+              (prev: Record<string, number> | undefined) => {
+                if (!prev) return prev;
+                return {
+                  ...prev,
+                  [data.dealId!]: (prev[data.dealId!] || 0) + 1,
+                };
+              },
+              { revalidate: false }
+            );
+          }
+        }
+        return;
+      } else if (data?.action === 'PROGRESS_UPDATED' && data.dealId) {
+        // Patch deal progress summary & dates in-place without triggering a full Kanban board refetch
+        void updatePipelineDealsCacheRef.current((source) =>
+          source.map((opp) =>
+            opp.id === data.dealId
+              ? {
+                  ...opp,
+                  ...(data.summary
+                    ? {
+                        progressBoardBucket: data.summary.progressBoardBucket ?? opp.progressBoardBucket,
+                        progressCurrentStepTitle:
+                          data.summary.progressCurrentStepTitle ?? opp.progressCurrentStepTitle,
+                        progressCompletedSteps:
+                          data.summary.progressCompletedSteps ?? opp.progressCompletedSteps,
+                        progressTotalSteps: data.summary.progressTotalSteps ?? opp.progressTotalSteps,
+                        progressSlaDueAt: data.summary.progressSlaDueAt
+                          ? new Date(data.summary.progressSlaDueAt)
+                          : null,
+                      }
+                    : {}),
+                  ...(data.progressFlow
+                    ? {
+                        progressFlow: {
+                          id: data.progressFlow.id,
+                          status: data.progressFlow.status || 'ACTIVE',
+                          steps: data.progressFlow.steps.map((s) => ({
+                            ...s,
+                            status: s.status as 'LOCKED' | 'ACTIVE' | 'PENDING' | 'COMPLETED' | 'SKIPPED',
+                            slaDueAt: s.slaDueAt ? new Date(s.slaDueAt) : null,
+                            completedAt: s.completedAt ? new Date(s.completedAt) : null,
+                          })),
+                        },
+                      }
+                    : {}),
+                  ...(data.reserveId !== undefined ? { reserveId: data.reserveId } : {}),
+                  ...(data.factoryConfirmedReadyDate !== undefined
+                    ? {
+                        factoryConfirmedReadyDate: data.factoryConfirmedReadyDate
+                          ? new Date(data.factoryConfirmedReadyDate)
+                          : null,
+                      }
+                    : {}),
+                  ...(data.factoryReadyDateAcknowledgedAt !== undefined
+                    ? {
+                        factoryReadyDateAcknowledgedAt: data.factoryReadyDateAcknowledgedAt
+                          ? new Date(data.factoryReadyDateAcknowledgedAt)
+                          : null,
+                      }
+                    : {}),
+                }
+              : opp
+          )
+        );
         return;
       } else if (data?.action?.startsWith('NOTE_')) {
         // Patch pending todos map in-memory without refetching all board notes from DB

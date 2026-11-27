@@ -6,16 +6,20 @@ import {
   SlidersHorizontal,
   RotateCcw,
   Search,
-  Package,
-  Tag,
+  Plus,
   Check,
   FolderTree,
+  Rows3,
+  Rows2,
 } from "lucide-react";
 import { ProductStatus } from "@prisma/client";
+import type { ProductCardDensity } from "@/lib/product/product-card-density-shared";
 
 export interface ProductFilterContentProps {
   activeTab: ProductStatus;
   onTabChange: (tab: ProductStatus) => void;
+  cardDensity?: ProductCardDensity;
+  onCardDensityChange?: (density: ProductCardDensity) => void;
   selectedCategories?: string[];
   onToggleCategory?: (category: string) => void;
   onClearCategories?: () => void;
@@ -35,23 +39,24 @@ export interface ProductFilterContentProps {
   onResetFilters: () => void;
   onClose?: () => void;
   onOpenManage?: () => void;
+  onOpenCreateProduct?: () => void;
 }
 
 export function ProductFilterContent({
   activeTab,
   onTabChange,
+  cardDensity = "compact",
+  onCardDensityChange,
   selectedCategories = [],
   onToggleCategory,
   onClearCategories,
   onSelectCategories,
-  activeCategory = "ALL",
   onCategoryChange,
   availableCategories,
   selectedBrands = [],
   onToggleBrand,
   onClearBrands,
   onSelectBrands,
-  activeBrand = "ALL",
   onBrandChange,
   availableBrands,
   stats,
@@ -59,6 +64,7 @@ export function ProductFilterContent({
   onResetFilters,
   onClose,
   onOpenManage,
+  onOpenCreateProduct,
 }: ProductFilterContentProps) {
   const [categorySearch, setCategorySearch] = useState("");
   const [brandSearch, setBrandSearch] = useState("");
@@ -110,7 +116,6 @@ export function ProductFilterContent({
 
   const handleToggleSingleCategory = (catName: string) => {
     if (isAllCategoriesActive) {
-      // User is deselecting this category from the complete set
       const remaining = allCategoryNames.filter(
         (name) => name.toLowerCase() !== catName.toLowerCase()
       );
@@ -121,7 +126,6 @@ export function ProductFilterContent({
       }
       onCategoryChange?.(catName);
     } else if (isNoneCategoriesActive) {
-      // Starting from 0, select only this category
       if (onSelectCategories) {
         onSelectCategories([catName]);
       } else if (onToggleCategory) {
@@ -158,7 +162,6 @@ export function ProductFilterContent({
 
   const handleToggleAllCategories = () => {
     if (isAllCategoriesActive) {
-      // Deselect all
       if (onSelectCategories) {
         onSelectCategories(["__NONE__"]);
       } else {
@@ -166,7 +169,6 @@ export function ProductFilterContent({
       }
       onCategoryChange?.("ALL");
     } else {
-      // Select all
       if (onSelectCategories) {
         onSelectCategories([]);
       } else {
@@ -202,7 +204,6 @@ export function ProductFilterContent({
 
   const handleToggleSingleBrand = (brandName: string) => {
     if (isAllBrandsActive) {
-      // User is deselecting this brand from the complete set
       const remaining = allBrandNames.filter(
         (name) => name.toLowerCase() !== brandName.toLowerCase()
       );
@@ -213,7 +214,6 @@ export function ProductFilterContent({
       }
       onBrandChange?.(brandName);
     } else if (isNoneBrandsActive) {
-      // Starting from 0, select only this brand
       if (onSelectBrands) {
         onSelectBrands([brandName]);
       } else if (onToggleBrand) {
@@ -250,7 +250,6 @@ export function ProductFilterContent({
 
   const handleToggleAllBrands = () => {
     if (isAllBrandsActive) {
-      // Deselect all
       if (onSelectBrands) {
         onSelectBrands(["__NONE__"]);
       } else {
@@ -258,7 +257,6 @@ export function ProductFilterContent({
       }
       onBrandChange?.("ALL");
     } else {
-      // Select all
       if (onSelectBrands) {
         onSelectBrands([]);
       } else {
@@ -270,66 +268,108 @@ export function ProductFilterContent({
 
   return (
     <div className="flex flex-col gap-6 select-none">
+      {/* Top Action: + Add Product (Matches AccountFilterContent) */}
+      {onOpenCreateProduct && (
+        <div className="w-full">
+          <button
+            type="button"
+            onClick={() => {
+              onClose?.();
+              onOpenCreateProduct();
+            }}
+            className="w-full py-2.5 px-4 rounded-xl text-xs font-bold bg-[#C7F33C] text-black hover:bg-[#b5dc35] transition-colors flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <Plus className="w-4 h-4 text-black" />
+            <span>Add Product</span>
+          </button>
+        </div>
+      )}
+
       {/* SECTION 1: AVAILABILITY STATUS */}
-      <div className="flex flex-col gap-2.5">
-        <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
-          AVAILABILITY
-        </span>
-        <div className="grid grid-cols-2 gap-2 bg-[#1C1C1D] p-1.5 rounded-2xl">
+      <div className="space-y-2">
+        <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider pl-1">
+          Availability
+        </label>
+        <div className="grid grid-cols-2 gap-2 bg-[#1C1C1D] p-1 rounded-xl">
           <button
             type="button"
             onClick={() => onTabChange(ProductStatus.AVAILABLE)}
-            className={`py-2 px-3 text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer ${
+            className={`py-2 px-3 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === ProductStatus.AVAILABLE
-                ? "bg-[#3A3B3C] text-white shadow-sm"
+                ? "bg-[#3A3B3C] text-white"
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            <span>IN STOCK</span>
-            <span
-              className={`text-[11px] px-2 py-0.5 rounded-full font-bold tabular-nums ${
-                activeTab === ProductStatus.AVAILABLE
-                  ? "bg-[#252728] text-slate-200"
-                  : "bg-[#252728]/50 text-slate-500"
-              }`}
-            >
-              {stats.availableCount}
-            </span>
+            <span>ON</span>
+            <span className="text-[11px] opacity-70 tabular-nums">({stats.availableCount})</span>
           </button>
 
           <button
             type="button"
             onClick={() => onTabChange(ProductStatus.UNAVAILABLE)}
-            className={`py-2 px-3 text-xs font-bold rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer ${
+            className={`py-2 px-3 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === ProductStatus.UNAVAILABLE
-                ? "bg-[#3A3B3C] text-white shadow-sm"
+                ? "bg-[#3A3B3C] text-white"
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            <span>OUT OF STOCK</span>
-            <span
-              className={`text-[11px] px-2 py-0.5 rounded-full font-bold tabular-nums ${
-                activeTab === ProductStatus.UNAVAILABLE
-                  ? "bg-[#252728] text-slate-200"
-                  : "bg-[#252728]/50 text-slate-500"
-              }`}
-            >
-              {stats.unavailableCount}
-            </span>
+            <span>OFF</span>
+            <span className="text-[11px] opacity-70 tabular-nums">({stats.unavailableCount})</span>
           </button>
         </div>
       </div>
 
-      {/* SECTION 2: CATEGORY (Checkbox & Cross-Filter Ready) */}
-      <div className="flex flex-col gap-2.5">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            CATEGORY
-          </span>
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] text-slate-500 font-medium">
-              {availableCategories.length} categories
-            </span>
+      {/* SECTION 1.5: DISPLAY MODE (Compact vs Standard) */}
+      {onCardDensityChange && (
+        <div className="space-y-2">
+          <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider pl-1">
+            Display Mode
+          </label>
+          <div className="grid grid-cols-2 gap-2 bg-[#1C1C1D] p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => onCardDensityChange("compact")}
+              className={`py-2 px-3 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                cardDensity === "compact"
+                  ? "bg-[#3A3B3C] text-[#C7F33C]"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Rows3 className="w-3.5 h-3.5 shrink-0" />
+              <span>Compact</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onCardDensityChange("standard")}
+              className={`py-2 px-3 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                cardDensity === "standard"
+                  ? "bg-[#3A3B3C] text-[#C7F33C]"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Rows2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Standard</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 2: CATEGORY */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between pl-1">
+          <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider">
+            Category
+          </label>
+          <div className="flex items-center gap-2.5">
+            {!isAllCategoriesActive && (
+              <button
+                type="button"
+                onClick={handleToggleAllCategories}
+                className="text-[11px] text-slate-400 hover:text-[#C7F33C] hover:underline cursor-pointer font-medium transition-colors tabular-nums"
+              >
+                Reset ({categorySelectedCount})
+              </button>
+            )}
             {onOpenManage && (
               <button
                 type="button"
@@ -349,31 +389,31 @@ export function ProductFilterContent({
 
         {/* Category Search */}
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
           <input
             type="text"
             value={categorySearch}
             onChange={(e) => setCategorySearch(e.target.value)}
             placeholder="Search category..."
-            className="w-full bg-[#1C1C1D] border border-transparent rounded-xl pl-9 pr-8 py-2 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-[#C7F33C] transition-all"
+            className="w-full bg-[#3A3B3C] border border-transparent rounded-full pl-8 pr-7 py-1.5 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-[#C7F33C]/60 transition-all"
           />
           {categorySearch && (
             <button
               type="button"
               onClick={() => setCategorySearch("")}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
 
-        <div className="flex flex-col gap-1 max-h-48 overflow-y-auto hide-scrollbar">
+        <div className="flex flex-col gap-0.5 max-h-56 overflow-y-auto hide-scrollbar">
           {/* ALL CATEGORY / SELECT ALL HEADER ROW */}
           <button
             type="button"
             onClick={handleToggleAllCategories}
-            className={`w-full flex items-center justify-between px-3 py-2 text-left rounded-xl transition-colors cursor-pointer border ${
+            className={`group/item w-full flex items-center justify-between px-3 py-2 text-left rounded-lg transition-colors cursor-pointer border ${
               isAllCategoriesActive
                 ? "bg-[#2D2E30] border-[#4E5052] text-slate-100 hover:bg-[#343638]"
                 : categorySelectedCount > 0
@@ -385,10 +425,10 @@ export function ProductFilterContent({
               <div
                 className={`w-4 h-4 rounded transition-all shrink-0 flex items-center justify-center border ${
                   isAllCategoriesActive
-                    ? "bg-[#242D16] border-[#7E9E26] text-[#C7F33C]"
+                    ? "bg-[#2D2E30] border-[#4E5052] text-slate-200"
                     : categorySelectedCount > 0
-                    ? "bg-[#242D16] border-[#7E9E26] text-[#C7F33C]"
-                    : "border-slate-600 bg-[#1E2021] hover:border-slate-400"
+                    ? "bg-[#2D2E30] border-[#4E5052] text-slate-200"
+                    : "bg-[#2D2E30] border-[#4E5052] group-hover/item:border-slate-400"
                 }`}
               >
                 {isAllCategoriesActive && <Check className="w-3 h-3 stroke-[2.5]" />}
@@ -396,16 +436,11 @@ export function ProductFilterContent({
                   <div className="w-2 h-0.5 bg-[#C7F33C] rounded-full" />
                 )}
               </div>
-              <span className="text-xs font-black uppercase tracking-wider">
-                {isAllCategoriesActive ? "ALL CATEGORIES" : "SELECT ALL"}
+              <span className="text-xs font-bold uppercase tracking-wider">
+                ALL
               </span>
-              {categorySelectedCount > 0 && (
-                <span className="text-[10.5px] px-2 py-0.5 rounded-full font-semibold bg-[#262F16] text-[#B8E62C] border border-[#4D631B] tabular-nums">
-                  {categorySelectedCount} selected
-                </span>
-              )}
             </div>
-            <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-[#1E2021] text-slate-400">
+            <span className="text-[11px] font-normal px-1.5 py-0.5 rounded text-slate-400 tabular-nums">
               {totalCategoryCount}
             </span>
           </button>
@@ -419,31 +454,37 @@ export function ProductFilterContent({
                 key={c.category}
                 type="button"
                 onClick={() => handleToggleSingleCategory(c.category)}
-                className={`w-full flex items-center justify-between px-3 py-2 text-left rounded-xl transition-colors cursor-pointer ${
+                className={`group/item w-full flex items-center justify-between px-3 py-1.5 text-left rounded-md transition-colors cursor-pointer ${
                   isChecked
-                    ? "bg-transparent hover:bg-[#2D2E30] text-slate-200"
-                    : "bg-transparent hover:bg-[#252627] text-slate-500 hover:text-slate-300"
+                    ? "bg-transparent hover:bg-[#323335] text-slate-200 hover:text-white"
+                    : "bg-transparent hover:bg-[#2D2E30] text-slate-500 hover:text-slate-300"
                 }`}
               >
                 <div className="flex items-center gap-2.5">
                   <div
                     className={`w-4 h-4 rounded transition-all shrink-0 flex items-center justify-center border ${
                       isChecked
-                        ? "bg-[#242D16] border-[#688523] text-[#C7F33C]"
-                        : "border-[#4E5052] bg-[#2D2E30] "
+                        ? "bg-[#2D2E30] border-[#4E5052] text-slate-200"
+                        : "bg-[#2D2E30] border-[#4E5052] group-hover/item:border-slate-400"
                     }`}
                   >
                     {isChecked && <Check className="w-3 h-3 stroke-[2.5]" />}
                   </div>
-                  <span className={`text-xs ${isChecked ? "font-normal text-slate-200" : "font-normal text-slate-500"}`}>
-                    {c.category.toUpperCase()}
+                  <span
+                    className={`text-xs ${
+                      isChecked
+                        ? "font-normal text-slate-200 group-hover/item:text-white"
+                        : "font-normal text-slate-500 group-hover/item:text-slate-300"
+                    }`}
+                  >
+                    {c.category}
                   </span>
                 </div>
                 <span
-                  className={`text-[11px] font-normal px-2 py-0.5 rounded-full ${
+                  className={`text-[11px] font-normal px-1.5 py-0.5 rounded transition-colors tabular-nums ${
                     isChecked
-                      ? "bg-[#1E2021] text-slate-400"
-                      : "bg-transparent text-slate-600"
+                      ? "text-slate-400 group-hover/item:text-slate-200"
+                      : "bg-transparent text-slate-600 group-hover/item:text-slate-400"
                   }`}
                 >
                   {c.count}
@@ -454,16 +495,22 @@ export function ProductFilterContent({
         </div>
       </div>
 
-      {/* SECTION 3: BRAND (Checkbox & Cross-Filter Ready) */}
-      <div className="flex flex-col gap-2.5">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            BRAND
-          </span>
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] text-slate-500 font-medium">
-              {availableBrands.length} brands
-            </span>
+      {/* SECTION 3: BRAND */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between pl-1">
+          <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider">
+            Brand
+          </label>
+          <div className="flex items-center gap-2.5">
+            {!isAllBrandsActive && (
+              <button
+                type="button"
+                onClick={handleToggleAllBrands}
+                className="text-[11px] text-slate-400 hover:text-[#C7F33C] hover:underline cursor-pointer font-medium transition-colors tabular-nums"
+              >
+                Reset ({brandSelectedCount})
+              </button>
+            )}
             {onOpenManage && (
               <button
                 type="button"
@@ -483,19 +530,19 @@ export function ProductFilterContent({
 
         {/* Dedicated Brand Search */}
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
           <input
             type="text"
             value={brandSearch}
             onChange={(e) => setBrandSearch(e.target.value)}
             placeholder="Search brand..."
-            className="w-full bg-[#1C1C1D] border border-transparent rounded-xl pl-9 pr-8 py-2 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-[#C7F33C]/60 transition-all"
+            className="w-full bg-[#3A3B3C] border border-transparent rounded-full pl-8 pr-7 py-1.5 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-[#C7F33C]/60 transition-all"
           />
           {brandSearch && (
             <button
               type="button"
               onClick={() => setBrandSearch("")}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -503,12 +550,12 @@ export function ProductFilterContent({
         </div>
 
         {/* Brand List */}
-        <div className="flex flex-col gap-1 max-h-48 overflow-y-auto hide-scrollbar">
+        <div className="flex flex-col gap-0.5 max-h-56 overflow-y-auto hide-scrollbar">
           {/* ALL BRAND / SELECT ALL HEADER ROW */}
           <button
             type="button"
             onClick={handleToggleAllBrands}
-            className={`w-full flex items-center justify-between px-3 py-2 text-left rounded-xl transition-colors cursor-pointer border ${
+            className={`group/item w-full flex items-center justify-between px-3 py-2 text-left rounded-lg transition-colors cursor-pointer border ${
               isAllBrandsActive
                 ? "bg-[#2D2E30] border-[#4E5052] text-slate-100 hover:bg-[#343638]"
                 : brandSelectedCount > 0
@@ -520,10 +567,10 @@ export function ProductFilterContent({
               <div
                 className={`w-4 h-4 rounded transition-all shrink-0 flex items-center justify-center border ${
                   isAllBrandsActive
-                    ? "bg-[#242D16] border-[#7E9E26] text-[#C7F33C]"
+                    ? "bg-[#2D2E30] border-[#4E5052] text-slate-200"
                     : brandSelectedCount > 0
-                    ? "bg-[#242D16] border-[#7E9E26] text-[#C7F33C]"
-                    : "border-slate-600 bg-[#1E2021] hover:border-slate-400"
+                    ? "bg-[#2D2E30] border-[#4E5052] text-slate-200"
+                    : "bg-[#2D2E30] border-[#4E5052] group-hover/item:border-slate-400"
                 }`}
               >
                 {isAllBrandsActive && <Check className="w-3 h-3 stroke-[2.5]" />}
@@ -531,16 +578,11 @@ export function ProductFilterContent({
                   <div className="w-2 h-0.5 bg-[#C7F33C] rounded-full" />
                 )}
               </div>
-              <span className="text-xs font-black uppercase tracking-wider">
-                {isAllBrandsActive ? "ALL BRANDS" : "SELECT ALL"}
+              <span className="text-xs font-bold uppercase tracking-wider">
+                ALL
               </span>
-              {brandSelectedCount > 0 && (
-                <span className="text-[10.5px] px-2 py-0.5 rounded-full font-semibold bg-[#262F16] text-[#B8E62C] border border-[#4D631B] tabular-nums">
-                  {brandSelectedCount} selected
-                </span>
-              )}
             </div>
-            <span className="text-[11px] font-normal px-2 py-0.5 rounded-full bg-[#1E2021] text-slate-400">
+            <span className="text-[11px] font-normal px-1.5 py-0.5 rounded text-slate-400 tabular-nums">
               {totalBrandCount}
             </span>
           </button>
@@ -554,31 +596,37 @@ export function ProductFilterContent({
                 key={b.brand}
                 type="button"
                 onClick={() => handleToggleSingleBrand(b.brand)}
-                className={`w-full flex items-center justify-between px-3 py-2 text-left rounded-xl transition-colors cursor-pointer ${
+                className={`group/item w-full flex items-center justify-between px-3 py-1.5 text-left rounded-md transition-colors cursor-pointer ${
                   isChecked
-                    ? "bg-transparent hover:bg-[#2D2E30] text-slate-200"
-                    : "bg-transparent hover:bg-[#252627] text-slate-500 hover:text-slate-300"
+                    ? "bg-transparent hover:bg-[#323335] text-slate-200 hover:text-white"
+                    : "bg-transparent hover:bg-[#2D2E30] text-slate-500 hover:text-slate-300"
                 }`}
               >
                 <div className="flex items-center gap-2.5">
                   <div
                     className={`w-4 h-4 rounded transition-all shrink-0 flex items-center justify-center border ${
                       isChecked
-                        ? "bg-[#242D16] border-[#688523] text-[#C7F33C]"
-                        : "border-[#4E5052] bg-[#2D2E30] "
+                        ? "bg-[#2D2E30] border-[#4E5052] text-slate-200"
+                        : "bg-[#2D2E30] border-[#4E5052] group-hover/item:border-slate-400"
                     }`}
                   >
                     {isChecked && <Check className="w-3 h-3 stroke-[2.5]" />}
                   </div>
-                  <span className={`text-xs ${isChecked ? "font-normal text-slate-200" : "font-normal text-slate-500"}`}>
-                    {b.brand.toUpperCase()}
+                  <span
+                    className={`text-xs ${
+                      isChecked
+                        ? "font-normal text-slate-200 group-hover/item:text-white"
+                        : "font-normal text-slate-500 group-hover/item:text-slate-300"
+                    }`}
+                  >
+                    {b.brand}
                   </span>
                 </div>
                 <span
-                  className={`text-[11px] font-normal px-2 py-0.5 rounded-full ${
+                  className={`text-[11px] font-normal px-1.5 py-0.5 rounded transition-colors tabular-nums ${
                     isChecked
-                      ? "bg-[#1E2021] text-slate-400"
-                      : "bg-transparent text-slate-600"
+                      ? "text-slate-400 group-hover/item:text-slate-200"
+                      : "bg-transparent text-slate-600 group-hover/item:text-slate-400"
                   }`}
                 >
                   {b.count}
@@ -651,7 +699,7 @@ export function ProductFiltersDrawer({
         onClick={onClose}
       />
 
-      {/* Floating Drawer Card (100% matched with AccountFiltersDrawer) */}
+      {/* Floating Drawer Card (100% matched with AccountFiltersDrawer, NO shadows) */}
       <div
         className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[450px] md:max-w-[calc(100vw-32px)] z-[101] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${
           isOpen
@@ -661,7 +709,7 @@ export function ProductFiltersDrawer({
       >
         <div
           ref={drawerRef}
-          className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden shadow-2xl"
+          className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden"
         >
           {/* Header */}
           <div className="flex items-center justify-between p-5 sm:p-6 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
@@ -672,7 +720,7 @@ export function ProductFiltersDrawer({
               <div className="flex items-center gap-2">
                 <h2 className="text-xl font-bold text-slate-100">Manage & Filters</h2>
                 {contentProps.activeFilterCount > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-[#C7F33C] text-black text-[11px] font-bold">
+                  <span className="px-2 py-0.5 rounded-full bg-[#262F16] text-[#B8E62C] border border-[#4D631B] text-[11px] font-bold">
                     {contentProps.activeFilterCount} Active
                   </span>
                 )}

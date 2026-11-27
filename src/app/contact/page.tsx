@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
+import { getUserVisibleMenuKeys } from "@/lib/actions/permission";
 import {
   getCachedInitialCompanies,
   getContactActor,
@@ -22,6 +23,13 @@ export default async function ContactPage() {
 
   // Preload actor first to avoid duplicate user lookup in companies query
   const actor = await getContactActor(session);
+
+  if (actor.role !== "ADMIN") {
+    const visibleKeys = await getUserVisibleMenuKeys(actor.id);
+    if (!visibleKeys.includes("contact")) {
+      redirect("/");
+    }
+  }
 
   // Preload companies, types, countries, and density preference concurrently
   const [companiesResult, initialTypes, initialCountries, initialCardDensity] = await Promise.all([

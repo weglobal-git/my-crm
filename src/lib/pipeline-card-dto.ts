@@ -5,6 +5,26 @@ import { Prisma } from '@prisma/client';
  * Guarantees that only card-essential fields are fetched over the wire.
  * Heavy relations (system logs, media lists, AI summary, notes) remain strictly on-demand.
  */
+const progressFlowBoardSelect = {
+  select: {
+    id: true,
+    status: true,
+    steps: {
+      orderBy: { order: 'asc' as const },
+      select: {
+        order: true,
+        code: true,
+        title: true,
+        status: true,
+        isOptional: true,
+        slaDueAt: true,
+        completedAt: true,
+        ownerDepartment: { select: { id: true, name: true } },
+      },
+    },
+  },
+} as const;
+
 export const pipelineCardSelect = Prisma.validator<Prisma.OpportunitySelect>()({
   id: true,
   topic: true,
@@ -24,6 +44,14 @@ export const pipelineCardSelect = Prisma.validator<Prisma.OpportunitySelect>()({
   invoiceId: true,
   isPinned: true,
   hotNote: true,
+  progressBoardBucket: true,
+  progressCurrentStepTitle: true,
+  progressCompletedSteps: true,
+  progressTotalSteps: true,
+  progressSlaDueAt: true,
+  factoryConfirmedReadyDate: true,
+  factoryReadyDateAcknowledgedAt: true,
+  progressFlow: progressFlowBoardSelect,
   createdAt: true,
   updatedAt: true,
   company: { select: { id: true, name: true, displayName: true } },
@@ -80,9 +108,56 @@ export const leanOpportunityHotNoteSelect = {
 
 /**
  * Strongly-typed Card DTO derived directly from Prisma's type system.
+ * Progress & Factory Ready Date denormalized fields are optional on the DTO type
+ * so legacy test fixtures remain compatible while Prisma queries always select them.
  */
-export type KanbanCardDTO = Prisma.OpportunityGetPayload<{ select: typeof pipelineCardSelect }>;
+type RawKanbanCardDTO = Prisma.OpportunityGetPayload<{ select: typeof pipelineCardSelect }>;
+type OptionalProgressCardFields =
+  | 'progressBoardBucket'
+  | 'progressCurrentStepTitle'
+  | 'progressCompletedSteps'
+  | 'progressTotalSteps'
+  | 'progressSlaDueAt'
+  | 'factoryConfirmedReadyDate'
+  | 'factoryReadyDateAcknowledgedAt'
+  | 'progressFlow';
+export type KanbanCardDTO = Omit<RawKanbanCardDTO, OptionalProgressCardFields> &
+  Partial<Pick<RawKanbanCardDTO, OptionalProgressCardFields>>;
 export type PipelineCardDTO = KanbanCardDTO;
+
+/**
+ * Ultra-lean Prisma select for Warehouse / Factory Operations Matrix Board.
+ * Strictly excludes financial fields (value, currency), activityLogs, dueDate, hotNote, and lossReason
+ * so zero confidential sales/activity data is ever queried or serialized over the wire.
+ */
+export const operationsCardSelect = Prisma.validator<Prisma.OpportunitySelect>()({
+  id: true,
+  topic: true,
+  type: true,
+  status: true,
+  goodsReadyDate: true,
+  goodsLoadingDate: true,
+  pipelineStageId: true,
+  ownerId: true,
+  closedAt: true,
+  reserveId: true,
+  invoiceId: true,
+  progressBoardBucket: true,
+  progressCurrentStepTitle: true,
+  progressCompletedSteps: true,
+  progressTotalSteps: true,
+  progressSlaDueAt: true,
+  factoryConfirmedReadyDate: true,
+  factoryReadyDateAcknowledgedAt: true,
+  progressFlow: progressFlowBoardSelect,
+  createdAt: true,
+  updatedAt: true,
+  company: { select: { id: true, name: true, displayName: true } },
+  owner: { select: { id: true, name: true, email: true, image: true, departments: { select: { id: true, name: true } } } },
+  teamMembers: { select: { id: true, name: true, email: true, image: true } },
+});
+
+export type OperationsCardDTO = Prisma.OpportunityGetPayload<{ select: typeof operationsCardSelect }>;
 
 /**
  * Shared client search predicate matching the product search contract.

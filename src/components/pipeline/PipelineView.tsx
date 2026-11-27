@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { SlidersHorizontal, Rows3, Rows2 } from "lucide-react";
+import dynamic from "next/dynamic";
+import { SlidersHorizontal, Rows3, Rows2, GitBranch } from "lucide-react";
 import { KanbanBoard } from "@/components/pipeline/KanbanBoard";
 import { PipelineSearch } from "@/components/pipeline/PipelineSearch";
 import { CreateDealButton } from "@/components/pipeline/CreateDealButton";
@@ -11,6 +12,7 @@ import { LtcPillButton, LtcDrawer } from "@/components/pipeline/ltc";
 import { useSearchParams } from "next/navigation";
 import { PipelineStage } from "@prisma/client";
 import { OpportunityWithRelations } from "./KanbanCard";
+import type { OperationsCardDTO } from "@/lib/pipeline-card-dto";
 import { WorkspaceLayout } from "@/components/layout/WorkspaceLayout";
 import { useSidebar } from "@/components/layout/SidebarContext";
 import { getAllUsers } from "@/lib/actions/users";
@@ -19,6 +21,11 @@ import { usePermissions } from "@/providers/PermissionProvider";
 import type { PendingAcceleratorInfo } from "@/lib/actions/ai-accelerator";
 import type { PipelineDepartmentOption, PipelineStageTitlesByDepartment } from "@/lib/pipeline-stage-titles";
 import type { UserLeaveDTO } from "@/lib/actions/holiday";
+
+const OperationsBoard = dynamic(
+  () => import("./OperationsBoard").then((m) => m.OperationsBoard),
+  { ssr: false }
+);
 import {
   getPipelineCardDensityStorageKey,
   getStoredPipelineCardDensityClient,
@@ -30,6 +37,7 @@ import {
 interface PipelineViewProps {
   userId: string;
   role: string;
+  isOperationsOnly?: boolean;
   stages: PipelineStage[];
   companies?: { id: string; name: string; displayName?: string | null; contacts?: { id: string; name: string }[] }[];
   initialOpportunities?: OpportunityWithRelations[];
@@ -59,6 +67,7 @@ function formatBoardRevenue(val: number): string {
 export function PipelineView({ 
   userId, 
   role, 
+  isOperationsOnly = false,
   stages, 
   companies, 
   initialOpportunities, 
@@ -180,6 +189,21 @@ export function PipelineView({
   }, [tab, updateUrl]);
 
   const { canSee, isAdmin } = usePermissions();
+  const canSwitchToProductionBoard =
+    !isOperationsOnly && (isAdmin || canSee("pipeline.progress"));
+  const [boardViewMode, setBoardViewMode] = useState<"sales" | "operations">(
+    "sales"
+  );
+  const [opsTotal, setOpsTotal] = useState<number>(() =>
+    (initialOpportunities || []).filter((d) => {
+      const pf = (d as { progressFlow?: { status?: string } | null }).progressFlow;
+      if (!pf) return false;
+      return tab === "completed" ? true : (pf.status ?? "ACTIVE") === "ACTIVE";
+    }).length
+  );
+  const isOperationsMode =
+    isOperationsOnly ||
+    (canSwitchToProductionBoard && boardViewMode === "operations");
   const [hasValueFilter, setHasValueFilter] = useState(false);
   const [hasRedFilter, setHasRedFilter] = useState(false);
   const [hasYellowFilter, setHasYellowFilter] = useState(false);
@@ -266,6 +290,45 @@ export function PipelineView({
 
   // Register mobile Manage modal content (only mounts subtree when modal is open to avoid premature fetches)
   useEffect(() => {
+    if (isOperationsMode) {
+      setPageManageContent(
+        isManageModalOpen ? (
+          <div className="p-4 space-y-4">
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-slate-400 uppercase">Board View</div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleTabChange("workspace")}
+                  className={`py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
+                    tab === "workspace"
+                      ? "bg-[#C7F33C] text-black border-[#C7F33C]"
+                      : "bg-[#3A3B3C] text-slate-300 border-[#4E4F50]"
+                  }`}
+                >
+                  ACTIVE
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleTabChange("completed")}
+                  className={`py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
+                    tab === "completed"
+                      ? "bg-[#C7F33C] text-black border-[#C7F33C]"
+                      : "bg-[#3A3B3C] text-slate-300 border-[#4E4F50]"
+                  }`}
+                >
+                  ARCHIVED
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <span className="hidden" aria-hidden="true" />
+        )
+      );
+      return () => setPageManageContent(null);
+    }
+
     if (!isManageModalOpen) {
       setPageManageContent(<span className="hidden" aria-hidden="true" />);
       return;
@@ -291,11 +354,12 @@ export function PipelineView({
         onActiveStageTitleDepartmentChange={setActiveStageTitleDepartmentId}
         activeFilterCount={activeFilterCount}
         onResetFilters={handleResetFilters}
-        onOpenLtc={() => setIsLtcOpen(true)}
+        onOpenLtc={canShowRevenuePill ? () => setIsLtcOpen(true) : undefined}
       />
     );
     return () => setPageManageContent(null);
   }, [
+    isOperationsMode,
     isManageModalOpen,
     tab, 
     cardDensity,
@@ -312,7 +376,8 @@ export function PipelineView({
     handleSearchChange, 
     handleTabChange, 
     handleResetFilters, 
-    setPageManageContent
+    setPageManageContent,
+    canShowRevenuePill,
   ]);
 
   return (
@@ -340,243 +405,329 @@ export function PipelineView({
           {/* Expanding Search Component */}
           <PipelineSearch initialSearch={searchQuery} onSearch={handleSearchChange} />
 
-          {/* Board Total Revenue Pill Badge / Filter Button */}
-          {canShowRevenuePill && (
-            <button 
-              type="button"
-              onClick={() => setHasValueFilter((prev) => !prev)}
-              className={`h-8 px-3 rounded-full border flex items-center justify-center text-xs font-semibold shrink-0 tabular-nums select-none gap-1.5 transition-all cursor-pointer ${
-                hasValueFilter
-                  ? "bg-[#C7F33C]/20 border-[#C7F33C] text-[#C7F33C] shadow-[0_0_12px_rgba(199,243,60,0.25)]"
-                  : "bg-[#252728] border-[#3A3B3C] hover:border-[#4E4F50] text-[#C7F33C]"
-              }`}
-              title={
-                hasValueFilter
-                  ? `Filtering: Deals with revenue (${formatBoardRevenue(boardStats.revenue || 0)}) - Click or press Esc to clear`
-                  : `Total Revenue: ${formatBoardRevenue(boardStats.revenue || 0)} (Click to filter deals with value)`
-              }
-              aria-pressed={hasValueFilter}
-            >
-              <span className="text-[#C7F33C] font-bold">
-                {formatBoardRevenue(boardStats.revenue || 0)}
-              </span>
-            </button>
+          {isOperationsMode ? (
+            <>
+              {/* Clean Total Count Pill (NO By Status/Timeline switcher, NO Red/Yellow/Revenue counters) */}
+              <div className="h-8 px-3 rounded-full bg-[#252728] border border-[#3A3B3C] flex items-center text-xs font-semibold text-slate-200 tabular-nums shrink-0">
+                Total: {opsTotal}
+              </div>
+
+              {/* Unified Board Switcher (SALE & Admin can jump back to Kanban Compact / Standard) */}
+              {canSwitchToProductionBoard && (
+                <div
+                  role="group"
+                  aria-label="Board view switcher"
+                  className="h-8 p-0.5 rounded-full bg-[#252728] border border-[#3A3B3C] flex items-center gap-0.5 shrink-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleCardDensityChange("compact");
+                      setBoardViewMode("sales");
+                    }}
+                    aria-label="Compact Kanban view"
+                    aria-pressed={false}
+                    title="Compact Kanban view"
+                    className="w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer text-slate-400 hover:text-slate-200"
+                  >
+                    <Rows3 className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleCardDensityChange("standard");
+                      setBoardViewMode("sales");
+                    }}
+                    aria-label="Standard Kanban view"
+                    aria-pressed={false}
+                    title="Standard Kanban view"
+                    className="w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer text-slate-400 hover:text-slate-200"
+                  >
+                    <Rows2 className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBoardViewMode("operations")}
+                    aria-label="Production Flow Board view"
+                    aria-pressed={true}
+                    title="Production Flow Board"
+                    className="w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer bg-[#3A3B3C] text-[#C7F33C]"
+                  >
+                    <GitBranch className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {/* Board Total Revenue Pill Badge / Filter Button */}
+              {canShowRevenuePill && (
+                <button 
+                  type="button"
+                  onClick={() => setHasValueFilter((prev) => !prev)}
+                  className={`h-8 px-3 rounded-full border flex items-center justify-center text-xs font-semibold shrink-0 tabular-nums select-none gap-1.5 transition-all cursor-pointer ${
+                    hasValueFilter
+                      ? "bg-[#C7F33C]/20 border-[#C7F33C] text-[#C7F33C]"
+                      : "bg-[#252728] border-[#3A3B3C] hover:border-[#4E4F50] text-[#C7F33C]"
+                  }`}
+                  title={
+                    hasValueFilter
+                      ? `Filtering: Deals with revenue (${formatBoardRevenue(boardStats.revenue || 0)}) - Click or press Esc to clear`
+                      : `Total Revenue: ${formatBoardRevenue(boardStats.revenue || 0)} (Click to filter deals with value)`
+                  }
+                  aria-pressed={hasValueFilter}
+                >
+                  <span className="text-[#C7F33C] font-bold">
+                    {formatBoardRevenue(boardStats.revenue || 0)}
+                  </span>
+                </button>
+              )}
+
+              {/* Unified Board Counts Pill: Yellow | Red | Total (each segment clickable) */}
+              <div
+                role="group"
+                aria-label="Board card status summary and filters"
+                className={`h-8 px-1 rounded-full flex items-center text-xs font-semibold shrink-0 tabular-nums select-none transition-colors ${
+                  hasYellowFilter
+                    ? "bg-[#252728] border border-[#FACC15]"
+                    : hasRedFilter
+                    ? "bg-[#252728] border border-[#C7F33C]"
+                    : "bg-[#252728] border border-[#3A3B3C] hover:border-[#4E4F50]"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => setHasYellowFilter((prev) => !prev)}
+                  aria-pressed={hasYellowFilter}
+                  title={
+                    hasYellowFilter
+                      ? `Filtering Yellow Cards (${boardStats.yellow}) — Click or press Esc to clear`
+                      : `Yellow Cards (Clear Today): ${boardStats.yellow} — Click to filter`
+                  }
+                  className={`h-6 px-2 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                    hasYellowFilter
+                      ? "bg-[#FACC15]/20 text-[#FDE047] font-bold"
+                      : boardStats.yellow > 0
+                      ? "text-[#FACC15] font-bold hover:bg-[#3A3B3C]"
+                      : "text-slate-400 hover:bg-[#3A3B3C] hover:text-slate-200"
+                  }`}
+                >
+                  {boardStats.yellow}
+                </button>
+
+                <span className="text-slate-600 font-normal select-none" aria-hidden="true">
+                  |
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => setHasRedFilter((prev) => !prev)}
+                  aria-pressed={hasRedFilter}
+                  title={
+                    hasRedFilter
+                      ? `Filtering Red Cards (${boardStats.red}) — Click or press Esc to clear`
+                      : `Red Cards: ${boardStats.red} — Click to filter`
+                  }
+                  className={`h-6 px-2 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                    hasRedFilter
+                      ? "bg-[#C7F33C]/20 text-[#C7F33C] font-bold"
+                      : boardStats.red > 0
+                      ? "text-[#C7F33C] font-bold hover:bg-[#3A3B3C]"
+                      : "text-slate-400 hover:bg-[#3A3B3C] hover:text-slate-200"
+                  }`}
+                >
+                  {boardStats.red}
+                </button>
+
+                <span className="text-slate-600 font-normal select-none" aria-hidden="true">
+                  |
+                </span>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (hasYellowFilter || hasRedFilter) {
+                      setHasYellowFilter(false);
+                      setHasRedFilter(false);
+                    }
+                  }}
+                  title={
+                    hasYellowFilter || hasRedFilter
+                      ? `Total Cards: ${boardStats.total} — Click or press Esc to show all`
+                      : `Total Cards: ${boardStats.total}`
+                  }
+                  className={`h-6 px-2 rounded-full flex items-center justify-center transition-colors ${
+                    hasYellowFilter || hasRedFilter
+                      ? "text-slate-300 hover:bg-[#3A3B3C] hover:text-white cursor-pointer"
+                      : "text-slate-300 cursor-default"
+                  }`}
+                >
+                  {boardStats.total}
+                </button>
+              </div>
+
+              {/* LTC (Long-Time Contact) Pill Button (Desktop - Sales Deal permission only) */}
+              {canShowRevenuePill && (
+                <LtcPillButton 
+                  onClick={() => setIsLtcOpen(true)}
+                  className="hidden sm:inline-flex"
+                />
+              )}
+
+              {/* Board Display Switcher (Compact <-> Standard <-> Production Flow Board, icon-only) */}
+              <div
+                role="group"
+                aria-label="Board view switcher"
+                className="h-8 p-0.5 rounded-full bg-[#252728] border border-[#3A3B3C] flex items-center gap-0.5 shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleCardDensityChange("compact")}
+                  aria-label="Compact view"
+                  aria-pressed={cardDensity === "compact"}
+                  title="Compact view"
+                  className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                    cardDensity === "compact"
+                      ? "bg-[#3A3B3C] text-[#C7F33C]"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <Rows3 className="w-3.5 h-3.5 shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCardDensityChange("standard")}
+                  aria-label="Standard view"
+                  aria-pressed={cardDensity === "standard"}
+                  title="Standard view"
+                  className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                    cardDensity === "standard"
+                      ? "bg-[#3A3B3C] text-[#C7F33C]"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <Rows2 className="w-3.5 h-3.5 shrink-0" />
+                </button>
+                {canSwitchToProductionBoard && (
+                  <button
+                    type="button"
+                    onClick={() => setBoardViewMode("operations")}
+                    aria-label="Production Flow Board view"
+                    aria-pressed={false}
+                    title="Switch to Production Flow Board"
+                    className="w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer text-slate-400 hover:text-slate-200"
+                  >
+                    <GitBranch className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                )}
+              </div>
+
+              {/* Centralized Filters Button */}
+              <button
+                type="button"
+                onClick={() => setIsFiltersOpen(true)}
+                onMouseEnter={() => void preload("all-users", getAllUsers)}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold flex items-center gap-2 border transition-all cursor-pointer ${
+                  activeFilterCount > 0
+                    ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C]"
+                    : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-white hover:bg-[#3A3B3C]"
+                }`}
+                title="Filters & Manage"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Filters</span>
+                {activeFilterCount > 0 && (
+                  <span className="w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center">
+                    {activeFilterCount}
+                  </span>
+                )}
+              </button>
+
+              {/* New Card Button (Always rendered, disabled in Completed view to prevent layout shift) */}
+              <CreateDealButton 
+                stages={stages} 
+                companies={companies} 
+                disabled={tab === 'completed'}
+              />
+            </>
           )}
-
-          {/* Unified Board Counts Pill: Yellow | Red | Total (each segment clickable) */}
-          <div
-            role="group"
-            aria-label="Board card status summary and filters"
-            className={`h-8 px-1 rounded-full flex items-center text-xs font-semibold shrink-0 tabular-nums select-none transition-colors ${
-              hasYellowFilter
-                ? "bg-[#252728] border border-[#FACC15]"
-                : hasRedFilter
-                ? "bg-[#252728] border border-[#C7F33C]"
-                : "bg-[#252728] border border-[#3A3B3C] hover:border-[#4E4F50]"
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => setHasYellowFilter((prev) => !prev)}
-              aria-pressed={hasYellowFilter}
-              title={
-                hasYellowFilter
-                  ? `Filtering Yellow Cards (${boardStats.yellow}) — Click or press Esc to clear`
-                  : `Yellow Cards (Clear Today): ${boardStats.yellow} — Click to filter`
-              }
-              className={`h-6 px-2 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                hasYellowFilter
-                  ? "bg-[#FACC15]/20 text-[#FDE047] font-bold"
-                  : boardStats.yellow > 0
-                  ? "text-[#FACC15] font-bold hover:bg-[#3A3B3C]"
-                  : "text-slate-400 hover:bg-[#3A3B3C] hover:text-slate-200"
-              }`}
-            >
-              {boardStats.yellow}
-            </button>
-
-            <span className="text-slate-600 font-normal select-none" aria-hidden="true">
-              |
-            </span>
-
-            <button
-              type="button"
-              onClick={() => setHasRedFilter((prev) => !prev)}
-              aria-pressed={hasRedFilter}
-              title={
-                hasRedFilter
-                  ? `Filtering Red Cards (${boardStats.red}) — Click or press Esc to clear`
-                  : `Red Cards: ${boardStats.red} — Click to filter`
-              }
-              className={`h-6 px-2 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                hasRedFilter
-                  ? "bg-[#C7F33C]/20 text-[#C7F33C] font-bold"
-                  : boardStats.red > 0
-                  ? "text-[#C7F33C] font-bold hover:bg-[#3A3B3C]"
-                  : "text-slate-400 hover:bg-[#3A3B3C] hover:text-slate-200"
-              }`}
-            >
-              {boardStats.red}
-            </button>
-
-            <span className="text-slate-600 font-normal select-none" aria-hidden="true">
-              |
-            </span>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (hasYellowFilter || hasRedFilter) {
-                  setHasYellowFilter(false);
-                  setHasRedFilter(false);
-                }
-              }}
-              title={
-                hasYellowFilter || hasRedFilter
-                  ? `Total Cards: ${boardStats.total} — Click or press Esc to show all`
-                  : `Total Cards: ${boardStats.total}`
-              }
-              className={`h-6 px-2 rounded-full flex items-center justify-center transition-colors ${
-                hasYellowFilter || hasRedFilter
-                  ? "text-slate-300 hover:bg-[#3A3B3C] hover:text-white cursor-pointer"
-                  : "text-slate-300 cursor-default"
-              }`}
-            >
-              {boardStats.total}
-            </button>
-          </div>
-
-          {/* LTC (Long-Time Contact) Pill Button (Desktop) */}
-          <LtcPillButton 
-            onClick={() => setIsLtcOpen(true)}
-            className="hidden sm:inline-flex"
-          />
-
-          {/* Card Density Switcher (Compact <-> Standard, icon-only) */}
-          <div
-            role="group"
-            aria-label="Card display density"
-            className="h-8 p-0.5 rounded-full bg-[#252728] border border-[#3A3B3C] flex items-center gap-0.5 shrink-0"
-          >
-            <button
-              type="button"
-              onClick={() => handleCardDensityChange("compact")}
-              aria-label="Compact view"
-              aria-pressed={cardDensity === "compact"}
-              title="Compact view"
-              className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                cardDensity === "compact"
-                  ? "bg-[#3A3B3C] text-[#C7F33C]"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Rows3 className="w-3.5 h-3.5 shrink-0" />
-            </button>
-            <button
-              type="button"
-              onClick={() => handleCardDensityChange("standard")}
-              aria-label="Standard view"
-              aria-pressed={cardDensity === "standard"}
-              title="Standard view"
-              className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                cardDensity === "standard"
-                  ? "bg-[#3A3B3C] text-[#C7F33C]"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Rows2 className="w-3.5 h-3.5 shrink-0" />
-            </button>
-          </div>
-
-          {/* Centralized Filters Button */}
-          <button
-            type="button"
-            onClick={() => setIsFiltersOpen(true)}
-            onMouseEnter={() => void preload("all-users", getAllUsers)}
-            className={`px-3.5 py-1.5 rounded-full text-xs font-semibold flex items-center gap-2 border transition-all cursor-pointer ${
-              activeFilterCount > 0
-                ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C]"
-                : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-white hover:bg-[#3A3B3C]"
-            }`}
-            title="Filters & Manage"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>Filters</span>
-            {activeFilterCount > 0 && (
-              <span className="w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center">
-                {activeFilterCount}
-              </span>
-            )}
-          </button>
-
-          {/* New Card Button (Always rendered, disabled in Completed view to prevent layout shift) */}
-          <CreateDealButton 
-            stages={stages} 
-            companies={companies} 
-            disabled={tab === 'completed'}
-          />
         </div>
       </div>
 
-      {/* Centralized Pipeline Filters Drawer (matches CreateDealButton floating modal design) */}
-      <PipelineFiltersDrawer
-        isOpen={isFiltersOpen}
-        onClose={() => setIsFiltersOpen(false)}
-        tab={tab}
-        onTabChange={handleTabChange}
-        cardDensity={cardDensity}
-        onCardDensityChange={handleCardDensityChange}
-        cardType={cardType}
-        onCardTypeChange={setCardType}
-        ownerFilter={ownerFilter}
-        onOwnerFilterChange={setOwnerFilter}
-        searchQuery={searchQuery}
-        onSearchChange={handleSearchChange}
-        userId={userId}
-        stages={stages}
-        companies={companies}
-        stageTitleDepartments={stageTitleDepartments}
-        activeStageTitleDepartmentId={activeStageTitleDepartmentId}
-        onActiveStageTitleDepartmentChange={setActiveStageTitleDepartmentId}
-        activeFilterCount={activeFilterCount}
-        onResetFilters={handleResetFilters}
-        onOpenLtc={() => setIsLtcOpen(true)}
-      />
+      {/* Centralized Pipeline Filters Drawer (Sales mode only) */}
+      {!isOperationsMode && (
+        <PipelineFiltersDrawer
+          isOpen={isFiltersOpen}
+          onClose={() => setIsFiltersOpen(false)}
+          tab={tab}
+          onTabChange={handleTabChange}
+          cardDensity={cardDensity}
+          onCardDensityChange={handleCardDensityChange}
+          cardType={cardType}
+          onCardTypeChange={setCardType}
+          ownerFilter={ownerFilter}
+          onOwnerFilterChange={setOwnerFilter}
+          searchQuery={searchQuery}
+          onSearchChange={handleSearchChange}
+          userId={userId}
+          stages={stages}
+          companies={companies}
+          stageTitleDepartments={stageTitleDepartments}
+          activeStageTitleDepartmentId={activeStageTitleDepartmentId}
+          onActiveStageTitleDepartmentChange={setActiveStageTitleDepartmentId}
+          activeFilterCount={activeFilterCount}
+          onResetFilters={handleResetFilters}
+          onOpenLtc={canShowRevenuePill ? () => setIsLtcOpen(true) : undefined}
+        />
+      )}
 
       {/* LTC (Long-Time Contact) Drawer */}
-      <LtcDrawer
-        isOpen={isLtcOpen}
-        onClose={() => setIsLtcOpen(false)}
-        stages={stages}
-      />
+      {!isOperationsMode && canShowRevenuePill && (
+        <LtcDrawer
+          isOpen={isLtcOpen}
+          onClose={() => setIsLtcOpen(false)}
+          stages={stages}
+        />
+      )}
 
-      <KanbanBoard 
-        currentUserId={userId} 
-        currentUserRole={role}
-        initialStages={stages} 
-        initialOpportunities={initialOpportunities}
-        initialPendingAccelerators={initialPendingAccelerators}
-        initialPinnedDealIds={initialPinnedDealIds}
-        initialHolidays={initialHolidays}
-        initialLeaves={initialLeaves}
-        activeStageTitleDepartmentId={activeStageTitleDepartmentId}
-        stageTitlesByDepartment={stageTitlesByDepartment}
-        canEditStageTitles={canEditStageTitles}
-        onStageTitleChanged={handleStageTitleChanged}
-        initialTab={initialTab}
-        isCompletedTab={tab === 'completed'}
-        activeTab={tab}
-        activeSearch={searchQuery}
-        cardTypeFilter={cardType}
-        ownerFilter={ownerFilter}
-        hasValueFilter={hasValueFilter}
-        hasRedFilter={hasRedFilter}
-        hasYellowFilter={hasYellowFilter}
-        cardDensity={cardDensity}
-        onOwnerFilterChange={setOwnerFilter}
-        onSearchChange={handleSearchChange}
-        onStatsChange={handleStatsChange}
-      />
+      {isOperationsMode ? (
+        <OperationsBoard
+          currentUserId={userId}
+          initialOpportunities={(initialOpportunities || []) as unknown as OperationsCardDTO[]}
+          initialHolidays={initialHolidays || []}
+          activeTab={tab}
+          activeSearch={searchQuery}
+          onTotalChange={setOpsTotal}
+        />
+      ) : (
+        <KanbanBoard 
+          currentUserId={userId} 
+          currentUserRole={role}
+          initialStages={stages} 
+          initialOpportunities={initialOpportunities}
+          initialPendingAccelerators={initialPendingAccelerators}
+          initialPinnedDealIds={initialPinnedDealIds}
+          initialHolidays={initialHolidays}
+          initialLeaves={initialLeaves}
+          activeStageTitleDepartmentId={activeStageTitleDepartmentId}
+          stageTitlesByDepartment={stageTitlesByDepartment}
+          canEditStageTitles={canEditStageTitles}
+          onStageTitleChanged={handleStageTitleChanged}
+          initialTab={initialTab}
+          isCompletedTab={tab === 'completed'}
+          activeTab={tab}
+          activeSearch={searchQuery}
+          cardTypeFilter={cardType}
+          ownerFilter={ownerFilter}
+          hasValueFilter={hasValueFilter}
+          hasRedFilter={hasRedFilter}
+          hasYellowFilter={hasYellowFilter}
+          cardDensity={cardDensity}
+          onOwnerFilterChange={setOwnerFilter}
+          onSearchChange={handleSearchChange}
+          onStatsChange={handleStatsChange}
+        />
+      )}
     </WorkspaceLayout>
   );
 }

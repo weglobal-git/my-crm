@@ -70,6 +70,7 @@ export async function getPipelineStageTitleContext(actor: PipelineActor): Promis
       : prisma.departmentMenuPermission.findMany({
           where: {
             departmentId: { in: departmentIds },
+            visible: true,
             menuItem: { key: 'pipeline.information' },
           },
           select: { departmentId: true },

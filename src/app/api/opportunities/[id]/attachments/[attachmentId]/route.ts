@@ -3,6 +3,7 @@ import prisma from "@/lib/prisma";
 import { v2 as cloudinary } from "cloudinary";
 import { getDriveService } from "@/lib/google";
 import { requireOpportunityAccess } from "@/lib/pipeline-security";
+import { requireAnyMenuPermission } from "@/lib/access/menu-guard";
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -13,7 +14,7 @@ cloudinary.config({
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string, attachmentId: string }> }) {
   try {
     const { id: opportunityId, attachmentId } = await params;
-    await requireOpportunityAccess(opportunityId, { capability: 'deal:interact' });
+    const { actor } = await requireOpportunityAccess(opportunityId, { capability: 'deal:interact' });
 
     const attachment = await prisma.attachment.findUnique({
       where: { id: attachmentId, opportunityId }
@@ -21,6 +22,17 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
 
     if (!attachment) {
       return NextResponse.json({ error: "Attachment not found" }, { status: 404 });
+    }
+
+    await requireAnyMenuPermission(actor.id, actor.role, [
+      attachment.scope === 'TEAM_CHAT' ? 'pipeline.teamChat' : 'pipeline.activity',
+    ]);
+    if (
+      actor.role !== 'ADMIN' &&
+      attachment.uploaderId &&
+      attachment.uploaderId !== actor.id
+    ) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     // Delete from Cloudinary if it exists there

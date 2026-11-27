@@ -7,12 +7,12 @@ export default function ContactLoading() {
       <main className="flex-1 overflow-hidden hide-scrollbar p-2 flex flex-col">
         <div className="max-w-[1400px] mx-auto w-full flex-1 flex flex-col min-h-0">
           <div className="flex flex-col h-full bg-[#252728] overflow-hidden select-none p-2">
-            <div className="max-w-[1400px] mx-auto w-full h-full flex flex-col md:flex-row gap-8 items-stretch overflow-hidden">
+            <div className="w-full h-full flex flex-col md:flex-row gap-6 items-stretch overflow-hidden">
               {/* LEFT: 2 Groups Filter Sidebar Skeleton (Matching ProductFilterSidebar / AccountFilterSidebar) */}
-              <div className="hidden md:flex w-full md:w-64 lg:w-72 shrink-0 h-full flex-col select-none gap-2 pb-2">
+              <div className="hidden md:flex w-full md:w-60 lg:w-64 shrink-0 h-full flex-col select-none gap-2 pb-2">
                 {/* GROUP 1: TYPE */}
                 <div className="shrink-0 flex flex-col">
-                  <div className="h-8 flex items-center justify-between px-2 shrink-0">
+                  <div className="h-10 flex items-center justify-between px-2 shrink-0">
                     <span className="font-black text-xs uppercase text-slate-100 tracking-wider">
                       TYPE
                     </span>
@@ -105,7 +105,7 @@ export default function ContactLoading() {
               {/* RIGHT: Main Account List Area */}
               <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden w-full">
                 {/* Header matching design (Desktop only) */}
-                <div className="hidden md:flex h-10 items-center justify-between mb-2 px-1 sticky top-0 bg-[#252728] z-10">
+                <div className="hidden md:flex h-10 items-center justify-between mb-2 px-3 sticky top-0 bg-[#252728] z-20">
                   <span className="font-black text-xs uppercase text-slate-100 tracking-wider">
                     ACCOUNT
                   </span>
@@ -138,15 +138,14 @@ export default function ContactLoading() {
                       </div>
                     </div>
 
-                    {/* Centralized Filters Button skeleton */}
-                    <div className="hidden md:flex h-8 px-3.5 rounded-full text-xs font-semibold items-center gap-2 border bg-[#252728] border-[#3A3B3C] text-slate-300">
+                    {/* Centralized Filters Button skeleton (circular icon-only) */}
+                    <div className="hidden md:flex w-8 h-8 rounded-full items-center justify-center border bg-[#252728] border-[#3A3B3C] text-slate-300">
                       <SlidersHorizontal className="w-3.5 h-3.5" />
-                      <span>Filters</span>
                     </div>
 
                     {/* Add Account Button skeleton */}
                     <div className="h-8 px-3.5 rounded-full text-xs font-bold bg-[#C7F33C] text-black flex items-center gap-1.5 shrink-0">
-                      <Plus className="w-3.5 h-3.5 text-black" />
+                      <Plus className="w-3.5 h-3.5 text-black stroke-[2.5]" />
                       <span>Add</span>
                     </div>
                   </div>

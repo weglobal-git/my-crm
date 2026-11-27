@@ -148,7 +148,16 @@ export async function dismissNotification(notificationId: string) {
     where: {
       id: notificationId,
       recipientId: session.user.id,
-      type: { in: ['CALENDAR_REMINDER', 'SYSTEM_ALERT', 'DEAL_COMMENT'] },
+      type: {
+        in: [
+          'CALENDAR_REMINDER',
+          'SYSTEM_ALERT',
+          'DEAL_COMMENT',
+          'TEAM_CHAT_MESSAGE',
+          'PROGRESS_HANDOFF',
+          'PROGRESS_DATE_CONFIRMED',
+        ],
+      },
       status: 'PENDING',
     },
     data: { status: 'READ', readAt: new Date() },

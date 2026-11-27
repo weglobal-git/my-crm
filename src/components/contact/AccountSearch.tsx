@@ -130,7 +130,7 @@ export const AccountSearch = React.memo(function AccountSearch({
         onClick={() => setIsExpanded(true)}
         className={`flex items-center justify-center w-8 h-8 rounded-full transition-all shrink-0 cursor-pointer ${
           value.trim()
-            ? "bg-[#252728] border border-[#C7F33C] text-[#C7F33C] shadow-sm"
+            ? "bg-[#252728] border border-[#C7F33C] text-[#C7F33C]"
             : "bg-[#3A3B3C] hover:bg-[#4E4F50] text-slate-300 hover:text-white"
         } ${className}`}
         title="Search accounts (S)"
@@ -143,7 +143,7 @@ export const AccountSearch = React.memo(function AccountSearch({
   return (
     <div
       ref={containerRef}
-      className={`flex items-center bg-[#252728] border border-[#C7F33C] rounded-full py-1 pl-3 pr-1.5 gap-1.5 w-48 xl:w-56 shrink-0 transition-all duration-300 ease-out shadow-lg animate-in fade-in zoom-in-95 ${className}`}
+      className={`flex items-center h-8 bg-[#252728] border border-[#C7F33C] rounded-full py-1 pl-3 pr-1.5 gap-1.5 w-48 xl:w-56 shrink-0 transition-all duration-300 ease-out animate-in fade-in zoom-in-95 ${className}`}
     >
       <Search className="w-3.5 h-3.5 text-[#C7F33C] shrink-0" />
       <input

@@ -241,10 +241,10 @@ export const ProductFilterSidebar = React.memo(function ProductFilterSidebar({
   };
 
   return (
-    <div className="hidden md:flex w-full md:w-64 lg:w-72 shrink-0 h-full flex-col select-none gap-2 pb-2">
+    <div className="hidden md:flex w-full md:w-60 lg:w-64 shrink-0 h-full flex-col select-none gap-2 pb-2">
       {/* TOP HALF (50%): CATEGORY WITH CHECKBOXES */}
       <div className="flex-1 min-h-0 flex flex-col">
-        <div className="h-8 flex items-center justify-between px-2 shrink-0">
+        <div className="h-10 flex items-center justify-between px-2 shrink-0">
           <span className="font-black text-xs uppercase text-slate-100 tracking-wider">
             CATEGORY
           </span>
@@ -252,7 +252,7 @@ export const ProductFilterSidebar = React.memo(function ProductFilterSidebar({
             <button
               type="button"
               onClick={handleToggleAllCategories}
-              className="text-[11px] text-[#C7F33C] hover:underline cursor-pointer font-semibold"
+              className="text-[11px] text-slate-400 hover:text-[#C7F33C] hover:underline cursor-pointer font-medium transition-colors tabular-nums"
             >
               Reset ({categorySelectedCount})
             </button>
@@ -270,7 +270,7 @@ export const ProductFilterSidebar = React.memo(function ProductFilterSidebar({
               if (e.key === "Escape") setCategorySearch("");
             }}
             placeholder="Search category..."
-            className="w-full bg-[#3A3B3C]/80 border border-transparent rounded-full pl-8 pr-7 py-1 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-[#C7F33C] transition-all"
+            className="w-full bg-[#3A3B3C] border border-transparent rounded-full pl-8 pr-7 py-1 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-[#C7F33C]/60 transition-all"
           />
           {categorySearch && (
             <button
@@ -303,8 +303,8 @@ export const ProductFilterSidebar = React.memo(function ProductFilterSidebar({
                   isAllCategoriesActive
                     ? "bg-[#2D2E30] border-[#4E5052] text-slate-200"
                     : categorySelectedCount > 0
-                    ? "bg-[#2D2E30] border-[#4E5052] text-[#4E5052]"
-                    : "bg-[#2D2E30] border-[#4E5052]"
+                    ? "bg-[#2D2E30] border-[#4E5052] text-slate-200"
+                    : "bg-[#2D2E30] border-[#4E5052] group-hover/item:border-slate-400"
                 }`}
               >
                 {isAllCategoriesActive && <Check className="w-3 h-3 stroke-[2.5]" />}
@@ -321,7 +321,7 @@ export const ProductFilterSidebar = React.memo(function ProductFilterSidebar({
                 </span>
               )}
             </div>
-            <span className="text-[11px] font-normal px-1.5 py-0.5 rounded shrink-0 text-slate-400">
+            <span className="text-[11px] font-normal px-1.5 py-0.5 rounded shrink-0 text-slate-400 tabular-nums">
               {totalCategoryCount}
             </span>
           </button>
@@ -344,7 +344,7 @@ export const ProductFilterSidebar = React.memo(function ProductFilterSidebar({
                 }}
                 className={`group/item w-full flex items-center justify-between gap-1.5 px-2.5 py-1 text-left transition-colors rounded-md cursor-pointer border-0 select-none ${
                   isChecked
-                    ? "bg-transparent hover:bg-[#323335] text-[#4E5052] hover:text-white"
+                    ? "bg-transparent hover:bg-[#323335] text-slate-200 hover:text-white"
                     : "bg-transparent hover:bg-[#2D2E30] text-slate-500 hover:text-slate-300"
                 }`}
               >
@@ -436,7 +436,7 @@ export const ProductFilterSidebar = React.memo(function ProductFilterSidebar({
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <span
-                    className={`text-[11px] font-normal px-1.5 py-0.5 rounded transition-colors ${
+                    className={`text-[11px] font-normal px-1.5 py-0.5 rounded transition-colors tabular-nums ${
                       isChecked
                         ? "text-slate-400 group-hover/item:text-slate-200"
                         : "bg-transparent text-slate-600 group-hover/item:text-slate-400"
@@ -454,7 +454,7 @@ export const ProductFilterSidebar = React.memo(function ProductFilterSidebar({
       {/* DIVIDER */}
       <div className="border-t border-[#3A3B3C]/60 my-0.5 shrink-0" />
 
-      {/* BOTTOM HALF (50%): BRAND WITH BEAUTIFUL CHECKBOXES */}
+      {/* BOTTOM HALF (50%): BRAND WITH CHECKBOXES */}
       <div className="flex-1 min-h-0 flex flex-col">
         <div className="h-8 flex items-center justify-between px-2 shrink-0">
           <span className="font-black text-xs uppercase text-slate-100 tracking-wider">
@@ -464,7 +464,7 @@ export const ProductFilterSidebar = React.memo(function ProductFilterSidebar({
             <button
               type="button"
               onClick={handleToggleAllBrands}
-              className="text-[11px] text-slate-400 hover:text-[#C7F33C] hover:underline cursor-pointer font-medium transition-colors"
+              className="text-[11px] text-slate-400 hover:text-[#C7F33C] hover:underline cursor-pointer font-medium transition-colors tabular-nums"
             >
               Reset ({brandSelectedCount})
             </button>
@@ -505,7 +505,7 @@ export const ProductFilterSidebar = React.memo(function ProductFilterSidebar({
               isAllBrandsActive
                 ? "bg-[#2D2E30] border-[#4E5052] text-slate-100 hover:bg-[#343638]"
                 : brandSelectedCount > 0
-                ? "bg-[#252728] border-[#3E4042] text-[#4E5052] hover:bg-[#2C2D2F]"
+                ? "bg-[#252728] border-[#3E4042] text-slate-200 hover:bg-[#2C2D2F]"
                 : "bg-[#1C1C1D] border-transparent hover:bg-[#252728] text-slate-400"
             }`}
           >
@@ -516,19 +516,19 @@ export const ProductFilterSidebar = React.memo(function ProductFilterSidebar({
                     ? "bg-[#2D2E30] border-[#4E5052] text-slate-200"
                     : brandSelectedCount > 0
                     ? "bg-[#2D2E30] border-[#4E5052] text-slate-200"
-                    : "border-slate-600 bg-[#1E2021]"
+                    : "bg-[#2D2E30] border-[#4E5052] group-hover/item:border-slate-400"
                 }`}
               >
                 {isAllBrandsActive && <Check className="w-3 h-3 stroke-[2.5]" />}
                 {!isAllBrandsActive && brandSelectedCount > 0 && (
-                  <div className="w-2 h-0.5 bg-slate-200 rounded-full" />
+                  <div className="w-2 h-0.5 bg-[#C7F33C] rounded-full" />
                 )}
               </div>
               <span className="text-xs font-bold uppercase tracking-wider truncate">
                 ALL
               </span>
             </div>
-            <span className="text-[11px] font-normal px-1.5 py-0.5 rounded shrink-0 text-slate-400">
+            <span className="text-[11px] font-normal px-1.5 py-0.5 rounded shrink-0 text-slate-400 tabular-nums">
               {totalBrandCount}
             </span>
           </button>
@@ -568,14 +568,14 @@ export const ProductFilterSidebar = React.memo(function ProductFilterSidebar({
                     <span className="truncate">{b.brand}</span>
                     {b.isDefault && (
                       <span title="Default brand view on open" className="shrink-0 flex items-center">
-                        <Star className="w-3 h-3 text-[#4E5052]" />
+                        <Star className="w-3 h-3 text-slate-100 fill-slate-100" />
                       </span>
                     )}
                   </span>
                 </div>
 
                 <span
-                  className={`text-[11px] font-normal px-1.5 py-0.5 rounded shrink-0 transition-colors ${
+                  className={`text-[11px] font-normal px-1.5 py-0.5 rounded shrink-0 transition-colors tabular-nums ${
                     isChecked
                       ? "text-slate-400 group-hover/item:text-slate-200"
                       : "bg-transparent text-slate-600 group-hover/item:text-slate-400"

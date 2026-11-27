@@ -99,6 +99,29 @@ describe('Calendar Month Projection & Access Matrix (Phase 1)', () => {
       assert.equal(items.length, 0);
     });
 
+    it('projects read-only Goods Ready & Loading for Warehouse/Factory with pipeline.cardInfo only', () => {
+      const factoryActor: CalendarActor = {
+        id: 'user-factory',
+        name: 'Factory Staff',
+        role: 'GENERAL',
+        departments: ['Factory'],
+        hasInformationPerm: false,
+        hasCardInfoPerm: true,
+      };
+
+      const items = projectOpportunityDatesToCalendarItems(
+        [baseOpportunity],
+        factoryActor,
+        rangeStart,
+        rangeEnd
+      );
+
+      assert.equal(items.length, 2);
+      for (const item of items) {
+        assert.equal(item.canEdit, false, `Item ${item.sourceType} must be read-only without pipeline.information`);
+      }
+    });
+
     it('allows Management in same department to edit deal dates', () => {
       const exportManager: CalendarActor = {
         id: 'manager-export',

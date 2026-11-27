@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { v2 as cloudinary } from "cloudinary";
+import { AttachmentScope } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { requireOpportunityAccess } from "@/lib/pipeline-security";
+import { requireAnyMenuPermission } from "@/lib/access/menu-guard";
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -12,11 +14,13 @@ cloudinary.config({
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { fileBase64, fileName, fileType, size, opportunityId } = body;
+    const { fileBase64, fileName, fileType, size, opportunityId, scope: rawScope } = body;
 
     if (!fileBase64 || !opportunityId) {
       return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
     }
+
+    const scope: AttachmentScope = rawScope === "TEAM_CHAT" ? AttachmentScope.TEAM_CHAT : AttachmentScope.ACTIVITY;
 
     // Server-side Video Policy: Reject any video uploads to preserve Cloudinary credits
     if (fileType?.startsWith("video/") || Boolean(fileName?.match(/\.(mp4|mov|avi|mkv|webm|wmv|flv|m4v|3gp)$/i))) {
@@ -27,6 +31,9 @@ export async function POST(req: Request) {
     }
 
     const { actor } = await requireOpportunityAccess(opportunityId, { capability: 'deal:interact' });
+    await requireAnyMenuPermission(actor.id, actor.role, [
+      scope === AttachmentScope.TEAM_CHAT ? 'pipeline.teamChat' : 'pipeline.activity',
+    ]);
 
     // Use auto to let Cloudinary determine the best resource type (treats PDF as image)
     const resourceType = "auto";
@@ -51,6 +58,7 @@ export async function POST(req: Request) {
         size,
         cloudinaryUrl: uploadResponse.secure_url,
         cloudinaryPublicId: uploadResponse.public_id,
+        scope,
         opportunityId,
         uploaderId: actor.id,
       }

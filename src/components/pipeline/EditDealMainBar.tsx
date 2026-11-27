@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Building2, Menu, X, Pencil } from "lucide-react";
+import { Building2, Menu, X, Pencil, GitBranch } from "lucide-react";
 import { DealTypeIcon } from "./DealTypeBadge";
 import { OpportunityType } from "@prisma/client";
 
@@ -13,6 +13,9 @@ export interface EditDealMainBarProps {
   companyName?: string | null;
   companyDisplayName?: string | null;
   hasActions?: boolean;
+  showProductionFlowButton?: boolean;
+  isProductionFlowActive?: boolean;
+  onProductionFlowClick?: () => void;
   onOpenActions: () => void;
   onClose: () => void;
 }
@@ -25,6 +28,9 @@ export function EditDealMainBar({
   companyName,
   companyDisplayName,
   hasActions = true,
+  showProductionFlowButton = false,
+  isProductionFlowActive = false,
+  onProductionFlowClick,
   onOpenActions,
   onClose,
 }: EditDealMainBarProps) {
@@ -122,8 +128,38 @@ export function EditDealMainBar({
         )}
       </div>
 
-      {/* Right: Hamburger Menu Button & Close Button */}
+      {/* Right: Production Flow Square Button + Hamburger Menu Button & Close Button */}
       <div className="flex items-center gap-1.5 shrink-0 relative">
+        {/* Square Production Flow Button (Sales Deal only) */}
+        {dealType === "SALES_DEAL" &&
+          showProductionFlowButton &&
+          onProductionFlowClick && (
+            <button
+              type="button"
+              onClick={onProductionFlowClick}
+              className={`relative w-8 h-8 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+                isProductionFlowActive
+                  ? "border-[#C7F33C] bg-[#C7F33C]/15 text-[#C7F33C] hover:bg-[#C7F33C]/25"
+                  : "border-[#4E4F50] bg-[#3A3B3C] text-slate-300 hover:border-[#C7F33C] hover:text-[#C7F33C]"
+              }`}
+              title={
+                isProductionFlowActive
+                  ? "Production Flow Active — Open Progress"
+                  : "Start Production Flow (Assign Factory & Warehouse)"
+              }
+              aria-label={
+                isProductionFlowActive
+                  ? "Open active Production Flow"
+                  : "Start Production Flow"
+              }
+            >
+              <GitBranch className="w-4 h-4" />
+              {isProductionFlowActive && (
+                <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-[#C7F33C] border border-[#252728]" />
+              )}
+            </button>
+          )}
+
         {/* Hamburger Action Menu Button (opens standard DealActionsDrawer) */}
         {hasActions && (
           <button

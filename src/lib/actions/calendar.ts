@@ -182,7 +182,8 @@ export async function getCalendarFinancialInfoAction(
 ): Promise<{ success: boolean; data?: CalendarFinancialInfoDTO; error?: string }> {
   try {
     const actor = await requireCalendarActor();
-    if (!actor.hasInformationPerm || !opportunityId) return { success: false, error: 'FORBIDDEN' };
+    const canSeeMilestones = Boolean(actor.hasInformationPerm || actor.hasCardInfoPerm);
+    if (!canSeeMilestones || !opportunityId) return { success: false, error: 'FORBIDDEN' };
     const accessWhere = getOpportunityAccessWhere({
       id: actor.id,
       name: actor.name,
@@ -209,7 +210,9 @@ export async function getCalendarFinancialInfoAction(
       },
     });
     if (!opportunity) return { success: false, error: 'FORBIDDEN' };
-    const canEdit = !['WON', 'LOST', 'COMPLETED', 'CANCELLED'].includes(opportunity.status) &&
+    const canViewFinancials = Boolean(actor.hasInformationPerm);
+    const canEdit = canViewFinancials &&
+      !['WON', 'LOST', 'COMPLETED', 'CANCELLED'].includes(opportunity.status) &&
       canUserEditOpportunityDate(actor, opportunity, 'DEAL_GOODS_READY', actor.hasInformationPerm);
     return {
       success: true,
@@ -217,8 +220,8 @@ export async function getCalendarFinancialInfoAction(
         opportunityId: opportunity.id,
         accountName: opportunity.company?.displayName || opportunity.company?.name || null,
         topicName: opportunity.topic,
-        totalValue: opportunity.value,
-        currency: opportunity.currency || 'THB',
+        totalValue: canViewFinancials ? opportunity.value : null,
+        currency: canViewFinancials ? (opportunity.currency || 'THB') : '',
         reserveId: opportunity.reserveId,
         invoiceNumber: opportunity.invoiceId,
         goodsReadyDate: opportunity.goodsReadyDate?.toISOString() ?? null,
@@ -226,6 +229,7 @@ export async function getCalendarFinancialInfoAction(
         status: opportunity.status,
         revision: opportunity.updatedAt.getTime(),
         canEdit,
+        canViewFinancials,
       },
     };
   } catch (err: unknown) {
@@ -313,7 +317,8 @@ export async function searchCalendarAction(input: {
       ? { OR: [{ department: { name: { in: actor.departments } } }, { ownerId: actor.id }, { recipients: { some: { userId: actor.id } } }] }
       : { OR: [{ ownerId: actor.id }, { recipients: { some: { userId: actor.id } } }] };
 
-    const opportunityPromise = actor.hasInformationPerm
+    const canSeeMilestones = Boolean(actor.hasInformationPerm || actor.hasCardInfoPerm);
+    const opportunityPromise = canSeeMilestones
       ? prisma.opportunity.findMany({
           where: {
             AND: [

@@ -17,6 +17,12 @@ import {
   detectAccountCurrency,
   convertCustomerPriceToThb,
 } from './product-dto';
+import {
+  DEFAULT_PRODUCT_CARD_DENSITY,
+  getProductCardDensityStorageKey,
+  parseExplicitProductCardDensity,
+  parseProductCardDensity,
+} from './product-card-density-shared';
 
 const sampleProduct: ProductListItemDTO = {
   id: 'prod-1',
@@ -295,6 +301,29 @@ describe('Product DTO & Filter Matching', () => {
     assert.equal(convertCustomerPriceToThb(3.0, 'USD', 34.0), 102.0);
     // Keep THB price unchanged
     assert.equal(convertCustomerPriceToThb(72.0, 'THB', 34.0), 72.0);
+  });
+});
+
+describe('Product Card Density Preference', () => {
+  it('defaults to compact mode when unset or invalid', () => {
+    assert.equal(DEFAULT_PRODUCT_CARD_DENSITY, 'compact');
+    assert.equal(parseProductCardDensity(undefined), 'compact');
+    assert.equal(parseProductCardDensity(null), 'compact');
+    assert.equal(parseProductCardDensity(''), 'compact');
+    assert.equal(parseProductCardDensity('unknown'), 'compact');
+    assert.equal(parseExplicitProductCardDensity('unknown'), null);
+  });
+
+  it('parses explicit compact and standard preferences accurately', () => {
+    assert.equal(parseProductCardDensity('compact'), 'compact');
+    assert.equal(parseProductCardDensity('standard'), 'standard');
+    assert.equal(parseProductCardDensity('%22standard%22'), 'standard');
+    assert.equal(parseExplicitProductCardDensity('STANDARD'), 'standard');
+  });
+
+  it('scopes storage key per user id', () => {
+    assert.equal(getProductCardDensityStorageKey('user-42'), 'crm_product_card_density_user-42');
+    assert.equal(getProductCardDensityStorageKey(''), 'crm_product_card_density_default');
   });
 });
 

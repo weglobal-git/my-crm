@@ -5,9 +5,11 @@ import type { Prisma } from "@prisma/client";
 import { requirePipelineActor, getOpportunityAccessWhere } from "@/lib/pipeline-security";
 import {
   pipelineOpportunitySelect,
+  operationsCardSelect,
   buildPipelineSearchWhere,
   type KanbanCardDTO,
 } from "@/lib/pipeline-opportunities";
+import { hasAnyMenuPermission } from "@/lib/access/menu-guard";
 import {
   getCompletedOpportunitiesCursorForActor,
   type CompletedCursorResult,
@@ -48,14 +50,27 @@ export async function getMoreCompletedOpportunities(
     whereClause.AND = [{ OR: searchWhere.OR }];
   }
 
-  const opportunities = await prisma.opportunity.findMany({
-    ...(process.env.NODE_ENV === "production" ? { relationLoadStrategy: "join" as const } : {}),
-    where: whereClause,
-    select: pipelineOpportunitySelect,
-    orderBy: [{ closedAt: { sort: "desc", nulls: "last" } }, { id: "desc" }],
-    skip,
-    take: 20,
-  });
+  const useOperationsSelect =
+    actor.role !== "ADMIN" &&
+    !(await hasAnyMenuPermission(actor.id, actor.role, ["pipeline.activity"]));
 
-  return opportunities as KanbanCardDTO[];
+  const opportunities = useOperationsSelect
+    ? await prisma.opportunity.findMany({
+        ...(process.env.NODE_ENV === "production" ? { relationLoadStrategy: "join" as const } : {}),
+        where: whereClause,
+        select: operationsCardSelect,
+        orderBy: [{ closedAt: { sort: "desc", nulls: "last" } }, { id: "desc" }],
+        skip,
+        take: 20,
+      })
+    : await prisma.opportunity.findMany({
+        ...(process.env.NODE_ENV === "production" ? { relationLoadStrategy: "join" as const } : {}),
+        where: whereClause,
+        select: pipelineOpportunitySelect,
+        orderBy: [{ closedAt: { sort: "desc", nulls: "last" } }, { id: "desc" }],
+        skip,
+        take: 20,
+      });
+
+  return opportunities as unknown as KanbanCardDTO[];
 }

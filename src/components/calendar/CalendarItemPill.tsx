@@ -9,6 +9,7 @@ import { getCalendarSourceLabel } from '@/lib/calendar/calendar-presentation';
 import { preload } from 'swr';
 import { calendarFinancialInfoKey, calendarEventDetailKey } from '@/lib/calendar/calendar-cache';
 import { getCalendarFinancialInfoAction, getCalendarEventDetailAction } from '@/lib/actions/calendar';
+import { usePermissions } from '@/providers/PermissionProvider';
 
 const CalendarFinancialInfoPopover = dynamic(() => import('./CalendarFinancialInfoPopover').then((module) => module.CalendarFinancialInfoPopover), { ssr: false });
 
@@ -21,6 +22,8 @@ interface CalendarItemPillProps {
 }
 
 export const CalendarItemPill: React.FC<CalendarItemPillProps> = memo(function CalendarItemPill({ item, dragInstanceId, highlighted = false, onClick, userId }: CalendarItemPillProps) {
+  const { canSee, isAdmin } = usePermissions();
+  const canViewFinancials = isAdmin || canSee('pipeline.information');
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const [financialAnchor, setFinancialAnchor] = useState<DOMRect | null>(null);
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
@@ -148,6 +151,7 @@ export const CalendarItemPill: React.FC<CalendarItemPillProps> = memo(function C
             status: 'OPEN',
             revision: 0,
             canEdit: Boolean(item.canEdit),
+            canViewFinancials,
           }}
           userId={userId}
           anchorRect={financialAnchor}

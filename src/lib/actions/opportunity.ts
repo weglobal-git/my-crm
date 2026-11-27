@@ -1,6 +1,6 @@
 "use server";
 
-import { OpportunityStatus, OpportunityType, Prisma } from "@prisma/client";
+import { AttachmentScope, OpportunityStatus, OpportunityType, Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { v2 as cloudinary } from "cloudinary";
 
@@ -32,6 +32,7 @@ import { after } from "next/server";
 import { dispatchDashboardInvalidation } from '@/lib/dashboard/dashboard-realtime-server';
 import { recordPipelineActionMetric } from '@/lib/pipeline-action-telemetry';
 import { resolveAccessContext } from '@/lib/access/access-context';
+import { hasAnyMenuPermission, requireAnyMenuPermission } from '@/lib/access/menu-guard';
 import {
   addActivityLogForActor,
   addSystemLogForActor,
@@ -90,6 +91,12 @@ export async function createOpportunity(data: {
 }) {
   const actor = await requirePipelineActor();
   requireCapability(actor, 'deal:create');
+  const requestedType = data.type || 'SALES_DEAL';
+  await requireAnyMenuPermission(
+    actor.id,
+    actor.role,
+    requestedType === 'SALES_DEAL' ? ['pipeline.information'] : ['pipeline.activity', 'pipeline.information']
+  );
   const topic = data.topic.trim();
   if (!topic || topic.length > 500) throw new Error('Invalid topic');
   if (!['SALES_DEAL', 'INTERNAL_TASK', 'PARTNERSHIP'].includes(data.type || 'SALES_DEAL')) {
@@ -214,6 +221,7 @@ export async function moveOpportunity(
   if (!opportunity) {
     throw new Error("Opportunity not found");
   }
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity', 'pipeline.information']);
 
   // 1. Moving to a specific stage in the board
   if (newStageId) {
@@ -264,45 +272,112 @@ export async function moveOpportunity(
       : false;
 
   // Perform the update and select pipelineOpportunitySelect directly in 1 DB trip
-  // (when reopening a closed deal, also create a top-level [REOPEN] timer reset comment)
+  // (when reopening a closed deal, also create a top-level [REOPEN] timer reset comment;
+  // when closing WON/LOST or reopening, sync any active/ended DealProgressFlow + log history)
   let reopenActivityLog: Awaited<ReturnType<typeof prisma.activityLog.create>> | null = null;
-  const fullDeal = isReopening
-    ? await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-        const createdReopenLog = await tx.activityLog.create({
-          data: {
-            opportunityId,
-            userId: actor.id,
-            type: "COMMENT",
-            content: `[TIER:27H]\n[REOPEN] เปิดการ์ดกลับมาดำเนินการต่อ`,
-          },
-          include: {
-            user: true,
-            replies: { include: { user: true }, orderBy: { createdAt: "asc" as const } },
-          },
-        });
-        reopenActivityLog = createdReopenLog;
-        return tx.opportunity.update({
+  let endedFlowStatus: "WON" | "LOST" | "ACTIVE" | null = null;
+  const fullDeal =
+    isReopening || isClosing
+      ? await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+          if (isReopening) {
+            const createdReopenLog = await tx.activityLog.create({
+              data: {
+                opportunityId,
+                userId: actor.id,
+                type: "COMMENT",
+                content: `[TIER:27H]\n[REOPEN] เปิดการ์ดกลับมาดำเนินการต่อ`,
+              },
+              include: {
+                user: true,
+                replies: { include: { user: true }, orderBy: { createdAt: "asc" as const } },
+              },
+            });
+            reopenActivityLog = createdReopenLog;
+
+            const existingFlow = await tx.dealProgressFlow.findUnique({
+              where: { opportunityId },
+              select: { id: true, status: true },
+            });
+            if (existingFlow && (existingFlow.status === "WON" || existingFlow.status === "LOST")) {
+              endedFlowStatus = "ACTIVE";
+              await tx.dealProgressFlow.update({
+                where: { id: existingFlow.id },
+                data: {
+                  status: "ACTIVE",
+                  closedAt: null,
+                  closedById: null,
+                  closeReason: null,
+                  logs: {
+                    create: {
+                      userId: actor.id,
+                      actorDeptGroup: actor.role === "ADMIN" ? "ADMIN" : "SALE",
+                      actionType: "FLOW_REOPENED",
+                      content: `เปิด Production Flow กลับมาดำเนินการต่อจากการ Reopen การ์ด`,
+                    },
+                  },
+                },
+              });
+            }
+          } else if (isClosing) {
+            const existingFlow = await tx.dealProgressFlow.findUnique({
+              where: { opportunityId },
+              select: { id: true, status: true },
+            });
+            if (existingFlow && existingFlow.status === "ACTIVE") {
+              const terminalStatus = newStatus === "WON" ? "WON" : "LOST";
+              endedFlowStatus = terminalStatus;
+              const endReason =
+                terminalStatus === "WON"
+                  ? "ปิดการขายสำเร็จ (Deal Won)"
+                  : `ปิดการขายไม่สำเร็จ (Deal Lost)${effectiveLossReason ? ` — เหตุผล: ${effectiveLossReason}` : ""}`;
+              await tx.dealProgressFlow.update({
+                where: { id: existingFlow.id },
+                data: {
+                  status: terminalStatus,
+                  closedAt: now,
+                  closedById: actor.id,
+                  closeReason: endReason,
+                  logs: {
+                    create: {
+                      userId: actor.id,
+                      actorDeptGroup: actor.role === "ADMIN" ? "ADMIN" : "SALE",
+                      actionType:
+                        terminalStatus === "WON"
+                          ? "FLOW_ENDED_WON"
+                          : "FLOW_ENDED_LOST",
+                      content: `สิ้นสุด Production Flow — ${endReason}`,
+                    },
+                  },
+                },
+              });
+            }
+          }
+
+          return tx.opportunity.update({
+            where: { id: opportunityId },
+            data: {
+              pipelineStageId: newStageId,
+              status: newStatus,
+              closedAt: isClosing ? now : null,
+              ...(endedFlowStatus === "WON" || endedFlowStatus === "LOST"
+                ? { progressBoardBucket: "COMPLETED" }
+                : {}),
+              ...(shouldClearStaleDueDateOnReopen ? { dueDate: null } : {}),
+              ...(effectiveLossReason ? { lossReason: effectiveLossReason } : {}),
+            },
+            select: pipelineOpportunitySelect,
+          });
+        })
+      : await prisma.opportunity.update({
           where: { id: opportunityId },
           data: {
             pipelineStageId: newStageId,
             status: newStatus,
             closedAt: null,
-            ...(shouldClearStaleDueDateOnReopen ? { dueDate: null } : {}),
             ...(effectiveLossReason ? { lossReason: effectiveLossReason } : {}),
           },
           select: pipelineOpportunitySelect,
         });
-      })
-    : await prisma.opportunity.update({
-        where: { id: opportunityId },
-        data: {
-          pipelineStageId: newStageId,
-          status: newStatus,
-          closedAt: isClosing ? now : null,
-          ...(effectiveLossReason ? { lossReason: effectiveLossReason } : {}),
-        },
-        select: pipelineOpportunitySelect,
-      });
 
   invalidateOpportunityReadAccess(opportunityId);
 
@@ -332,6 +407,24 @@ export async function moveOpportunity(
           action: 'ACTIVITY_ADDED',
           dealId: opportunityId,
           activityLog: reopenActivityLog,
+        });
+      }
+
+      if (endedFlowStatus) {
+        await notifyPrivatePipelineUpdate(opportunityId, {
+          action: 'PROGRESS_UPDATED',
+          dealId: opportunityId,
+          progressFlow: fullDeal?.progressFlow
+            ? {
+                id: fullDeal.progressFlow.id,
+                status: endedFlowStatus,
+                steps: fullDeal.progressFlow.steps.map((s) => ({
+                  ...s,
+                  slaDueAt: s.slaDueAt ? s.slaDueAt.toISOString() : null,
+                  completedAt: s.completedAt ? s.completedAt.toISOString() : null,
+                })),
+              }
+            : undefined,
         });
       }
 
@@ -425,6 +518,18 @@ export async function updateOpportunity(id: string, data: SafeOpportunityUpdate,
     const access = await requireOpportunityAccess(id, { capability: 'deal:edit_card' });
     actor = access.actor;
   }
+  const touchesSalesFields =
+    data.value !== undefined ||
+    data.currency !== undefined ||
+    data.reserveId !== undefined ||
+    data.invoiceId !== undefined ||
+    data.type !== undefined ||
+    data.lossReason !== undefined;
+  if (touchesSalesFields) {
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.information']);
+  } else if (data.topic !== undefined) {
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity', 'pipeline.information']);
+  }
   if (data.topic !== undefined && (data.topic.trim().length === 0 || data.topic.length > 500)) {
     throw new Error('Invalid topic');
   }
@@ -465,17 +570,22 @@ export async function updateOpportunity(id: string, data: SafeOpportunityUpdate,
       }
     }
 
+    const updatePayload: Prisma.OpportunityUpdateInput = {
+      ...data,
+      ...(data.goodsReadyDate !== undefined ? { factoryReadyDateAcknowledgedAt: new Date() } : {}),
+    };
+
     let fullDeal;
     if (expectedRevision === undefined) {
       fullDeal = await tx.opportunity.update({
         where: { id },
-        data,
+        data: updatePayload,
         select: pipelineOpportunitySelect,
       });
     } else {
       const changed = await tx.opportunity.updateMany({
         where: { id, updatedAt: new Date(expectedRevision) },
-        data,
+        data: updatePayload,
       });
       if (changed.count !== 1) throw new Error('CONFLICT');
       fullDeal = await tx.opportunity.findUniqueOrThrow({
@@ -567,6 +677,7 @@ export interface OpportunitySharedAttachment {
   size: number;
   cloudinaryUrl: string | null;
   googleDriveFileId: string | null;
+  scope?: 'ACTIVITY' | 'TEAM_CHAT';
   createdAt: Date | string;
   [key: string]: unknown;
 }
@@ -575,18 +686,38 @@ export interface OpportunitySharedLink {
   url: string;
   logId: string;
   date: Date | string;
+  scope?: 'ACTIVITY' | 'TEAM_CHAT';
 }
 
 export interface OpportunitySharedMediaResult {
   attachments: OpportunitySharedAttachment[];
   links: OpportunitySharedLink[];
+  availableScopes?: Array<'ACTIVITY' | 'TEAM_CHAT'>;
 }
 
 export async function getOpportunitySharedMedia(dealId: string): Promise<OpportunitySharedMediaResult> {
-  const [, rawAttachments, rawLogs] = await Promise.all([
-    requireOpportunityAccess(dealId, { capability: 'deal:view' }),
+  const { actor } = await requireOpportunityAccess(dealId, { capability: 'deal:view' });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.sharedMedia']);
+
+  const [canSeeActivity, canSeeTeamChat] = await Promise.all([
+    hasAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']),
+    hasAnyMenuPermission(actor.id, actor.role, ['pipeline.teamChat']),
+  ]);
+
+  const allowedScopes: AttachmentScope[] = [];
+  if (canSeeActivity) allowedScopes.push(AttachmentScope.ACTIVITY);
+  if (canSeeTeamChat) allowedScopes.push(AttachmentScope.TEAM_CHAT);
+
+  if (allowedScopes.length === 0) {
+    return { attachments: [], links: [], availableScopes: [] };
+  }
+
+  const [rawAttachments, rawActivityLogs, rawTeamChatLogs] = await Promise.all([
     prisma.attachment.findMany({
-      where: { opportunityId: dealId },
+      where: {
+        opportunityId: dealId,
+        scope: { in: allowedScopes },
+      },
       select: {
         id: true,
         fileName: true,
@@ -594,46 +725,77 @@ export async function getOpportunitySharedMedia(dealId: string): Promise<Opportu
         size: true,
         cloudinaryUrl: true,
         googleDriveFileId: true,
+        scope: true,
         createdAt: true,
       },
       orderBy: { createdAt: 'desc' },
     }),
-    prisma.activityLog.findMany({
-      where: {
-        opportunityId: dealId,
-        content: { contains: 'http' },
-      },
-      select: {
-        id: true,
-        content: true,
-        createdAt: true,
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
-    }),
+    canSeeActivity
+      ? prisma.activityLog.findMany({
+          where: {
+            opportunityId: dealId,
+            content: { contains: 'http' },
+          },
+          select: {
+            id: true,
+            content: true,
+            createdAt: true,
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+        })
+      : Promise.resolve([]),
+    canSeeTeamChat
+      ? prisma.dealTeamChatMessage.findMany({
+          where: {
+            opportunityId: dealId,
+            content: { contains: 'http' },
+          },
+          select: {
+            id: true,
+            content: true,
+            createdAt: true,
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+        })
+      : Promise.resolve([]),
   ]);
 
   const urlRegex = /(https?:\/\/[^\s]+)/g;
   const links: OpportunitySharedLink[] = [];
 
-  rawLogs.forEach((log) => {
-    if (!log.content) return;
-    const cleanContent = log.content.replace(/\[ATTACHMENT:[^\]]+\]/g, '');
-    const matches = cleanContent.match(urlRegex);
-    if (matches) {
-      matches.forEach((url) => {
-        links.push({
-          url: url.replace(/[),.]+$/, ''),
-          logId: log.id,
-          date: log.createdAt,
+  const extractLinks = (
+    rows: Array<{ id: string; content: string; createdAt: Date }>,
+    scope: 'ACTIVITY' | 'TEAM_CHAT'
+  ) => {
+    rows.forEach((log) => {
+      if (!log.content) return;
+      const cleanContent = log.content.replace(/\[ATTACHMENT:[^\]]+\]/g, '');
+      const matches = cleanContent.match(urlRegex);
+      if (matches) {
+        matches.forEach((url) => {
+          links.push({
+            url: url.replace(/[),.]+$/, ''),
+            logId: `${scope.toLowerCase()}:${log.id}`,
+            date: log.createdAt,
+            scope,
+          });
         });
-      });
-    }
-  });
+      }
+    });
+  };
+
+  extractLinks(rawActivityLogs, 'ACTIVITY');
+  extractLinks(rawTeamChatLogs, 'TEAM_CHAT');
 
   return {
-    attachments: rawAttachments,
+    attachments: rawAttachments.map((a) => ({
+      ...a,
+      scope: a.scope as 'ACTIVITY' | 'TEAM_CHAT',
+    })),
     links: links.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()),
+    availableScopes: allowedScopes as Array<'ACTIVITY' | 'TEAM_CHAT'>,
   };
 }
 
@@ -651,6 +813,7 @@ export async function updateDueDateWithLog(opportunityId: string, dueDate: Date 
         })
       : Promise.resolve(null),
   ]);
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
 
   const compactReasonLen = sanitizedReason
     .replace(/\[ATTACHMENT:[^\]]+\]/gi, '')
@@ -827,9 +990,9 @@ export async function updateDueDateWithLog(opportunityId: string, dueDate: Date 
 }
 
 export async function getOpportunityActivityLogs(opportunityId: string, limit = 10, cursor?: string, type?: 'COMMENT' | 'SYSTEM_UPDATE') {
-  const [, data] = await Promise.all([
-    requireOpportunityAccess(opportunityId, { capability: 'deal:view' }),
-    prisma.activityLog.findMany({
+  const { actor } = await requireOpportunityAccess(opportunityId, { capability: 'deal:view' });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+  const data = await prisma.activityLog.findMany({
       where: { 
         opportunityId,
         parentId: null,
@@ -845,8 +1008,7 @@ export async function getOpportunityActivityLogs(opportunityId: string, limit = 
         }
       },
       orderBy: { createdAt: 'desc' }
-    }),
-  ]);
+    });
 
   let nextCursor: string | undefined = undefined;
   if (data.length > limit) {
@@ -866,6 +1028,7 @@ export async function addActivityLog(
   const { actor } = await requireOpportunityAccess(opportunityId, {
     capability: 'deal:comment',
   });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
   return addActivityLogForActor(actor, { opportunityId, content, parentId, updateIntent });
 }
 
@@ -876,6 +1039,7 @@ export async function addSystemLog(
   const { actor } = await requireOpportunityAccess(opportunityId, {
     capability: 'deal:comment',
   });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
   return addSystemLogForActor(actor, { opportunityId, content });
 }
 
@@ -884,6 +1048,7 @@ export async function editActivityLog(logId: string, content: string) {
   if (!log) throw new Error("Log not found.");
 
   const { actor, opportunity } = await requireOpportunityAccess(log.opportunityId, { capability: 'deal:comment' });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
   const isAdmin = actor.role === "ADMIN";
 
   if (log.type === "SYSTEM_UPDATE" && !isAdmin) {
@@ -1003,6 +1168,7 @@ export async function deleteActivityLog(logId: string) {
   const { actor, opportunity } = await requireOpportunityAccess(log.opportunityId, {
     capability: 'deal:comment',
   });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
   return deleteActivityLogForActor(actor, { logId, existingLog: log, opportunity });
 }
 
@@ -1010,6 +1176,7 @@ export async function deleteActivityLog(logId: string) {
 
 export async function addTeamMember(opportunityId: string, userId: string) {
   const { actor } = await requireOpportunityAccess(opportunityId, { capability: 'deal:manage_members' });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.collaborate']);
   
   const result = await prisma.opportunity.update({
     where: { id: opportunityId },
@@ -1049,6 +1216,7 @@ export async function addTeamMember(opportunityId: string, userId: string) {
 export async function addTeamMembers(opportunityId: string, userIds: string[], mutationId?: string) {
   if (!userIds || userIds.length === 0) return null;
   const { actor } = await requireOpportunityAccess(opportunityId, { capability: 'deal:manage_members' });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.collaborate']);
   
   const result = await prisma.opportunity.update({
     where: { id: opportunityId },
@@ -1140,6 +1308,7 @@ export async function addTeamMembers(opportunityId: string, userIds: string[], m
 
 export async function removeTeamMember(opportunityId: string, userId: string, mutationId?: string) {
   const { actor, opportunity } = await requireOpportunityAccess(opportunityId, { capability: 'deal:view' });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.collaborate']);
   const isSelf = userId === actor.id;
 
   if (!isSelf) {
@@ -1147,6 +1316,72 @@ export async function removeTeamMember(opportunityId: string, userId: string, mu
   }
 
   const previousRecipientIds = await getPipelineRecipientUserIds(opportunityId);
+
+  // Guard: While Production Flow is ACTIVE, the card MUST keep at least 1 Factory member and 1 Warehouse member
+  const flowGuardCheck = await prisma.opportunity.findUnique({
+    where: { id: opportunityId },
+    select: {
+      progressFlow: {
+        select: {
+          status: true,
+          steps: {
+            select: { code: true, ownerDepartmentId: true },
+          },
+        },
+      },
+      teamMembers: {
+        select: {
+          id: true,
+          name: true,
+          departments: { select: { id: true, name: true } },
+        },
+      },
+    },
+  });
+
+  if (flowGuardCheck?.progressFlow?.status === 'ACTIVE') {
+    const factoryStepDeptId =
+      flowGuardCheck.progressFlow.steps.find((s) => s.code === 'FACTORY_CONFIRM')
+        ?.ownerDepartmentId ?? null;
+    const warehouseStepDeptId =
+      flowGuardCheck.progressFlow.steps.find((s) => s.code === 'WAREHOUSE_PLAN')
+        ?.ownerDepartmentId ?? null;
+
+    const belongsToFactory = (depts: { id: string; name: string }[]) =>
+      depts.some((d) =>
+        factoryStepDeptId
+          ? d.id === factoryStepDeptId
+          : /factory|production|plant|โรงงาน/i.test(d.name)
+      );
+    const belongsToWarehouse = (depts: { id: string; name: string }[]) =>
+      depts.some((d) =>
+        warehouseStepDeptId
+          ? d.id === warehouseStepDeptId
+          : /warehouse|คลัง/i.test(d.name)
+      );
+
+    const removingMember = flowGuardCheck.teamMembers.find((m) => m.id === userId);
+    const remainingMembers = flowGuardCheck.teamMembers.filter((m) => m.id !== userId);
+
+    if (removingMember) {
+      if (
+        belongsToFactory(removingMember.departments) &&
+        !remainingMembers.some((m) => belongsToFactory(m.departments))
+      ) {
+        throw new Error(
+          'Cannot remove the last Factory member while Production Flow is active. Please add another Factory member first.'
+        );
+      }
+      if (
+        belongsToWarehouse(removingMember.departments) &&
+        !remainingMembers.some((m) => belongsToWarehouse(m.departments))
+      ) {
+        throw new Error(
+          'Cannot remove the last Warehouse member while Production Flow is active. Please add another Warehouse member first.'
+        );
+      }
+    }
+  }
 
   // Fetch user to remove before disconnect for logging
   const userToRemove = await prisma.user.findUnique({
@@ -1244,6 +1479,7 @@ export async function togglePinOpportunity(id: string, isPinned: boolean) {
   const startedAt = performance.now();
   const context = await resolveAccessContext();
   const { actor } = await requireOpportunityAccess(id, { context, capability: 'deal:edit_card' });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
   const dbStart = performance.now();
   const updated = await prisma.opportunity.update({
     where: { id },
@@ -1283,6 +1519,7 @@ export async function updateOpportunityHotNote(id: string, hotNote: string | nul
   const startedAt = performance.now();
   const context = await resolveAccessContext();
   const { actor } = await requireOpportunityAccess(id, { context, capability: 'deal:edit_card' });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
   const trimmed = hotNote?.trim() ? hotNote.trim() : null;
   const dbStart = performance.now();
   const updated = await prisma.opportunity.update({

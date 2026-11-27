@@ -12,6 +12,7 @@ export interface DealCollaborateTabProps {
   allUsers?: TeamMemberItem[];
   isOwner: boolean;
   isAdmin: boolean;
+  hasActiveProgressFlow?: boolean;
   currentUserId?: string;
   currentUserEmail?: string | null;
   isRemovingId: string | null;
@@ -24,6 +25,7 @@ export function DealCollaborateTab({
   allUsers: propAllUsers,
   isOwner,
   isAdmin,
+  hasActiveProgressFlow = false,
   currentUserId,
   currentUserEmail,
   isRemovingId,
@@ -48,6 +50,7 @@ export function DealCollaborateTab({
           allUsers={resolvedUsers}
           isOwner={isOwner}
           isAdmin={isAdmin}
+          hasActiveProgressFlow={hasActiveProgressFlow}
           currentUserId={currentUserId}
           currentUserEmail={currentUserEmail}
           isRemovingId={isRemovingId}

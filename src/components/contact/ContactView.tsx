@@ -1083,7 +1083,7 @@ export function ContactView({
   return (
     <WorkspaceLayout scrollMode="hidden">
       <div className="flex flex-col h-full bg-[#252728] overflow-hidden select-none p-2">
-        <div className="max-w-[1400px] mx-auto w-full h-full flex flex-col md:flex-row gap-8 items-stretch overflow-hidden">
+        <div className="w-full h-full flex flex-col md:flex-row gap-6 items-stretch overflow-hidden">
           {/* LEFT: 2 Groups Filter Sidebar (Type & Country - Desktop Only) */}
           <AccountFilterSidebar
             selectedTypes={selectedTypes}
@@ -1127,7 +1127,7 @@ export function ContactView({
                       }`}
                     >
                       <span>QUALIFIED</span>
-                      <span className="ml-1 text-[11px] opacity-70">
+                      <span className="ml-1 text-[11px] opacity-70 tabular-nums">
                         {stats.qualifiedCount}
                       </span>
                     </button>
@@ -1141,7 +1141,7 @@ export function ContactView({
                       }`}
                     >
                       <span>UNQUALIFIED</span>
-                      <span className="ml-1 text-[11px] opacity-70">
+                      <span className="ml-1 text-[11px] opacity-70 tabular-nums">
                         {stats.unqualifiedCount}
                       </span>
                     </button>
@@ -1154,7 +1154,7 @@ export function ContactView({
                     placeholder="Search accounts..."
                   />
 
-                  {/* Card Density Switcher (Compact <-> Standard, icon-only matching PipelineView) */}
+                  {/* Card Density Switcher (Compact <-> Standard, icon-only matching ProductView & PipelineView) */}
                   <div
                     role="group"
                     aria-label="Account display density"
@@ -1190,27 +1190,26 @@ export function ContactView({
                     </button>
                   </div>
 
-                  {/* Centralized Filters Button (Desktop Only, matches PipelineView style) */}
+                  {/* Centralized Filters Button (Desktop Only, circular icon-only matching ProductView) */}
                   <button
                     type="button"
                     onClick={() => setIsFiltersOpen(true)}
-                    className={`hidden md:flex h-8 px-3.5 rounded-full text-xs font-semibold items-center gap-2 border transition-all cursor-pointer ${
+                    className={`hidden md:flex w-8 h-8 rounded-full items-center justify-center border transition-all cursor-pointer relative shrink-0 ${
                       activeFilterCount > 0
-                        ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C]"
+                        ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C] hover:bg-[#C7F33C]/20"
                         : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-white hover:bg-[#3A3B3C]"
                     }`}
                     title="Filters & Manage"
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5" />
-                    <span>Filters</span>
                     {activeFilterCount > 0 && (
-                      <span className="w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center">
+                      <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center tabular-nums">
                         {activeFilterCount}
                       </span>
                     )}
                   </button>
 
-                  {/* Add Account Button */}
+                  {/* Add Account Button (Matches ProductView primary CTA) */}
                   <button
                     type="button"
                     onClick={() => {
@@ -1219,8 +1218,9 @@ export function ContactView({
                     }}
                     onPointerEnter={handleCreatePanelIntent}
                     className="h-8 px-3.5 rounded-full text-xs font-bold bg-[#C7F33C] text-black hover:bg-[#b5dc35] transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    title="Add Account"
                   >
-                    <Plus className="w-3.5 h-3.5 text-black" />
+                    <Plus className="w-3.5 h-3.5 text-black stroke-[2.5]" />
                     <span>Add</span>
                   </button>
                 </div>

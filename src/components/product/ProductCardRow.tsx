@@ -3,6 +3,7 @@
 import React, { memo, useMemo } from "react";
 import { Check, Package, Flame } from "lucide-react";
 import { ProductListItemDTO } from "@/lib/product/product-dto";
+import type { ProductCardDensity } from "@/lib/product/product-card-density-shared";
 import {
   calculateContainerCartonRange,
   formatContainerRangeLabel,
@@ -11,6 +12,7 @@ import { getOptimizedCloudinaryUrl } from "@/lib/utils";
 
 interface ProductCardRowProps {
   product: ProductListItemDTO;
+  cardDensity?: ProductCardDensity;
   isSelected?: boolean;
   isChecked?: boolean;
   isDimmed?: boolean;
@@ -22,7 +24,7 @@ interface ProductCardRowProps {
 
 export const ProductCardRow = memo(function ProductCardRow({
   product,
-  isSelected: _isSelected = false,
+  cardDensity = "compact",
   isChecked = false,
   isDimmed = false,
   onToggleCheck,
@@ -30,7 +32,20 @@ export const ProductCardRow = memo(function ProductCardRow({
   onToggleBestSelling,
   onIntent,
 }: ProductCardRowProps) {
+  const isCompact = cardDensity === "compact";
   const isBestSelling = (product.starRating || 0) > 0;
+  const brandDisplay = product.brand?.trim() || "—";
+
+  const standardSubtitle = useMemo(() => {
+    const parts: string[] = [];
+    if (product.brand?.trim()) {
+      parts.push(product.brand.trim());
+    }
+    if (product.cartonQuantity && product.cartonQuantity > 0) {
+      parts.push(`${product.cartonQuantity} pcs/ctn`);
+    }
+    return parts.join(" · ");
+  }, [product.brand, product.cartonQuantity]);
 
   const handleRowClick = () => {
     onSelect(product.id);
@@ -56,7 +71,7 @@ export const ProductCardRow = memo(function ProductCardRow({
       ? formatPrice(product.minPrice)
       : "—";
 
-  // Dynamic CBM & GW (ต่อลัง - บนล่าง)
+  // Dynamic CBM & GW (only rendered in Standard mode)
   const numericCbm =
     typeof product.cbm === "number"
       ? product.cbm
@@ -82,8 +97,11 @@ export const ProductCardRow = memo(function ProductCardRow({
     return "GW: —";
   })();
 
-  // Memoize 20ft & 40ft container range calculations so row re-renders (e.g. checkbox selection) don't re-run 3D simulations
+  // Memoize 20ft & 40ft container range calculations; skip 3D simulations completely in Compact mode
   const { container20ftText, container40ftText } = useMemo(() => {
+    if (isCompact) {
+      return { container20ftText: "", container40ftText: "" };
+    }
     const dims = {
       cartonWidth: product.cartonWidth,
       cartonLength: product.cartonLength,
@@ -101,6 +119,7 @@ export const ProductCardRow = memo(function ProductCardRow({
       container40ftText: formatContainerRangeLabel("40ft", r40),
     };
   }, [
+    isCompact,
     product.cartonWidth,
     product.cartonLength,
     product.cartonHeight,
@@ -111,6 +130,186 @@ export const ProductCardRow = memo(function ProductCardRow({
     product.maxGrossWeight,
   ]);
 
+  if (isCompact) {
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={handleRowClick}
+        onKeyDown={handleKeyDown}
+        onPointerEnter={() => onIntent?.(product.id)}
+        onFocus={() => onIntent?.(product.id)}
+        className={`group/row w-full text-left transition-colors duration-100 cursor-pointer select-none px-3 py-1.5 flex items-center min-h-[36px] border-b border-[#3A3B3C]/60 ${
+          isChecked
+            ? "bg-[#252820]/45 hover:bg-[#2C3122]/60 text-white"
+            : isDimmed
+            ? "text-slate-500 hover:bg-[#3A3B3C]/35"
+            : "text-slate-100 hover:bg-[#3A3B3C]/45"
+        }`}
+      >
+        {/* Desktop Single-Line Flat Layout (Matches AccountCardRow Compact standard) */}
+        <div className="hidden sm:grid grid-cols-[20px_minmax(0,1fr)_136px_136px] gap-3 items-center w-full">
+          {/* Col 0: Checkbox for Batch Print Selection */}
+          <div
+            role="checkbox"
+            aria-checked={isChecked}
+            tabIndex={0}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCheck?.(product.id);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.stopPropagation();
+                e.preventDefault();
+                onToggleCheck?.(product.id);
+              }
+            }}
+            className="w-5 h-5 flex items-center justify-center shrink-0 cursor-pointer"
+            title={isChecked ? "Deselect for print" : "Select for print"}
+          >
+            <div
+              className={`w-4 h-4 rounded transition-colors shrink-0 flex items-center justify-center border ${
+                isChecked
+                  ? "bg-[#242D16] border-[#688523] text-[#C7F33C]"
+                  : "border-[#4E5052] bg-[#2D2E30] group-hover/row:border-slate-400"
+              }`}
+            >
+              {isChecked && <Check className="w-3 h-3 stroke-[2.5]" />}
+            </div>
+          </div>
+
+          {/* Col 1: Product Name + Variant Count + Best Selling Pin */}
+          <div className="min-w-0 pr-2 flex items-center gap-1.5">
+            <h4
+              className={`font-medium text-[13px] leading-snug truncate transition-colors ${
+                isDimmed
+                  ? "text-slate-500 group-hover/row:text-slate-300"
+                  : isChecked
+                  ? "text-white font-semibold"
+                  : "text-slate-100 group-hover/row:text-white"
+              }`}
+              title={product.name}
+            >
+              {product.name}
+            </h4>
+            {product.variantCount > 1 && (
+              <span
+                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded leading-none shrink-0 tabular-nums transition-colors ${
+                  isDimmed
+                    ? "bg-[#252728] text-slate-500"
+                    : "bg-[#3A3B3C] text-slate-300"
+                }`}
+                title={`${product.variantCount} variants`}
+              >
+                {product.variantCount}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleBestSelling?.(product.id, !isBestSelling);
+              }}
+              className={`w-5 h-5 rounded-full shrink-0 flex items-center justify-center transition-colors cursor-pointer ${
+                isBestSelling
+                  ? isDimmed
+                    ? "bg-amber-500/10 text-amber-300/50 border border-amber-500/20"
+                    : "bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25"
+                  : "opacity-0 group-hover/row:opacity-100 focus:opacity-100 text-slate-400 hover:text-amber-300 hover:bg-[#3A3B3C]"
+              }`}
+              title={isBestSelling ? "Remove from Best Selling" : "Pin as Best Selling in this category"}
+            >
+              <Flame
+                className={`w-3 h-3 ${
+                  isBestSelling ? "fill-amber-400 text-amber-400" : "text-slate-400"
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* Col 2: Brand */}
+          <div className="w-[136px] shrink-0 flex items-center">
+            <span
+              className={`font-normal text-xs leading-tight truncate ${
+                isDimmed ? "text-slate-600 group-hover/row:text-slate-400" : "text-slate-400"
+              }`}
+              title={brandDisplay}
+            >
+              {brandDisplay}
+            </span>
+          </div>
+
+          {/* Col 3: General Export Price */}
+          <div className="w-[136px] shrink-0 flex items-center justify-end">
+            <span
+              className={`text-xs font-semibold leading-tight truncate text-right tabular-nums ${
+                isDimmed
+                  ? "text-slate-500 group-hover/row:text-slate-300"
+                  : isChecked
+                  ? "text-white"
+                  : "text-slate-100"
+              }`}
+              title={genPriceText}
+            >
+              {genPriceText}
+            </span>
+          </div>
+        </div>
+
+        {/* Mobile Compact Single-Line Layout */}
+        <div className="flex sm:hidden items-center justify-between gap-2.5 w-full">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <div
+              role="checkbox"
+              aria-checked={isChecked}
+              tabIndex={0}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleCheck?.(product.id);
+              }}
+              className="w-5 h-5 flex items-center justify-center shrink-0 cursor-pointer"
+            >
+              <div
+                className={`w-4 h-4 rounded transition-colors shrink-0 flex items-center justify-center border ${
+                  isChecked
+                    ? "bg-[#242D16] border-[#688523] text-[#C7F33C]"
+                    : "border-[#4E5052] bg-[#2D2E30]"
+                }`}
+              >
+                {isChecked && <Check className="w-3 h-3 stroke-[2.5]" />}
+              </div>
+            </div>
+            <h4
+              className={`text-[13px] font-medium truncate ${
+                isDimmed ? "text-slate-500" : "text-slate-100"
+              }`}
+              title={product.name}
+            >
+              {product.name}
+            </h4>
+            {product.variantCount > 1 && (
+              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded leading-none bg-[#3A3B3C] text-slate-300 shrink-0 tabular-nums">
+                {product.variantCount}
+              </span>
+            )}
+            {isBestSelling && (
+              <Flame className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
+            )}
+          </div>
+
+          <span
+            className={`text-xs font-semibold tabular-nums shrink-0 ${
+              isDimmed ? "text-slate-500" : "text-slate-100"
+            }`}
+          >
+            {genPriceText}
+          </span>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       role="button"
@@ -119,16 +318,16 @@ export const ProductCardRow = memo(function ProductCardRow({
       onKeyDown={handleKeyDown}
       onPointerEnter={() => onIntent?.(product.id)}
       onFocus={() => onIntent?.(product.id)}
-      className={`group w-full text-left transition-all duration-150 cursor-pointer select-none px-4 flex items-center min-h-[52px] ${
+      className={`group w-full text-left rounded-xl transition-colors duration-150 cursor-pointer select-none px-4 py-2 mb-2 flex items-center min-h-[56px] border ${
         isChecked
-          ? "text-white bg-[#252820]/30 hover:bg-[#2C3122]/50"
+          ? "bg-[#303524] border-[#688523]/70 hover:bg-[#363C28] text-white"
           : isDimmed
-          ? "text-slate-600 hover:bg-[#3A3B3C]/40"
-          : "text-slate-200 hover:bg-[#3A3B3C]/60"
+          ? "bg-[#3A3B3C]/50 border-transparent hover:bg-[#3A3B3C]/80 text-slate-500"
+          : "bg-[#3A3B3C] border-transparent hover:bg-[#444648] text-slate-100"
       }`}
     >
-      {/* Desktop Grid Layout: Checkbox (20px), Image (44px), Full Product Name (1fr), CBM/GW (115px), 20ft/40ft (150px), General Export Price (120px) */}
-      <div className="hidden sm:grid grid-cols-[20px_44px_minmax(0,1fr)_115px_150px_120px] gap-3 items-center w-full">
+      {/* Desktop Standard Card Layout (Matches AccountCardRow Standard card) */}
+      <div className="hidden sm:grid grid-cols-[20px_40px_minmax(0,1fr)_116px_148px_132px] gap-3 items-center w-full">
         {/* Col 0: Checkbox for Batch Print Selection */}
         <div
           role="checkbox"
@@ -149,10 +348,10 @@ export const ProductCardRow = memo(function ProductCardRow({
           title={isChecked ? "Deselect for print" : "Select for print"}
         >
           <div
-            className={`w-4 h-4 rounded transition-all shrink-0 flex items-center justify-center border ${
+            className={`w-4 h-4 rounded transition-colors shrink-0 flex items-center justify-center border ${
               isChecked
-                ? "border-[#4E5052] bg-[#2D2E30] text-[#C7F33C]"
-                : "border-[#4E5052] bg-[#2D2E30]"
+                ? "bg-[#242D16] border-[#688523] text-[#C7F33C]"
+                : "border-[#4E5052] bg-[#2D2E30] group-hover:border-slate-400"
             }`}
           >
             {isChecked && <Check className="w-3 h-3 stroke-[2.5]" />}
@@ -161,7 +360,7 @@ export const ProductCardRow = memo(function ProductCardRow({
 
         {/* Col 1: Square Product Image */}
         <div
-          className={`w-11 h-11 rounded-lg bg-[#252728] border border-[#4E4F50]/50 overflow-hidden flex items-center justify-center shrink-0 relative transition-opacity duration-150 ${
+          className={`w-10 h-10 rounded-lg bg-[#252728] border border-[#4E4F50]/60 overflow-hidden flex items-center justify-center shrink-0 relative transition-opacity duration-150 ${
             isDimmed ? "opacity-40 group-hover:opacity-80" : "opacity-100"
           }`}
         >
@@ -176,20 +375,18 @@ export const ProductCardRow = memo(function ProductCardRow({
               }}
             />
           ) : (
-            <Package className="w-5 h-5 text-slate-400" />
+            <Package className="w-4 h-4 text-slate-400" />
           )}
         </div>
 
-        {/* Col 2: Product Name (Maximized Full Width) */}
-        <div className="min-w-0 pr-3 flex flex-col justify-center">
-          <div className="flex items-center gap-2 min-w-0">
+        {/* Col 2: Product Name + Brand/Spec Subtitle */}
+        <div className="min-w-0 pr-2 flex flex-col justify-center">
+          <div className="flex items-center gap-1.5 min-w-0">
             <h4
-              className={`font-medium text-[13px] leading-tight truncate transition-colors duration-150 ${
+              className={`font-semibold text-[13px] leading-tight truncate transition-colors ${
                 isDimmed
-                  ? "text-slate-500 group-hover:text-slate-300"
-                  : isChecked
-                  ? "text-white font-semibold"
-                  : "text-slate-200"
+                  ? "text-slate-400 group-hover:text-slate-200"
+                  : "text-slate-100"
               }`}
               title={product.name}
             >
@@ -197,10 +394,10 @@ export const ProductCardRow = memo(function ProductCardRow({
             </h4>
             {product.variantCount > 1 && (
               <span
-                className={`text-[10px] font-bold px-1.5 py-0.2 rounded-sm shrink-0 tabular-nums transition-colors duration-150 ${
+                className={`text-[10px] font-bold px-1.5 py-0.5 rounded leading-none shrink-0 tabular-nums transition-colors ${
                   isDimmed
                     ? "bg-[#252728] text-slate-500"
-                    : "bg-[#3A3B3C] text-slate-300"
+                    : "bg-[#252728] text-slate-300"
                 }`}
               >
                 {product.variantCount}
@@ -214,12 +411,12 @@ export const ProductCardRow = memo(function ProductCardRow({
                 e.stopPropagation();
                 onToggleBestSelling?.(product.id, !isBestSelling);
               }}
-              className={`shrink-0 flex items-center gap-1 px-0.5 py-0.5 rounded-full text-[10px] font-semibold transition-all cursor-pointer ${
+              className={`w-5 h-5 rounded-full shrink-0 flex items-center justify-center transition-colors cursor-pointer ${
                 isBestSelling
                   ? isDimmed
                     ? "bg-amber-500/10 text-amber-300/50 border border-amber-500/20"
-                    : "bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25 shadow-[0_0_12px_rgba(245,158,11,0.2)]"
-                  : "opacity-0 group-hover:opacity-100 bg-[#252728] hover:bg-[#323438] text-slate-400 hover:text-amber-300 border border-transparent hover:border-amber-500/30"
+                    : "bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25"
+                  : "opacity-0 group-hover:opacity-100 focus:opacity-100 bg-[#252728] hover:bg-[#323438] text-slate-400 hover:text-amber-300"
               }`}
               title={isBestSelling ? "Remove from Best Selling" : "Pin as Best Selling in this category"}
             >
@@ -230,20 +427,30 @@ export const ProductCardRow = memo(function ProductCardRow({
               />
             </button>
           </div>
+          {standardSubtitle && (
+            <p
+              className={`text-xs font-normal leading-tight truncate mt-0.5 ${
+                isDimmed ? "text-slate-500" : "text-slate-400"
+              }`}
+              title={standardSubtitle}
+            >
+              {standardSubtitle}
+            </p>
+          )}
         </div>
 
-        {/* Col 3: CBM & GW (ต่อลัง - บนล่าง) */}
-        <div className="min-w-0 flex flex-col justify-center">
+        {/* Col 3: GW & CBM */}
+        <div className="min-w-0 flex flex-col justify-center tabular-nums">
           <span
-            className={`text-[11px] font-medium truncate transition-colors duration-150 ${
-              isDimmed ? "text-slate-600 group-hover:text-slate-400" : "text-slate-400"
+            className={`text-xs font-normal leading-tight truncate ${
+              isDimmed ? "text-slate-500 group-hover:text-slate-400" : "text-slate-300"
             }`}
             title={gwFormatted}
           >
             {gwFormatted}
           </span>
           <span
-            className={`text-[11px] font-medium truncate transition-colors duration-150 ${
+            className={`text-[11px] font-normal leading-tight truncate mt-0.5 ${
               isDimmed ? "text-slate-600 group-hover:text-slate-400" : "text-slate-400"
             }`}
             title={cbmFormatted}
@@ -252,18 +459,18 @@ export const ProductCardRow = memo(function ProductCardRow({
           </span>
         </div>
 
-        {/* Col 4: จำนวนลัง 20ft & 40ft (บนล่าง) */}
-        <div className="min-w-0 flex flex-col justify-center">
+        {/* Col 4: Container 20ft & 40ft */}
+        <div className="min-w-0 flex flex-col justify-center tabular-nums">
           <span
-            className={`text-[11px] truncate font-medium transition-colors duration-150 ${
-              isDimmed ? "text-slate-600 group-hover:text-slate-400" : "text-slate-400"
+            className={`text-xs font-normal leading-tight truncate ${
+              isDimmed ? "text-slate-500 group-hover:text-slate-400" : "text-slate-300"
             }`}
             title={container20ftText}
           >
             {container20ftText}
           </span>
           <span
-            className={`text-[11px] truncate font-medium transition-colors duration-150 ${
+            className={`text-[11px] font-normal leading-tight truncate mt-0.5 ${
               isDimmed ? "text-slate-600 group-hover:text-slate-400" : "text-slate-400"
             }`}
             title={container40ftText}
@@ -272,15 +479,13 @@ export const ProductCardRow = memo(function ProductCardRow({
           </span>
         </div>
 
-        {/* Col 5: General Export Price (Quotation Price min-max) - Far Right */}
-        <div className="min-w-0 flex flex-col justify-center items-end text-right">
+        {/* Col 5: General Export Price */}
+        <div className="min-w-0 flex flex-col justify-center items-end text-right tabular-nums">
           <span
-            className={`text-xs font-medium truncate transition-colors duration-150 ${
+            className={`text-[13px] font-semibold leading-tight truncate ${
               isDimmed
                 ? "text-slate-500 group-hover:text-slate-300"
-                : isChecked
-                ? "text-white font-semibold"
-                : "text-slate-200"
+                : "text-slate-100"
             }`}
             title={genPriceText}
           >
@@ -289,10 +494,9 @@ export const ProductCardRow = memo(function ProductCardRow({
         </div>
       </div>
 
-      {/* Mobile Layout */}
-      <div className="flex sm:hidden flex-col gap-2 w-full py-1">
+      {/* Mobile Standard Layout */}
+      <div className="flex sm:hidden flex-col gap-2 w-full py-0.5">
         <div className="flex items-center gap-2.5 min-w-0">
-          {/* Checkbox for mobile */}
           <div
             role="checkbox"
             aria-checked={isChecked}
@@ -304,9 +508,9 @@ export const ProductCardRow = memo(function ProductCardRow({
             className="w-5 h-5 flex items-center justify-center shrink-0 cursor-pointer"
           >
             <div
-              className={`w-4 h-4 rounded transition-all shrink-0 flex items-center justify-center border ${
+              className={`w-4 h-4 rounded transition-colors shrink-0 flex items-center justify-center border ${
                 isChecked
-                  ? "bg-[#2D2E30] border-[#688523] text-[#C7F33C]"
+                  ? "bg-[#242D16] border-[#688523] text-[#C7F33C]"
                   : "border-[#4E5052] bg-[#2D2E30]"
               }`}
             >
@@ -315,7 +519,7 @@ export const ProductCardRow = memo(function ProductCardRow({
           </div>
 
           <div
-            className={`w-10 h-10 rounded-lg bg-[#252728] border border-[#4E4F50]/50 overflow-hidden flex items-center justify-center shrink-0 relative transition-opacity duration-150 ${
+            className={`w-10 h-10 rounded-lg bg-[#252728] border border-[#4E4F50]/60 overflow-hidden flex items-center justify-center shrink-0 relative ${
               isDimmed ? "opacity-40" : "opacity-100"
             }`}
           >
@@ -327,52 +531,36 @@ export const ProductCardRow = memo(function ProductCardRow({
                 loading="lazy"
               />
             ) : (
-              <Package className="w-5 h-5 text-slate-400" />
+              <Package className="w-4 h-4 text-slate-400" />
             )}
           </div>
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1.5 min-w-0">
               <h4
-                className={`text-sm font-bold truncate transition-colors ${
-                  isDimmed ? "text-slate-500" : "text-white"
+                className={`text-[13px] font-semibold truncate ${
+                  isDimmed ? "text-slate-500" : "text-slate-100"
                 }`}
               >
                 {product.name}
               </h4>
               {product.variantCount > 1 && (
-                <span
-                  className={`text-[10px] font-bold px-1.5 py-0.2 rounded-sm shrink-0 tabular-nums transition-colors ${
-                    isDimmed ? "bg-[#252728] text-slate-500" : "bg-[#252728] text-slate-300"
-                  }`}
-                >
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded leading-none shrink-0 tabular-nums bg-[#252728] text-slate-300">
                   {product.variantCount}
                 </span>
               )}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleBestSelling?.(product.id, !isBestSelling);
-                }}
-                className={`shrink-0 flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold transition-all cursor-pointer ${
-                  isBestSelling
-                    ? "bg-amber-500/15 text-amber-300 border border-amber-500/40"
-                    : "bg-[#252728] text-slate-400 border border-transparent"
-                }`}
-                title={isBestSelling ? "Remove from Best Selling" : "Pin as Best Selling in this category"}
-              >
-                <Flame
-                  className={`w-3 h-3 ${
-                    isBestSelling ? "fill-amber-400 text-amber-400" : "text-slate-400"
-                  }`}
-                />
-                <span>{isBestSelling ? "Best Selling" : "Set Best"}</span>
-              </button>
+              {isBestSelling && (
+                <Flame className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
+              )}
             </div>
-            <div className="mt-0.5">
+            <div className="mt-0.5 flex items-center justify-between gap-2">
+              {standardSubtitle ? (
+                <span className="text-xs text-slate-400 truncate">{standardSubtitle}</span>
+              ) : (
+                <span />
+              )}
               <span
-                className={`text-xs font-bold transition-colors ${
-                  isDimmed ? "text-amber-400/40" : "text-amber-400"
+                className={`text-xs font-semibold tabular-nums shrink-0 ${
+                  isDimmed ? "text-slate-500" : "text-slate-100"
                 }`}
               >
                 {genPriceText}
@@ -381,7 +569,7 @@ export const ProductCardRow = memo(function ProductCardRow({
           </div>
         </div>
         <div
-          className={`flex items-center justify-between text-[11px] pl-8 pt-1 border-t border-white/5 transition-colors ${
+          className={`flex items-center justify-between text-[11px] pl-7 pt-1 border-t border-white/5 tabular-nums ${
             isDimmed ? "text-slate-600" : "text-slate-400"
           }`}
         >

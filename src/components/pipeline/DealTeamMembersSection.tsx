@@ -1,7 +1,11 @@
 'use client';
 
 import React, { useMemo } from 'react';
-import { X, Loader2 } from 'lucide-react';
+import { X, Loader2, Lock } from 'lucide-react';
+import {
+  isFactoryDepartmentName,
+  isWarehouseDepartmentName,
+} from '@/lib/progress/flow-types';
 
 export type TeamMemberItem = {
   id: string;
@@ -22,6 +26,7 @@ interface DealTeamMembersSectionProps {
   allUsers?: TeamMemberItem[];
   isOwner: boolean;
   isAdmin: boolean;
+  hasActiveProgressFlow?: boolean;
   currentUserId?: string | null;
   currentUserEmail?: string | null;
   isRemovingId?: string | null;
@@ -35,6 +40,7 @@ export function DealTeamMembersSection({
   allUsers,
   isOwner,
   isAdmin,
+  hasActiveProgressFlow = false,
   currentUserId,
   currentUserEmail,
   isRemovingId,
@@ -46,13 +52,40 @@ export function DealTeamMembersSection({
   }, [allUsers]);
 
   // Combine owner and team members, ensuring owner is first and not duplicated
-  const allMembers = [
-    ...(owner ? [userMap.get(owner.id) || (owner as unknown as TeamMemberItem)] : []),
-    ...(teamMembers || []).filter(tm => tm.id !== ownerId).map(tm => {
+  const enrichedTeamOnly = (teamMembers || [])
+    .filter(tm => tm.id !== ownerId)
+    .map(tm => {
       const enriched = userMap.get(tm.id);
       return enriched ? { ...tm, ...enriched } : tm;
-    }),
+    });
+
+  const allMembers = [
+    ...(owner ? [userMap.get(owner.id) || (owner as unknown as TeamMemberItem)] : []),
+    ...enrichedTeamOnly,
   ];
+
+  // Count Factory & Warehouse members on team to protect last required member while Production Flow is active
+  const getMemberDeptNames = (m: TeamMemberItem): string[] => {
+    const names: string[] = [];
+    if (m.department?.name) names.push(m.department.name);
+    if (Array.isArray(m.departments)) {
+      for (const d of m.departments) {
+        if (d?.name) names.push(d.name);
+      }
+    }
+    return names;
+  };
+
+  const activeFactoryCount = hasActiveProgressFlow
+    ? enrichedTeamOnly.filter((m) =>
+        getMemberDeptNames(m).some((n) => isFactoryDepartmentName(n))
+      ).length
+    : 0;
+  const activeWarehouseCount = hasActiveProgressFlow
+    ? enrichedTeamOnly.filter((m) =>
+        getMemberDeptNames(m).some((n) => isWarehouseDepartmentName(n))
+      ).length
+    : 0;
 
   // Group by department name
   const groupedMembers = allMembers.reduce((acc, member) => {
@@ -80,6 +113,22 @@ export function DealTeamMembersSection({
                 (currentUserId && tm.id === currentUserId) ||
                 (currentUserEmail && tm.email && currentUserEmail.toLowerCase() === tm.email.toLowerCase())
               );
+              const memberDeptNames = getMemberDeptNames(tm);
+              const isLastRequiredFactory =
+                hasActiveProgressFlow &&
+                !isRowOwner &&
+                activeFactoryCount <= 1 &&
+                memberDeptNames.some((n) => isFactoryDepartmentName(n));
+              const isLastRequiredWarehouse =
+                hasActiveProgressFlow &&
+                !isRowOwner &&
+                activeWarehouseCount <= 1 &&
+                memberDeptNames.some((n) => isWarehouseDepartmentName(n));
+              const lockedByProductionFlow =
+                isLastRequiredFactory || isLastRequiredWarehouse;
+              const lockedDeptLabel = isLastRequiredFactory
+                ? 'Factory'
+                : 'Warehouse';
               const canRemove = !isRowOwner && (isOwner || isAdmin || isSelf);
               const isRemoving = isRemovingId === tm.id;
 
@@ -125,30 +174,38 @@ export function DealTeamMembersSection({
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {canRemove && (
-                      <button
-                        onClick={() => onRemoveMember(tm.id)}
-                        disabled={isRemoving}
-                        className={`w-8 h-8 flex items-center justify-center rounded-full transition-colors disabled:opacity-50 cursor-pointer ${
-                          isSelf
-                            ? 'hover:bg-amber-500/10 text-slate-400 hover:text-amber-400'
-                            : 'hover:bg-rose-500/10 text-slate-400 hover:text-rose-400'
-                        }`}
-                        title={
-                          isSelf
-                            ? 'ออกจากทีม (Leave team)'
-                            : isOwner || isAdmin
-                            ? 'ลบออกจากทีม (Remove from team)'
-                            : 'Leave team'
-                        }
-                      >
-                        {isRemoving ? (
-                          <Loader2 className="w-4 h-4 animate-spin text-slate-400" />
-                        ) : (
-                          <X className="w-4 h-4" />
-                        )}
-                      </button>
-                    )}
+                    {canRemove &&
+                      (lockedByProductionFlow ? (
+                        <div
+                          className="w-8 h-8 flex items-center justify-center rounded-full text-orange-400/80 bg-orange-400/10 border border-orange-400/30 cursor-not-allowed"
+                          title={`Required by active Production Flow — add another ${lockedDeptLabel} member before removing.`}
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                        </div>
+                      ) : (
+                        <button
+                          onClick={() => onRemoveMember(tm.id)}
+                          disabled={isRemoving}
+                          className={`w-8 h-8 flex items-center justify-center rounded-full transition-colors disabled:opacity-50 cursor-pointer ${
+                            isSelf
+                              ? 'hover:bg-amber-500/10 text-slate-400 hover:text-amber-400'
+                              : 'hover:bg-rose-500/10 text-slate-400 hover:text-rose-400'
+                          }`}
+                          title={
+                            isSelf
+                              ? 'Leave team'
+                              : isOwner || isAdmin
+                              ? 'Remove from team'
+                              : 'Leave team'
+                          }
+                        >
+                          {isRemoving ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-slate-400" />
+                          ) : (
+                            <X className="w-4 h-4" />
+                          )}
+                        </button>
+                      ))}
                   </div>
                 </div>
               );

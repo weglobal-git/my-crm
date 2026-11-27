@@ -3,6 +3,7 @@
 import prisma from "@/lib/prisma";
 import { MENU_REGISTRY } from "../menu-registry";
 import { revalidatePath } from "next/cache";
+import { invalidatePipelineRecipientCache } from "@/lib/pipeline-security";
 
 export async function syncMenuRegistry(shouldRevalidate: boolean = true) {
   // Sync the hardcoded MENU_REGISTRY with the database
@@ -24,6 +25,7 @@ export async function syncMenuRegistry(shouldRevalidate: boolean = true) {
           icon: menu.iconName,
           href: menu.href,
           description: menu.description ?? null,
+          isLocked: menu.isLocked ?? false,
           parentKey: isLevel2 && existingItem?.parentKey ? existingItem.parentKey : menu.parentKey,
           sortOrder: isLevel2 ? existingItem!.sortOrder : menu.sortOrder,
         },
@@ -303,6 +305,7 @@ export async function invalidatePermissionCache() {
   cachedDbMenus = null;
   lastDbMenusFetch = 0;
   userVisibleKeysCache.clear();
+  invalidatePipelineRecipientCache();
 }
 
 export async function getUserVisibleMenuKeys(userId: string): Promise<string[]> {

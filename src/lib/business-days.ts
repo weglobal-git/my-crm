@@ -803,3 +803,61 @@ export function countRemainingActiveWorkdaysAfter(
 
   return count;
 }
+
+/**
+ * Adds `workingDays` company working days from `from` (in Asia/Bangkok timezone),
+ * skipping Sundays and any date key present in `companyHolidays` (YYYY-MM-DD).
+ * Returns the end-of-workday instant (17:00:00 Bangkok) on the target working day.
+ */
+export function addBusinessDays(
+  from: Date,
+  workingDays: number,
+  companyHolidays: Set<string> = new Set()
+): Date {
+  const safeDays = Math.max(0, Math.floor(workingDays));
+  const fromParts = toBangkokDateParts(from);
+  let cursor = createBangkokDate(fromParts.year, fromParts.month, fromParts.date, 17, 0, 0, 0);
+
+  if (safeDays === 0) {
+    return cursor;
+  }
+
+  let added = 0;
+  let guard = 0;
+  while (added < safeDays && guard < 3660) {
+    guard++;
+    cursor = new Date(cursor.getTime() + DAY_MS);
+    const parts = toBangkokDateParts(cursor);
+    const dateKey = `${parts.year}-${String(parts.month + 1).padStart(2, '0')}-${String(parts.date).padStart(2, '0')}`;
+    if (parts.day !== 0 && !companyHolidays.has(dateKey)) {
+      added++;
+    }
+  }
+
+  return cursor;
+}
+
+/**
+ * Computes remaining or overdue company working days against an SLA deadline.
+ * Positive `remainingWorkingDays` = days left (0 = due today); negative = overdue working days.
+ */
+export function evaluateBusinessDaySla(
+  dueAt: Date,
+  now: Date = new Date(),
+  companyHolidays: Set<string> = new Set()
+): { remainingWorkingDays: number; isOverdue: boolean; isDueToday: boolean } {
+  const nowParts = toBangkokDateParts(now);
+  const dueParts = toBangkokDateParts(dueAt);
+  const nowDay = createBangkokDate(nowParts.year, nowParts.month, nowParts.date, 0, 0, 0, 0);
+  const dueDay = createBangkokDate(dueParts.year, dueParts.month, dueParts.date, 0, 0, 0, 0);
+
+  if (nowDay.getTime() === dueDay.getTime()) {
+    return { remainingWorkingDays: 0, isOverdue: false, isDueToday: true };
+  }
+  if (nowDay < dueDay) {
+    const remaining = countElapsedBusinessDays(nowDay, dueDay, companyHolidays);
+    return { remainingWorkingDays: remaining, isOverdue: false, isDueToday: false };
+  }
+  const overdue = countElapsedBusinessDays(dueDay, nowDay, companyHolidays);
+  return { remainingWorkingDays: -overdue, isOverdue: true, isDueToday: false };
+}

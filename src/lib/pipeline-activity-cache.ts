@@ -118,6 +118,26 @@ export function sharedMediaKey(
   return ['opportunity-shared-media', dealId];
 }
 
+/** On-Demand Tab Cache Key: only fetch Team Chat messages when Team Chat tab is active */
+export function teamChatKey(
+  dealId: string | undefined,
+  activeTab: string,
+  isOpen: boolean,
+): [string, string] | null {
+  if (!isOpen || !dealId || activeTab !== 'teamChat') return null;
+  return ['deal-team-chat', dealId];
+}
+
+/** On-Demand Tab Cache Key: only fetch Production Progress flow when Progress tab is active */
+export function dealProgressKey(
+  dealId: string | undefined,
+  activeTab: string,
+  isOpen: boolean,
+): [string, string] | null {
+  if (!isOpen || !dealId || activeTab !== 'progress') return null;
+  return ['deal-progress-flow', dealId];
+}
+
 import { parseTierPrefix, type UpdateGrade, type UpdateTier } from './pipeline-update-quality';
 
 export interface ParsedLogAttachment {

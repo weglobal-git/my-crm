@@ -7,6 +7,7 @@ import { getPipelineStageTitleContext, getCachedPipelineStages } from '@/lib/pip
 import { getStoredPinnedDealIdsServer } from "@/lib/user-pinned-deals";
 import { getStoredPipelineCardDensityServer } from "@/lib/pipeline-card-density-server";
 import { getCompanyHolidaysAction, getUserLeavesAction } from "@/lib/actions/holiday";
+import { hasAnyMenuPermission } from "@/lib/access/menu-guard";
 
 export const dynamic = 'force-dynamic';
 
@@ -25,28 +26,36 @@ export default async function PipelinePage({
     throw error;
   });
 
+  const isOperationsOnly =
+    actor.role !== 'ADMIN' &&
+    !(await hasAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']));
+
   // Fetch the first board snapshot + cached holidays/leaves on the server in parallel
-  // so KanbanBoard renders accurate Red/Due Today state at 0ms without 2 extra mount Server Actions
-  // or redundant JSON.stringify -> JSON.parse CPU overhead.
+  // so KanbanBoard / OperationsBoard renders accurate state at 0ms without extra mount queries.
   const [stages, opportunitiesResult, stageTitleContext, userPinnedSet, initialCardDensity, initialHolidays, initialLeaves] = await Promise.all([
-    getCachedPipelineStages(),
-    getPipelineOpportunitiesListForActor(actor, tab, search || undefined),
-    getPipelineStageTitleContext(actor),
-    getStoredPinnedDealIdsServer(actor.id),
-    getStoredPipelineCardDensityServer(actor.id),
+    isOperationsOnly ? Promise.resolve([]) : getCachedPipelineStages(),
+    getPipelineOpportunitiesListForActor(actor, tab, search || undefined, undefined, { operationsOnly: isOperationsOnly }),
+    isOperationsOnly
+      ? Promise.resolve({ departments: [], titlesByDepartment: {}, canEdit: false })
+      : getPipelineStageTitleContext(actor),
+    isOperationsOnly ? Promise.resolve(new Set<string>()) : getStoredPinnedDealIdsServer(actor.id),
+    isOperationsOnly ? Promise.resolve('compact' as const) : getStoredPipelineCardDensityServer(actor.id),
     getCompanyHolidaysAction(),
-    getUserLeavesAction(),
+    isOperationsOnly ? Promise.resolve([]) : getUserLeavesAction(),
   ]);
   const rawOpportunities = opportunitiesResult.data as OpportunityWithRelations[];
-  const initialOpportunities = rawOpportunities.map((opp) => ({
-    ...opp,
-    isPinned: userPinnedSet.has(opp.id),
-  }));
+  const initialOpportunities = isOperationsOnly
+    ? rawOpportunities
+    : rawOpportunities.map((opp) => ({
+        ...opp,
+        isPinned: userPinnedSet.has(opp.id),
+      }));
 
   return (
     <PipelineView 
       userId={actor.id}
       role={actor.role}
+      isOperationsOnly={isOperationsOnly}
       stages={stages}
       initialOpportunities={initialOpportunities}
       initialPinnedDealIds={Array.from(userPinnedSet)}

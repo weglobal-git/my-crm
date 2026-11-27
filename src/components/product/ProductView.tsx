@@ -4,13 +4,20 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from "react"
 import dynamic from "next/dynamic";
 import { ProductStatus } from "@prisma/client";
 import { preload } from "swr";
-import { FolderTree, Plus, Printer, SlidersHorizontal, Eye, TrendingUp } from "lucide-react";
+import { FolderTree, Plus, Printer, SlidersHorizontal, Eye, TrendingUp, Rows3, Rows2 } from "lucide-react";
 import { WorkspaceLayout } from "@/components/layout/WorkspaceLayout";
 import { useSidebar } from "@/components/layout/SidebarContext";
 import {
   ProductListItemDTO,
   getProductOverviewKey,
 } from "@/lib/product/product-dto";
+import {
+  getProductCardDensityStorageKey,
+  getStoredProductCardDensityClient,
+  parseProductCardDensity,
+  saveStoredProductCardDensityClient,
+  type ProductCardDensity,
+} from "@/lib/product/product-card-density-client";
 import {
   getProductsWithFilters,
   getProductOverview,
@@ -54,6 +61,8 @@ interface ProductViewProps {
   initialTotal: number;
   initialCategories?: { id?: string; category: string; count: number; order?: number; isDefault?: boolean }[];
   initialBrands?: { id?: string; brand: string; count: number; order?: number; isDefault?: boolean }[];
+  initialCardDensity?: ProductCardDensity;
+  actorId?: string;
 }
 
 export function ProductView({
@@ -62,11 +71,35 @@ export function ProductView({
   initialTotal,
   initialCategories = [],
   initialBrands = [],
+  initialCardDensity,
+  actorId = "default-actor",
 }: ProductViewProps) {
   const { setPageSearchConfig, setPageManageContent, setHasActiveFilters } = useSidebar();
 
   // State: Tab & Filters (Default category/brand applied on load)
   const [activeTab, setActiveTab] = useState<ProductStatus>(ProductStatus.AVAILABLE);
+  const [cardDensity, setCardDensity] = useState<ProductCardDensity>(
+    () => initialCardDensity ?? getStoredProductCardDensityClient(actorId)
+  );
+
+  useEffect(() => {
+    const storageKey = getProductCardDensityStorageKey(actorId);
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === storageKey) {
+        setCardDensity(parseProductCardDensity(e.newValue));
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, [actorId]);
+
+  const handleCardDensityChange = useCallback(
+    (nextDensity: ProductCardDensity) => {
+      setCardDensity(nextDensity);
+      saveStoredProductCardDensityClient(actorId, nextDensity);
+    },
+    [actorId]
+  );
   const [selectedCategories, setSelectedCategories] = useState<string[]>(() => {
     return initialCategories.filter((c) => c.isDefault).map((c) => c.category);
   });
@@ -631,6 +664,8 @@ export function ProductView({
       <ProductFilterContent
         activeTab={activeTab}
         onTabChange={setActiveTab}
+        cardDensity={cardDensity}
+        onCardDensityChange={handleCardDensityChange}
         selectedCategories={selectedCategories}
         onToggleCategory={handleToggleCategory}
         onClearCategories={handleClearCategories}
@@ -644,11 +679,21 @@ export function ProductView({
         stats={stats}
         activeFilterCount={activeFilterCount}
         onResetFilters={handleResetFilters}
+        onOpenManage={() => {
+          void loadManageTaxonomyPanel();
+          setIsManageOpen(true);
+        }}
+        onOpenCreateProduct={() => {
+          void loadCreateProductPanel();
+          setIsCreateProductOpen(true);
+        }}
       />
     );
     return () => setPageManageContent(null);
   }, [
     activeTab,
+    cardDensity,
+    handleCardDensityChange,
     selectedCategories,
     handleToggleCategory,
     handleClearCategories,
@@ -666,10 +711,10 @@ export function ProductView({
   ]);
 
   return (
-    <WorkspaceLayout>
-      <div className="flex-1 flex flex-col min-h-0 bg-[#252728]">
+    <WorkspaceLayout scrollMode="hidden">
+      <div className="flex flex-col h-full bg-[#252728] overflow-hidden select-none p-2">
         {/* 2-Column Responsive Workspace (100% matched with ContactView) */}
-        <div className="flex-1 flex min-h-0 overflow-hidden px-4 md:px-6 pt-2 pb-0 gap-6">
+        <div className="w-full h-full flex flex-col md:flex-row gap-6 items-stretch overflow-hidden">
           {/* Left Filter Sidebar */}
           <ProductFilterSidebar
             selectedCategories={selectedCategories}
@@ -690,9 +735,10 @@ export function ProductView({
           />
 
           {/* Right Main Cards Workspace */}
-          <div className="flex-1 min-w-0 flex flex-col min-h-0">
+          <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden w-full">
             <ProductCardList
               products={products}
+              cardDensity={cardDensity}
               categories={availableCategories}
               isLoading={isFilterLoading}
               isLoadingMore={isLoadingMore}
@@ -711,13 +757,13 @@ export function ProductView({
               onLoadMore={handleLoadMore}
               onRowIntent={handleProductIntent}
               headerAction={
-                <div className="flex items-center gap-1.5 sm:gap-2">
+                <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
                   {/* Stock Status Tabs (Desktop Only) */}
                   <div className="hidden md:flex gap-1 bg-[#1E1F21] p-1 rounded-full shrink-0">
                     <button
                       type="button"
                       onClick={() => setActiveTab(ProductStatus.AVAILABLE)}
-                      className={`px-2.5 py-1 text-xs font-bold rounded-full transition-all cursor-pointer ${
+                      className={`px-3 py-1 text-xs font-bold rounded-full transition-all cursor-pointer ${
                         activeTab === ProductStatus.AVAILABLE
                           ? "bg-[#3A3B3C] text-white"
                           : "text-slate-400 hover:text-slate-200"
@@ -732,7 +778,7 @@ export function ProductView({
                     <button
                       type="button"
                       onClick={() => setActiveTab(ProductStatus.UNAVAILABLE)}
-                      className={`px-2.5 py-1 text-xs font-bold rounded-full transition-all cursor-pointer ${
+                      className={`px-3 py-1 text-xs font-bold rounded-full transition-all cursor-pointer ${
                         activeTab === ProductStatus.UNAVAILABLE
                           ? "bg-[#3A3B3C] text-white"
                           : "text-slate-400 hover:text-slate-200"
@@ -760,7 +806,7 @@ export function ProductView({
                       onClick={() => setViewOnlySelected((prev) => !prev)}
                       className={`hidden md:flex w-8 h-8 rounded-full items-center justify-center border transition-all cursor-pointer relative shrink-0 ${
                         effectiveViewOnlySelected
-                          ? "bg-[#C7F33C] border-[#C7F33C] text-black shadow-xs font-bold"
+                          ? "bg-[#C7F33C] border-[#C7F33C] text-black font-bold"
                           : "bg-[#252728] border-[#3A3B3C] text-[#C7F33C] hover:text-white hover:bg-[#3A3B3C]"
                       }`}
                       title={
@@ -773,7 +819,43 @@ export function ProductView({
                     </button>
                   )}
 
-                  {/* Centralized Filters Button (Desktop Only, matches Pipeline/Account style) */}
+                  {/* Card Density Switcher (Compact <-> Standard, icon-only matching ContactView & PipelineView) */}
+                  <div
+                    role="group"
+                    aria-label="Product display density"
+                    className="hidden md:flex h-8 p-0.5 rounded-full bg-[#252728] border border-[#3A3B3C] items-center gap-0.5 shrink-0"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleCardDensityChange("compact")}
+                      aria-label="Compact view"
+                      aria-pressed={cardDensity === "compact"}
+                      title="Compact view"
+                      className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                        cardDensity === "compact"
+                          ? "bg-[#3A3B3C] text-[#C7F33C]"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      <Rows3 className="w-3.5 h-3.5 shrink-0" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCardDensityChange("standard")}
+                      aria-label="Standard view"
+                      aria-pressed={cardDensity === "standard"}
+                      title="Standard view"
+                      className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                        cardDensity === "standard"
+                          ? "bg-[#3A3B3C] text-[#C7F33C]"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      <Rows2 className="w-3.5 h-3.5 shrink-0" />
+                    </button>
+                  </div>
+
+                  {/* Centralized Filters Button (Desktop Only, circular icon-only matching ContactView) */}
                   <button
                     type="button"
                     onClick={() => setIsFiltersOpen(true)}
@@ -786,7 +868,7 @@ export function ProductView({
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5" />
                     {activeFilterCount > 0 && (
-                      <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center shadow-xs">
+                      <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center tabular-nums">
                         {activeFilterCount}
                       </span>
                     )}
@@ -804,7 +886,6 @@ export function ProductView({
                   >
                     <FolderTree className="w-3.5 h-3.5" />
                   </button>
-
 
                   {/* Overview Report Button */}
                   <button
@@ -826,7 +907,7 @@ export function ProductView({
                   >
                     <TrendingUp className="w-3.5 h-3.5" />
                     {selectedForPrintIds.size > 0 && (
-                      <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center">
+                      <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center tabular-nums">
                         {selectedForPrintIds.size}
                       </span>
                     )}
@@ -852,13 +933,13 @@ export function ProductView({
                   >
                     <Printer className="w-3.5 h-3.5" />
                     {selectedForPrintIds.size > 0 && (
-                      <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center">
+                      <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center tabular-nums">
                         {selectedForPrintIds.size}
                       </span>
                     )}
                   </button>
 
-                  {/* Add Product Button */}
+                  {/* Add Product Button (Matches ContactView primary CTA) */}
                   <button
                     type="button"
                     onClick={() => {
@@ -866,10 +947,11 @@ export function ProductView({
                       setIsCreateProductOpen(true);
                     }}
                     onPointerEnter={handleCreatePanelIntent}
-                    className="w-8 h-8 rounded-full bg-[#C7F33C] text-black hover:bg-[#b5dc35] transition-colors flex items-center justify-center shrink-0 cursor-pointer"
+                    className="h-8 px-3.5 rounded-full text-xs font-bold bg-[#C7F33C] text-black hover:bg-[#b5dc35] transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
                     title="Add Product"
                   >
-                    <Plus className="w-4 h-4 text-black stroke-[2.5]" />
+                    <Plus className="w-3.5 h-3.5 text-black stroke-[2.5]" />
+                    <span>Add</span>
                   </button>
                 </div>
               }
@@ -884,6 +966,8 @@ export function ProductView({
         onClose={() => setIsFiltersOpen(false)}
         activeTab={activeTab}
         onTabChange={setActiveTab}
+        cardDensity={cardDensity}
+        onCardDensityChange={handleCardDensityChange}
         selectedCategories={selectedCategories}
         onToggleCategory={handleToggleCategory}
         onClearCategories={handleClearCategories}
@@ -900,6 +984,10 @@ export function ProductView({
         onOpenManage={() => {
           void loadManageTaxonomyPanel();
           setIsManageOpen(true);
+        }}
+        onOpenCreateProduct={() => {
+          void loadCreateProductPanel();
+          setIsCreateProductOpen(true);
         }}
       />
 

@@ -4,14 +4,22 @@ import type { Prisma } from '@prisma/client';
 import prisma from '@/lib/prisma';
 import { getOpportunityAccessWhere, type PipelineActor } from '@/lib/pipeline-security';
 
-import { pipelineCardSelect, type KanbanCardDTO, type PipelineCardDTO } from './pipeline-card-dto';
+import {
+  pipelineCardSelect,
+  operationsCardSelect,
+  type KanbanCardDTO,
+  type PipelineCardDTO,
+  type OperationsCardDTO,
+} from './pipeline-card-dto';
+import { hasAnyMenuPermission } from '@/lib/access/menu-guard';
 import { recordPipelineActionMetric } from './pipeline-action-telemetry';
 
 import { toBangkokDateParts, createBangkokDate, isDueDateFulfilled } from './business-days';
 
 export { isDueDateFulfilled };
 export const pipelineOpportunitySelect = pipelineCardSelect;
-export type { KanbanCardDTO, PipelineCardDTO };
+export { operationsCardSelect };
+export type { KanbanCardDTO, PipelineCardDTO, OperationsCardDTO };
 
 /**
  * Builds the authoritative server SQL search where clause for Pipeline.
@@ -37,15 +45,30 @@ export async function getPipelineOpportunitiesListForActor(
   tab: string,
   searchQuery?: string,
   limit?: number,
+  options?: { operationsOnly?: boolean },
 ): Promise<{ data: KanbanCardDTO[]; dbDurationMs: number; totalDurationMs: number }> {
   const startedAt = performance.now();
   const isCompleted = tab === 'completed';
+  const useOperationsSelect =
+    options?.operationsOnly !== undefined
+      ? options.operationsOnly
+      : actor.role !== 'ADMIN' &&
+        !(await hasAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']));
+
   const where: Prisma.OpportunityWhereInput = {
     ...getOpportunityAccessWhere(actor),
     status: isCompleted
       ? { in: ['WON', 'LOST', 'COMPLETED', 'CANCELLED'] }
       : 'OPEN',
     ...(isCompleted ? {} : { pipelineStageId: { not: null } }),
+    // Operations Matrix Board (Factory / Warehouse) ONLY displays cards where Production Flow has been started
+    ...(useOperationsSelect
+      ? {
+          progressFlow: isCompleted
+            ? { isNot: null }
+            : { is: { status: 'ACTIVE' } },
+        }
+      : {}),
   };
 
   if (searchQuery) {
@@ -62,17 +85,27 @@ export async function getPipelineOpportunitiesListForActor(
   const effectiveLimit = limit !== undefined ? limit : (isCompleted ? 20 : undefined);
 
   const dbStart = performance.now();
-  const data = await prisma.opportunity.findMany({
-    // `npm run build` regenerates Prisma Client. A running dev process can
-    // retain the older client in memory until it is restarted.
-    ...(process.env.NODE_ENV === 'production' ? { relationLoadStrategy: 'join' as const } : {}),
-    where,
-    select: pipelineOpportunitySelect,
-    orderBy: isCompleted
-      ? [{ closedAt: { sort: 'desc' as const, nulls: 'last' as const } }, { id: 'desc' as const }]
-      : { updatedAt: 'desc' as const },
-    take: effectiveLimit,
-  });
+  const data = useOperationsSelect
+    ? await prisma.opportunity.findMany({
+        ...(process.env.NODE_ENV === 'production' ? { relationLoadStrategy: 'join' as const } : {}),
+        where,
+        select: operationsCardSelect,
+        orderBy: isCompleted
+          ? [{ closedAt: { sort: 'desc' as const, nulls: 'last' as const } }, { id: 'desc' as const }]
+          : { updatedAt: 'desc' as const },
+        take: effectiveLimit,
+      })
+    : await prisma.opportunity.findMany({
+        // `npm run build` regenerates Prisma Client. A running dev process can
+        // retain the older client in memory until it is restarted.
+        ...(process.env.NODE_ENV === 'production' ? { relationLoadStrategy: 'join' as const } : {}),
+        where,
+        select: pipelineOpportunitySelect,
+        orderBy: isCompleted
+          ? [{ closedAt: { sort: 'desc' as const, nulls: 'last' as const } }, { id: 'desc' as const }]
+          : { updatedAt: 'desc' as const },
+        take: effectiveLimit,
+      });
   const dbDurationMs = performance.now() - dbStart;
   const totalDurationMs = performance.now() - startedAt;
 

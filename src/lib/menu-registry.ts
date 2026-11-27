@@ -1,5 +1,5 @@
 import { 
-  LayoutDashboard, Briefcase, Megaphone, Wrench, Settings, MousePointer2, FileText, Users, Package, MessageSquare, Building2, FileBadge, Image as ImageIcon, Paperclip,
+  LayoutDashboard, Briefcase, Megaphone, Wrench, Settings, MousePointer2, FileText, Users, Package, MessageSquare, MessagesSquare, Building2, FileBadge, Image as ImageIcon, Paperclip, GitBranch,
   Home, Box, BarChart, Calendar, Bell, Shield, Mail, File, Folder, Link, Map, Phone, ShoppingCart, Tag, Target, Video, Zap, Activity, Book, Camera, Database, Globe, Heart, Key, Lock, Monitor, Printer, Search, Star, Truck, UserCircle, Grid, Menu, MoreHorizontal, CheckSquare, ClipboardList, PenTool, LayoutTemplate, PieChart, HardDrive, Wand2, Bot, ListTodo
 } from "lucide-react";
 
@@ -49,12 +49,15 @@ export const MENU_REGISTRY: MenuDefinition[] = [
   { key: "dashboard.annual_sale_report", label: "Annual Sale Report", level: 3, parentKey: "crm_overview", iconName: "FileText", sortOrder: 3 },
 
   // Pipeline
-  { key: "pipeline.activity",    label: "Activity Log", level: 3, parentKey: "pipeline", iconName: "MessageSquare", sortOrder: 1, isLocked: true },
-  { key: "pipeline.collaborate", label: "Collaborate",  level: 3, parentKey: "pipeline", iconName: "Users",         sortOrder: 2, isLocked: true },
-  { key: "pipeline.information", label: "Sale Deal", description: "Sale Deal card allowed", level: 3, parentKey: "pipeline", iconName: "Briefcase", sortOrder: 3 },
-  { key: "pipeline.notes",       label: "To-Do",        level: 3, parentKey: "pipeline", iconName: "ListTodo",      sortOrder: 4, isLocked: true },
-  { key: "pipeline.sharedMedia", label: "Shared Media", level: 3, parentKey: "pipeline", iconName: "Folder",       sortOrder: 5 },
-  { key: "pipeline.summary",     label: "AI Summary",   level: 3, parentKey: "pipeline", iconName: "Bot",          sortOrder: 6 },
+  { key: "pipeline.activity",    label: "Activity Log", level: 3, parentKey: "pipeline", iconName: "MessageSquare", sortOrder: 1, isLocked: false },
+  { key: "pipeline.collaborate", label: "Collaborate",  level: 3, parentKey: "pipeline", iconName: "Users",         sortOrder: 2, isLocked: false },
+  { key: "pipeline.information", label: "Sale Deal", description: "Sale Deal card & financials allowed", level: 3, parentKey: "pipeline", iconName: "Briefcase", sortOrder: 3 },
+  { key: "pipeline.cardInfo",    label: "Card Info", description: "Read-only account, contacts & shipment dates", level: 3, parentKey: "pipeline", iconName: "FileBadge", sortOrder: 4 },
+  { key: "pipeline.progress",    label: "Progress", description: "Production & fulfillment flow checklist", level: 3, parentKey: "pipeline", iconName: "ClipboardList", sortOrder: 5 },
+  { key: "pipeline.teamChat",    label: "Team Chat", description: "Internal team chat (no score impact)", level: 3, parentKey: "pipeline", iconName: "MessagesSquare", sortOrder: 6 },
+  { key: "pipeline.notes",       label: "To-Do",        level: 3, parentKey: "pipeline", iconName: "ListTodo",      sortOrder: 7, isLocked: false },
+  { key: "pipeline.sharedMedia", label: "Shared Media", level: 3, parentKey: "pipeline", iconName: "Folder",       sortOrder: 8 },
+  { key: "pipeline.summary",     label: "AI Summary",   level: 3, parentKey: "pipeline", iconName: "Bot",          sortOrder: 9 },
 
   // Contact
   { key: "contact.account",     label: "Account",      level: 3, parentKey: "contact",  iconName: "Building2",     sortOrder: 1, isLocked: true },
@@ -94,6 +97,8 @@ export const IconMap: Record<string, React.ElementType> = {
   Users,
   Package,
   MessageSquare,
+  MessagesSquare,
+  GitBranch,
   Building2,
   FileBadge,
   ImageIcon,

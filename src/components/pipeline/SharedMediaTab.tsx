@@ -26,6 +26,7 @@ export interface AttachmentData {
   filename?: string;
   fileName?: string;
   size: number;
+  scope?: "ACTIVITY" | "TEAM_CHAT";
   createdAt: string | Date;
   googleDriveFileId?: string | null;
   deal?: {
@@ -40,6 +41,7 @@ export interface LinkData {
   url: string;
   logId?: string;
   date: string | Date;
+  scope?: "ACTIVITY" | "TEAM_CHAT";
   deal?: {
     id: string;
     topic: string;
@@ -98,6 +100,7 @@ export function SharedMediaTab({
   const activeSubTab = externalActiveSubTab || internalActiveSubTab;
   const setActiveSubTab = externalOnSubTabChange || setInternalActiveSubTab;
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [roomFilter, setRoomFilter] = useState<"ALL" | "ACTIVITY" | "TEAM_CHAT">("ALL");
 
   // 1. Account Mode SWR Fetcher (cache-first, 0ms render when preloaded)
   const { data: accountMedia, isLoading: isAccountLoading } = useSWR(
@@ -123,18 +126,24 @@ export function SharedMediaTab({
     ? isAccountLoading && !accountMedia
     : isDealLoading && !dealMedia;
 
-  // Unified Attachments
+  const availableScopes = dealMedia?.availableScopes || [];
+  const showRoomFilter = !companyId && availableScopes.length > 1;
+
+  // Unified Attachments (filtered by room when Sale views both rooms)
   const attachments: AttachmentData[] = useMemo(() => {
     if (companyId) return accountMedia?.attachments || [];
-    return dealMedia?.attachments || [];
-  }, [companyId, accountMedia, dealMedia]);
+    const list = dealMedia?.attachments || [];
+    if (!showRoomFilter || roomFilter === "ALL") return list;
+    return list.filter((a) => (a.scope || "ACTIVITY") === roomFilter);
+  }, [companyId, accountMedia, dealMedia, showRoomFilter, roomFilter]);
 
   // Unified Links
   const links: LinkData[] = useMemo(() => {
     if (companyId) return accountMedia?.links || [];
-    if (dealMedia?.links) return dealMedia.links;
-    return [];
-  }, [companyId, accountMedia, dealMedia]);
+    const list = dealMedia?.links || [];
+    if (!showRoomFilter || roomFilter === "ALL") return list;
+    return list.filter((l) => (l.scope || "ACTIVITY") === roomFilter);
+  }, [companyId, accountMedia, dealMedia, showRoomFilter, roomFilter]);
 
   const imagesAndVideos = useMemo(
     () =>
@@ -382,6 +391,32 @@ export function SharedMediaTab({
           onTabChange={(tabId) => setActiveSubTab(tabId as "images" | "links" | "files")}
           className="-mx-4 md:-mx-6 -mt-4 md:-mt-6 mb-4 px-4 md:px-6 py-2 border-b border-[#1C1C1D] bg-[#252728] shrink-0 min-h-[44px]"
         />
+      )}
+
+      {/* Room Scope Filter (Visible only when actor can access BOTH Activity and Team Chat rooms) */}
+      {showRoomFilter && (
+        <div className="flex items-center gap-1.5 pb-3 shrink-0">
+          {(
+            [
+              { id: "ALL", label: "All Rooms" },
+              { id: "ACTIVITY", label: "Activity" },
+              { id: "TEAM_CHAT", label: "Team Chat" },
+            ] as const
+          ).map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              onClick={() => setRoomFilter(option.id)}
+              className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors cursor-pointer border ${
+                roomFilter === option.id
+                  ? "bg-[#C7F33C] text-black border-[#C7F33C]"
+                  : "bg-[#3A3B3C] text-slate-300 border-[#4E4F50] hover:text-white"
+              }`}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
       )}
 
       {/* Content Area */}

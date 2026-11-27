@@ -694,7 +694,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
             </div>
             <div className={`flex items-center gap-1.5 text-xs truncate ${isOrange ? 'text-slate-900 font-medium' : highlight ? 'text-slate-700' : 'text-slate-400'}`}>
               <span className="truncate">{contactName}</span>
-              {deal.type === 'SALES_DEAL' && deal.value != null && deal.value > 0 && (
+              {canViewInformation && deal.type === 'SALES_DEAL' && deal.value != null && deal.value > 0 && (
                 <span className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0 tabular-nums ${
                   isOrange 
                     ? 'bg-black/20 text-slate-950 border border-black/10' 

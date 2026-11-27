@@ -5,6 +5,8 @@ import {
   isSunday,
   calculateElapsedWorkingMs,
   addWorkingMs,
+  addBusinessDays,
+  evaluateBusinessDaySla,
   formatLtcDuration,
   isPostHolidayCheckInDay,
   resolveTimelineDueDate,
@@ -219,4 +221,35 @@ test('resolveTimelineDueDate: [TIER:0H] note does NOT fulfill an active Due Date
   ];
   const activeAfter9h = resolveTimelineDueDate({ logs: logsWith9h, evalDate: new Date('2026-10-10T18:00:00+07:00') });
   assert.equal(activeAfter9h, null, '9H real follow-up fulfills and clears active due date');
+});
+
+test('addBusinessDays skips Sundays and company holidays for 7-working-day SLA', () => {
+  // Monday Oct 5, 2026 -> working days: Tue 6 (1), Wed 7 (2), Thu 8 (3), Fri 9 (4), Sat 10 [holiday skipped],
+  // Sun 11 [Sunday skipped], Mon 12 (5), Tue 13 [holiday skipped], Wed 14 (6), Thu 15 (7)
+  const start = new Date('2026-10-05T10:00:00+07:00');
+  const holidays = new Set(['2026-10-10', '2026-10-13']);
+  const dueAt = addBusinessDays(start, 7, holidays);
+  const parts = toBangkokDateParts(dueAt);
+
+  assert.equal(parts.year, 2026);
+  assert.equal(parts.month, 9); // October
+  assert.equal(parts.date, 15); // Thursday Oct 15
+  assert.equal(parts.hours, 17);
+
+  // On Mon Oct 12: remaining working days = Wed 14, Thu 15 (2 days)
+  const mid = evaluateBusinessDaySla(dueAt, new Date('2026-10-12T10:00:00+07:00'), holidays);
+  assert.equal(mid.remainingWorkingDays, 2);
+  assert.equal(mid.isOverdue, false);
+  assert.equal(mid.isDueToday, false);
+
+  // On Thu Oct 15: due today
+  const dueToday = evaluateBusinessDaySla(dueAt, new Date('2026-10-15T09:00:00+07:00'), holidays);
+  assert.equal(dueToday.remainingWorkingDays, 0);
+  assert.equal(dueToday.isDueToday, true);
+  assert.equal(dueToday.isOverdue, false);
+
+  // On Sat Oct 17: Fri 16 (1), Sat 17 (2) -> 2 working days overdue
+  const overdue = evaluateBusinessDaySla(dueAt, new Date('2026-10-17T09:00:00+07:00'), holidays);
+  assert.equal(overdue.remainingWorkingDays, -2);
+  assert.equal(overdue.isOverdue, true);
 });

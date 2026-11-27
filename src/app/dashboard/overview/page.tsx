@@ -24,7 +24,7 @@ export default async function DashboardOverviewPage({
 
   const isAdmin = session.user.role === "ADMIN";
   const visibleKeys = isAdmin ? [] : await getUserVisibleMenuKeys(session.user.id);
-  if (!isAdmin && !visibleKeys.includes("crm_overview")) redirect("/pipeline");
+  if (!isAdmin && !visibleKeys.includes("crm_overview")) redirect("/");
 
   const resolved = await searchParams;
   const month = typeof resolved?.month === "string" ? resolved.month : undefined;

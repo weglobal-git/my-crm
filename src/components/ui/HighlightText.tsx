@@ -37,7 +37,9 @@ export function HighlightText({
 export const renderCommentText = (
   text: string, 
   highlight: string = '',
-  linkClassName: string = 'text-blue-400 hover:text-blue-300 underline underline-offset-2 break-all transition-colors cursor-pointer'
+  linkClassName: string = 'text-blue-400 hover:text-blue-300 underline underline-offset-2 break-all transition-colors cursor-pointer',
+  highlightClassName?: string,
+  mentionClassName: string = 'font-bold text-black bg-[#C7F33C] px-1.5 py-1 rounded-md text-xs mx-0.5 inline-block'
 ) => {
   if (!text) return null;
   const parts = text.split(/(@\S+|(?:https?:\/\/|www\.)[^\s]+)/g);
@@ -45,7 +47,7 @@ export const renderCommentText = (
     if (!part) return null;
     if (part.startsWith('@')) {
       return (
-        <span key={index} className="font-bold text-black bg-[#C7F33C] px-1.5 py-1 rounded-md text-xs mx-0.5 inline-block">
+        <span key={index} className={mentionClassName}>
           {part}
         </span>
       );
@@ -64,12 +66,12 @@ export const renderCommentText = (
             className={linkClassName}
             onClick={(e) => e.stopPropagation()}
           >
-            <HighlightText text={cleanUrl} highlight={highlight} />
+            <HighlightText text={cleanUrl} highlight={highlight} highlightClassName={highlightClassName} />
           </a>
-          {trailingPunctuation && <HighlightText text={trailingPunctuation} highlight={highlight} />}
+          {trailingPunctuation && <HighlightText text={trailingPunctuation} highlight={highlight} highlightClassName={highlightClassName} />}
         </React.Fragment>
       );
     }
-    return <HighlightText key={index} text={part} highlight={highlight} />;
+    return <HighlightText key={index} text={part} highlight={highlight} highlightClassName={highlightClassName} />;
   });
 };

@@ -319,10 +319,10 @@ export const AccountFilterSidebar = React.memo(function AccountFilterSidebar({
   };
 
   return (
-    <div className="hidden md:flex w-full md:w-64 lg:w-72 shrink-0 h-full flex-col select-none gap-2 pb-2">
+    <div className="hidden md:flex w-full md:w-60 lg:w-64 shrink-0 h-full flex-col select-none gap-2 pb-2">
       {/* TOP HALF: TYPE WITH CHECKBOXES (Matching ProductFilterSidebar standard) */}
       <div className="shrink-0 flex flex-col">
-        <div className="h-8 flex items-center justify-between px-2 shrink-0">
+        <div className="h-10 flex items-center justify-between px-2 shrink-0">
           <span className="font-black text-xs uppercase text-slate-100 tracking-wider">
             TYPE
           </span>
@@ -330,7 +330,7 @@ export const AccountFilterSidebar = React.memo(function AccountFilterSidebar({
             <button
               type="button"
               onClick={handleToggleAllTypes}
-              className="text-[11px] text-slate-400 hover:text-[#C7F33C] hover:underline cursor-pointer font-medium transition-colors"
+              className="text-[11px] text-slate-400 hover:text-[#C7F33C] hover:underline cursor-pointer font-medium transition-colors tabular-nums"
             >
               Reset ({typeSelectedCount})
             </button>
@@ -370,7 +370,7 @@ export const AccountFilterSidebar = React.memo(function AccountFilterSidebar({
                 ALL
               </span>
             </div>
-            <span className="text-[11px] font-normal px-1.5 py-0.5 rounded shrink-0 text-slate-400">
+            <span className="text-[11px] font-normal px-1.5 py-0.5 rounded shrink-0 text-slate-400 tabular-nums">
               {totalTypeCount}
             </span>
           </button>
@@ -412,7 +412,7 @@ export const AccountFilterSidebar = React.memo(function AccountFilterSidebar({
                 </div>
 
                 <span
-                  className={`text-[11px] font-normal px-1.5 py-0.5 rounded shrink-0 transition-colors ${
+                  className={`text-[11px] font-normal px-1.5 py-0.5 rounded shrink-0 transition-colors tabular-nums ${
                     isChecked
                       ? "text-slate-400 group-hover/item:text-slate-200"
                       : "bg-transparent text-slate-600 group-hover/item:text-slate-400"
@@ -439,7 +439,7 @@ export const AccountFilterSidebar = React.memo(function AccountFilterSidebar({
             <button
               type="button"
               onClick={handleToggleAllCountries}
-              className="text-[11px] text-slate-400 hover:text-[#C7F33C] hover:underline cursor-pointer font-medium transition-colors"
+              className="text-[11px] text-slate-400 hover:text-[#C7F33C] hover:underline cursor-pointer font-medium transition-colors tabular-nums"
             >
               Reset ({countrySelectedCount})
             </button>
@@ -503,7 +503,7 @@ export const AccountFilterSidebar = React.memo(function AccountFilterSidebar({
                 ALL
               </span>
             </div>
-            <span className="text-[11px] font-normal px-1.5 py-0.5 rounded shrink-0 text-slate-400">
+            <span className="text-[11px] font-normal px-1.5 py-0.5 rounded shrink-0 text-slate-400 tabular-nums">
               {totalCountryCount}
             </span>
           </button>
@@ -546,7 +546,7 @@ export const AccountFilterSidebar = React.memo(function AccountFilterSidebar({
                 </div>
 
                 <span
-                  className={`text-[11px] font-normal px-1.5 py-0.5 rounded shrink-0 transition-colors ${
+                  className={`text-[11px] font-normal px-1.5 py-0.5 rounded shrink-0 transition-colors tabular-nums ${
                     isChecked
                       ? "text-slate-400 group-hover/item:text-slate-200"
                       : "bg-transparent text-slate-600 group-hover/item:text-slate-400"
