@@ -5,6 +5,7 @@ const getDatabaseUrl = () => {
   if (!url) return undefined;
   const separator = url.includes('?') ? '&' : '?';
   const params: string[] = [];
+  if (!url.includes('connection_limit=')) params.push('connection_limit=20');
   if (!url.includes('pool_timeout=')) params.push('pool_timeout=30');
   if (!url.includes('connect_timeout=')) params.push('connect_timeout=30');
   return params.length > 0 ? `${url}${separator}${params.join('&')}` : url;
@@ -31,10 +32,10 @@ const prisma = (globalThis.prismaGlobal && globalThis.prismaSchemaVersion === SC
   ? globalThis.prismaGlobal
   : (() => {
       const client = prismaClientSingleton();
-      if (process.env.NODE_ENV !== 'production') {
-        globalThis.prismaGlobal = client;
-        globalThis.prismaSchemaVersion = SCHEMA_VERSION;
-      }
+      // Cache unconditionally in both dev and production so warm serverless
+      // workers share a single PrismaClient & connection pool across route chunks.
+      globalThis.prismaGlobal = client;
+      globalThis.prismaSchemaVersion = SCHEMA_VERSION;
       return client;
     })();
 

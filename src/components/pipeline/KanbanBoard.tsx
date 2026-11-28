@@ -44,9 +44,15 @@ import { acquireChannelWhenConnected } from "@/lib/pusher-subscription-manager";
 import { broadcastEventAcrossTabs, PIPELINE_REALTIME_BRIDGE_EVENT } from "@/lib/pusher-connection-manager";
 import useSWR, { mutate as globalMutate } from "swr";
 
-import { EditDealPanel } from "./EditDealPanel";
-import { applyTeamChatEvent } from "./DealTeamChatTab";
+import { applyTeamChatEvent } from "@/lib/deal-team-chat-sync";
 import type { DealTeamChatLikeDTO, DealTeamChatMessageDTO } from "@/lib/actions/team-chat";
+
+const loadEditDealPanel = () =>
+  import("./EditDealPanel").then((mod) => mod.EditDealPanel);
+const EditDealPanel = dynamic(loadEditDealPanel, { ssr: false });
+const preloadEditDealPanel = () => {
+  void loadEditDealPanel();
+};
 
 const activeClass = "border-[#C7F33C] bg-[#252728] text-[#C7F33C]";
 
@@ -1776,6 +1782,7 @@ export function KanbanBoard({
                   deals={displayDeals[col.id] || []} 
                   redCardsCount={boardStats.redByStage[col.id] || 0}
                   onDealClick={handleDealClick}
+                  onDealIntent={preloadEditDealPanel}
                   isScrollable={true}
                   currentUserId={currentUserId}
                   currentUserRole={currentUserRole}

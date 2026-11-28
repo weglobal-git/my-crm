@@ -2,9 +2,13 @@
 
 import { usePathname } from "next/navigation";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { Bell, PanelLeft } from "lucide-react";
-import { NotificationDrawer } from "./NotificationDrawer";
 import { LeaderboardHeaderWidget } from "./LeaderboardHeaderWidget";
+
+const loadNotificationDrawer = () =>
+  import("./NotificationDrawer").then((mod) => mod.NotificationDrawer);
+const NotificationDrawer = dynamic(loadNotificationDrawer, { ssr: false });
 import { useSession, signOut } from "next-auth/react";
 import Image from "next/image";
 import { useEffect, useState, useRef, useMemo, useCallback } from "react";
@@ -52,8 +56,12 @@ export function Header() {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [notificationError, setNotificationError] = useState<string | null>(null);
   const [isNotificationDrawerOpen, setIsNotificationDrawerOpen] = useState(false);
+  const [hasOpenedNotifications, setHasOpenedNotifications] = useState(false);
   const notificationMutationVersionRef = useRef(0);
   const notificationSyncRequestRef = useRef(0);
+  const sessionUserRef = useRef(session?.user);
+  sessionUserRef.current = session?.user;
+  const sessionUserId = session?.user?.id ?? null;
 
 
   const [showProfileDropdown, setShowProfileDropdown] = useState(false);
@@ -80,16 +88,17 @@ export function Header() {
   }, []);
 
   useEffect(() => {
-    if (status === "authenticated" && session?.user?.id) {
+    if (status === "authenticated" && sessionUserId) {
+      const currentUser = sessionUserRef.current;
       // 1. Initial self active user so list is never empty
       const currentUserData = {
-        id: session.user.id,
-        name: session.user.name || "User",
-        email: session.user.email || "",
-        image: session.user.image || null,
-        role: ((session.user as Record<string, unknown>)?.role as string) || "USER",
-        departments: Array.isArray((session.user as Record<string, unknown>)?.departments)
-          ? ((session.user as Record<string, unknown>)?.departments as string[]).map((d: string) => ({ name: d }))
+        id: sessionUserId,
+        name: currentUser?.name || "User",
+        email: currentUser?.email || "",
+        image: currentUser?.image || null,
+        role: ((currentUser as Record<string, unknown>)?.role as string) || "USER",
+        departments: Array.isArray((currentUser as Record<string, unknown>)?.departments)
+          ? ((currentUser as Record<string, unknown>)?.departments as string[]).map((d: string) => ({ name: d }))
           : [],
         lastActive: new Date(),
       };
@@ -97,12 +106,17 @@ export function Header() {
         setActiveUsers([currentUserData as unknown as ActiveUser]);
       });
 
-      // 2. Initial fetches & ping (single unified server round-trip)
-      pingAndGetActiveUsers().then(users => {
-        if (users && users.length > 0) {
-          setActiveUsers(users);
+      // 2. Defer initial presence DB write slightly after hydration (self avatar is already shown above)
+      // so Cmd+R never contends with page hydration & initial notification sync.
+      const initialPingTimeout = setTimeout(() => {
+        if (!isPresenceSubscribed) {
+          pingAndGetActiveUsers().then(users => {
+            if (users && users.length > 0) {
+              setActiveUsers(users);
+            }
+          });
         }
-      });
+      }, 250);
 
       let isNotificationSubscribed = false;
       let isPresenceSubscribed = false;
@@ -176,8 +190,8 @@ export function Header() {
 
         // 4. Setup Pusher Private Channel for Notifications
         try {
-          const userChannelName = `private-user-${session.user.id}`;
-          console.log(`[HEADER-PUSHER] Subscribing to: ${userChannelName} for user: "${session.user.name}" (${session.user.email})`);
+          const userChannelName = `private-user-${sessionUserId}`;
+          console.log(`[HEADER-PUSHER] Subscribing to: ${userChannelName} for user: "${sessionUserRef.current?.name}" (${sessionUserRef.current?.email})`);
 
           handleStateChange = (states: { previous: string; current: string }) => {
             console.log(`[PUSHER-CONNECTION] State changed: ${states.previous} -> ${states.current}`);
@@ -242,6 +256,7 @@ export function Header() {
       setupRealtimeSubscriptions();
 
       return () => {
+        clearTimeout(initialPingTimeout);
         clearInterval(pingInterval);
         clearInterval(notificationFallbackInterval);
         window.removeEventListener(NOTIFICATIONS_CHANGED_EVENT, syncNotifications);
@@ -250,11 +265,11 @@ export function Header() {
           if (handleStateChange) realtimeClient?.connection.unbind('state_change', handleStateChange);
           if (handleConnError) realtimeClient?.connection.unbind('error', handleConnError);
           realtimeClient?.unsubscribe('presence-global');
-          realtimeClient?.unsubscribe(`private-user-${session.user.id}`);
+          realtimeClient?.unsubscribe(`private-user-${sessionUserId}`);
         } catch {}
       };
     }
-  }, [status, session, syncNotifications]);
+  }, [status, sessionUserId, syncNotifications]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -493,7 +508,12 @@ export function Header() {
           
           <button 
             type="button"
-            onClick={() => setIsNotificationDrawerOpen(true)}
+            onMouseEnter={() => { void loadNotificationDrawer(); }}
+            onFocus={() => { void loadNotificationDrawer(); }}
+            onClick={() => {
+              setHasOpenedNotifications(true);
+              setIsNotificationDrawerOpen(true);
+            }}
             className="w-11 h-11 flex items-center justify-center rounded-full bg-[#3A3B3C] hover:bg-[#4E4F50] transition-all relative cursor-pointer"
             aria-label="Open notifications"
           >
@@ -503,15 +523,17 @@ export function Header() {
             )}
           </button>
 
-          <NotificationDrawer
-            isOpen={isNotificationDrawerOpen}
-            onClose={() => setIsNotificationDrawerOpen(false)}
-            notifications={uniqueNotifications}
-            error={notificationError}
-            onRetry={syncNotifications}
-            onRespond={handleRespond}
-            onDismiss={handleDismiss}
-          />
+          {hasOpenedNotifications && (
+            <NotificationDrawer
+              isOpen={isNotificationDrawerOpen}
+              onClose={() => setIsNotificationDrawerOpen(false)}
+              notifications={uniqueNotifications}
+              error={notificationError}
+              onRetry={syncNotifications}
+              onRespond={handleRespond}
+              onDismiss={handleDismiss}
+            />
+          )}
 
 
           {status === "loading" ? (

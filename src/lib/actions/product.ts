@@ -1,10 +1,15 @@
 "use server";
 
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 import { ProductStatus, Prisma } from "@prisma/client";
 import { requireAnyMenuPermission } from "@/lib/access/menu-guard";
+import {
+  CRM_CACHE_TAGS,
+  cachedQuery,
+  invalidateCrmProductListTags,
+  invalidateCrmProductTaxonomyTags,
+} from "@/lib/cache/crm-cache";
 import {
   ProductListItemDTO,
   ProductOverviewDTO,
@@ -16,7 +21,7 @@ import {
 } from "@/lib/product/product-dto";
 
 async function requireProductAccess() {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user?.id) throw new Error("Unauthorized");
   await requireAnyMenuPermission(session.user.id, session.user.role, ["product", "pipeline.information"]);
   return session;
@@ -24,114 +29,126 @@ async function requireProductAccess() {
 
 export async function getProductCategories(): Promise<{ id?: string; category: string; count: number; order?: number; isDefault?: boolean }[]> {
   await requireProductAccess();
-  try {
-    const dbCategoriesPromise: Promise<{ id: string; name: string; order: number; isDefault?: boolean }[]> =
-      (prisma as any).productCategory
-        ? (prisma as any).productCategory.findMany({ orderBy: { order: "asc" } })
-        : prisma.$queryRaw<any[]>`SELECT id, name, "order", "isDefault" FROM "ProductCategory" ORDER BY "order" ASC`;
+  return cachedQuery(
+    async () => {
+      try {
+        const dbCategoriesPromise: Promise<{ id: string; name: string; order: number; isDefault?: boolean }[]> =
+          (prisma as any).productCategory
+            ? (prisma as any).productCategory.findMany({ orderBy: { order: "asc" } })
+            : prisma.$queryRaw<any[]>`SELECT id, name, "order", "isDefault" FROM "ProductCategory" ORDER BY "order" ASC`;
 
-    const [dbCategories, productCounts] = await Promise.all([
-      dbCategoriesPromise,
-      prisma.product.groupBy({
-        by: ["category"],
-        _count: { _all: true },
-        where: { category: { not: null } },
-      }),
-    ]);
+        const [dbCategories, productCounts] = await Promise.all([
+          dbCategoriesPromise,
+          prisma.product.groupBy({
+            by: ["category"],
+            _count: { _all: true },
+            where: { category: { not: null } },
+          }),
+        ]);
 
-    const countMap = new Map<string, number>();
-    for (const pc of productCounts) {
-      if (pc.category) countMap.set(pc.category.trim().toLowerCase(), pc._count._all);
-    }
+        const countMap = new Map<string, number>();
+        for (const pc of productCounts) {
+          if (pc.category) countMap.set(pc.category.trim().toLowerCase(), pc._count._all);
+        }
 
-    if (dbCategories.length === 0) {
-      return productCounts
-        .filter((r) => r.category && r.category.trim() !== "")
-        .map((r) => ({
-          category: r.category as string,
-          count: r._count._all,
-          isDefault: false,
+        if (dbCategories.length === 0) {
+          return productCounts
+            .filter((r) => r.category && r.category.trim() !== "")
+            .map((r) => ({
+              category: r.category as string,
+              count: r._count._all,
+              isDefault: false,
+            }));
+        }
+
+        return dbCategories.map((c) => ({
+          id: c.id,
+          category: c.name,
+          count: countMap.get(c.name.trim().toLowerCase()) || 0,
+          order: c.order,
+          isDefault: !!c.isDefault,
         }));
-    }
-
-    return dbCategories.map((c) => ({
-      id: c.id,
-      category: c.name,
-      count: countMap.get(c.name.trim().toLowerCase()) || 0,
-      order: c.order,
-      isDefault: !!c.isDefault,
-    }));
-  } catch (err) {
-    console.warn("Falling back for categories:", err);
-    const productCounts = await prisma.product.groupBy({
-      by: ["category"],
-      _count: { _all: true },
-      where: { category: { not: null } },
-    });
-    return productCounts
-      .filter((r) => r.category && r.category.trim() !== "")
-      .map((r) => ({
-        category: r.category as string,
-        count: r._count._all,
-        isDefault: false,
-      }));
-  }
+      } catch (err) {
+        console.warn("Falling back for categories:", err);
+        const productCounts = await prisma.product.groupBy({
+          by: ["category"],
+          _count: { _all: true },
+          where: { category: { not: null } },
+        });
+        return productCounts
+          .filter((r) => r.category && r.category.trim() !== "")
+          .map((r) => ({
+            category: r.category as string,
+            count: r._count._all,
+            isDefault: false,
+          }));
+      }
+    },
+    ["crm-product-categories-v1"],
+    { revalidate: 600, tags: [CRM_CACHE_TAGS.productTaxonomy] }
+  );
 }
 
 export async function getProductBrands(): Promise<{ id?: string; brand: string; count: number; order?: number; isDefault?: boolean }[]> {
   await requireProductAccess();
-  try {
-    const dbBrandsPromise: Promise<{ id: string; name: string; order: number; isDefault?: boolean }[]> =
-      (prisma as any).productBrand
-        ? (prisma as any).productBrand.findMany({ orderBy: { order: "asc" } })
-        : prisma.$queryRaw<any[]>`SELECT id, name, "order", "isDefault" FROM "ProductBrand" ORDER BY "order" ASC`;
+  return cachedQuery(
+    async () => {
+      try {
+        const dbBrandsPromise: Promise<{ id: string; name: string; order: number; isDefault?: boolean }[]> =
+          (prisma as any).productBrand
+            ? (prisma as any).productBrand.findMany({ orderBy: { order: "asc" } })
+            : prisma.$queryRaw<any[]>`SELECT id, name, "order", "isDefault" FROM "ProductBrand" ORDER BY "order" ASC`;
 
-    const [dbBrands, productCounts] = await Promise.all([
-      dbBrandsPromise,
-      prisma.product.groupBy({
-        by: ["brand"],
-        _count: { _all: true },
-        where: { brand: { not: null } },
-      }),
-    ]);
+        const [dbBrands, productCounts] = await Promise.all([
+          dbBrandsPromise,
+          prisma.product.groupBy({
+            by: ["brand"],
+            _count: { _all: true },
+            where: { brand: { not: null } },
+          }),
+        ]);
 
-    const countMap = new Map<string, number>();
-    for (const pb of productCounts) {
-      if (pb.brand) countMap.set(pb.brand.trim().toLowerCase(), pb._count._all);
-    }
+        const countMap = new Map<string, number>();
+        for (const pb of productCounts) {
+          if (pb.brand) countMap.set(pb.brand.trim().toLowerCase(), pb._count._all);
+        }
 
-    if (dbBrands.length === 0) {
-      return productCounts
-        .filter((r) => r.brand && r.brand.trim() !== "")
-        .map((r) => ({
-          brand: r.brand as string,
-          count: r._count._all,
-          isDefault: false,
+        if (dbBrands.length === 0) {
+          return productCounts
+            .filter((r) => r.brand && r.brand.trim() !== "")
+            .map((r) => ({
+              brand: r.brand as string,
+              count: r._count._all,
+              isDefault: false,
+            }));
+        }
+
+        return dbBrands.map((b) => ({
+          id: b.id,
+          brand: b.name,
+          count: countMap.get(b.name.trim().toLowerCase()) || 0,
+          order: b.order,
+          isDefault: !!b.isDefault,
         }));
-    }
-
-    return dbBrands.map((b) => ({
-      id: b.id,
-      brand: b.name,
-      count: countMap.get(b.name.trim().toLowerCase()) || 0,
-      order: b.order,
-      isDefault: !!b.isDefault,
-    }));
-  } catch (err) {
-    console.warn("Falling back for brands:", err);
-    const productCounts = await prisma.product.groupBy({
-      by: ["brand"],
-      _count: { _all: true },
-      where: { brand: { not: null } },
-    });
-    return productCounts
-      .filter((r) => r.brand && r.brand.trim() !== "")
-      .map((r) => ({
-        brand: r.brand as string,
-        count: r._count._all,
-        isDefault: false,
-      }));
-  }
+      } catch (err) {
+        console.warn("Falling back for brands:", err);
+        const productCounts = await prisma.product.groupBy({
+          by: ["brand"],
+          _count: { _all: true },
+          where: { brand: { not: null } },
+        });
+        return productCounts
+          .filter((r) => r.brand && r.brand.trim() !== "")
+          .map((r) => ({
+            brand: r.brand as string,
+            count: r._count._all,
+            isDefault: false,
+          }));
+      }
+    },
+    ["crm-product-brands-v1"],
+    { revalidate: 600, tags: [CRM_CACHE_TAGS.productTaxonomy] }
+  );
 }
 
 function mapProductToListItemDTO(
@@ -211,7 +228,7 @@ function mapProductToListItemDTO(
   };
 }
 
-export async function getProductsWithFilters({
+async function fetchProductsWithFiltersUnlocked({
   status = "AVAILABLE",
   category = "ALL",
   categories = [],
@@ -225,7 +242,6 @@ export async function getProductsWithFilters({
   total: number;
   stats: { availableCount: number; unavailableCount: number; totalCount: number };
 }> {
-  await requireProductAccess();
   const where: Prisma.ProductWhereInput = {};
   let hasExtraFilters = false;
 
@@ -362,6 +378,17 @@ export async function getProductsWithFilters({
   };
 }
 
+export async function getProductsWithFilters(
+  params: ProductFilterParams = {}
+): Promise<{
+  products: ProductListItemDTO[];
+  total: number;
+  stats: { availableCount: number; unavailableCount: number; totalCount: number };
+}> {
+  await requireProductAccess();
+  return fetchProductsWithFiltersUnlocked(params);
+}
+
 export async function getCachedInitialProducts(options?: {
   categories?: string[];
   brands?: string[];
@@ -370,14 +397,36 @@ export async function getCachedInitialProducts(options?: {
   total: number;
   stats: { availableCount: number; unavailableCount: number; totalCount: number };
 }> {
-  return getProductsWithFilters({
-    status: ProductStatus.AVAILABLE,
-    categories: options?.categories && options.categories.length > 0 ? options.categories : undefined,
-    brands: options?.brands && options.brands.length > 0 ? options.brands : undefined,
-    search: "",
-    page: 1,
-    pageSize: 300,
-  });
+  await requireProductAccess();
+  const normalizedCategories =
+    options?.categories && options.categories.length > 0
+      ? [...options.categories].map((c) => c.trim()).filter(Boolean).sort()
+      : [];
+  const normalizedBrands =
+    options?.brands && options.brands.length > 0
+      ? [...options.brands].map((b) => b.trim()).filter(Boolean).sort()
+      : [];
+
+  return cachedQuery(
+    () =>
+      fetchProductsWithFiltersUnlocked({
+        status: ProductStatus.AVAILABLE,
+        categories: normalizedCategories.length > 0 ? normalizedCategories : undefined,
+        brands: normalizedBrands.length > 0 ? normalizedBrands : undefined,
+        search: "",
+        page: 1,
+        pageSize: 300,
+      }),
+    [
+      "crm-product-initial-v1",
+      normalizedCategories.join("|") || "ALL",
+      normalizedBrands.join("|") || "ALL",
+    ],
+    {
+      revalidate: 120,
+      tags: [CRM_CACHE_TAGS.productList, CRM_CACHE_TAGS.productTaxonomy],
+    }
+  );
 }
 
 export async function getProductOverview(productId: string): Promise<ProductOverviewDTO | null> {
@@ -478,6 +527,7 @@ export async function updateProductStarRating(
     select: { starRating: true, updatedAt: true },
   });
 
+  invalidateCrmProductListTags();
   return {
     success: true,
     starRating: updated.starRating,
@@ -503,6 +553,7 @@ export async function updateProductStatus(
     }),
   ]);
 
+  invalidateCrmProductListTags();
   return {
     success: true,
     status: updated.status,
@@ -556,6 +607,7 @@ export async function updateVariantPrice(
     });
   }
 
+  invalidateCrmProductListTags();
   return {
     success: true,
     variantId: updated.id,
@@ -603,6 +655,7 @@ export async function updateVariantStatus(
     },
   });
 
+  invalidateCrmProductListTags();
   return {
     success: true,
     variantId: updated.id,
@@ -634,6 +687,7 @@ export async function setDefaultVariant(
     }),
   ]);
 
+  invalidateCrmProductListTags();
   return {
     success: true,
     productId,
@@ -709,6 +763,7 @@ export async function updateProductDetails(
     }
   }
 
+  invalidateCrmProductTaxonomyTags();
   return {
     success: true,
     product: mapProductToListItemDTO(updated),
@@ -766,6 +821,7 @@ export async function createProduct(data: {
     },
   });
 
+  invalidateCrmProductTaxonomyTags();
   return {
     success: true,
     product: mapProductToListItemDTO(created),
@@ -929,6 +985,7 @@ export async function createProductVariant(
     },
   });
 
+  invalidateCrmProductListTags();
   return {
     success: true,
     variant: {
@@ -1031,6 +1088,7 @@ export async function deleteProductVariant(
     },
   });
 
+  invalidateCrmProductListTags();
   return {
     success: true,
     productId: existing.productId,
@@ -1071,6 +1129,7 @@ export async function deleteProduct(
     where: { id: productId },
   });
 
+  invalidateCrmProductTaxonomyTags();
   return {
     success: true,
     deletedProductId: productId,
@@ -1167,6 +1226,7 @@ export async function batchUpdateProductBasePrices(
   ]);
 
   await prisma.$transaction(ops);
+  invalidateCrmProductListTags();
   return { success: true, count: entries.length };
 }
 
@@ -1513,6 +1573,7 @@ export async function saveProductAll(
     updatedAt: updatedProduct.updatedAt.toISOString(),
   };
 
+  invalidateCrmProductTaxonomyTags();
   return {
     success: true,
     product: mapProductToListItemDTO(updatedProduct),
@@ -1530,6 +1591,7 @@ export async function createTaxonomyCategory(name: string) {
   const created = await prisma.productCategory.create({
     data: { name: trimmed, order: (last?.order ?? -1) + 1 },
   });
+  invalidateCrmProductTaxonomyTags();
   return created;
 }
 
@@ -1550,12 +1612,15 @@ export async function updateTaxonomyCategory(id: string, name: string) {
     data: { category: trimmed },
   });
 
+  invalidateCrmProductTaxonomyTags();
   return updated;
 }
 
 export async function deleteTaxonomyCategory(id: string) {
   const session = await requireProductAccess();
-  return prisma.productCategory.delete({ where: { id } });
+  const deleted = await prisma.productCategory.delete({ where: { id } });
+  invalidateCrmProductTaxonomyTags();
+  return deleted;
 }
 
 export async function reorderTaxonomyCategories(orderedIds: string[]) {
@@ -1569,6 +1634,7 @@ export async function reorderTaxonomyCategories(orderedIds: string[]) {
       })
     )
   );
+  invalidateCrmProductTaxonomyTags();
   return { success: true };
 }
 
@@ -1587,6 +1653,7 @@ export async function toggleDefaultTaxonomyCategory(
     data: { isDefault: nextVal },
   });
 
+  invalidateCrmProductTaxonomyTags();
   return { success: true, id, isDefault: nextVal };
 }
 
@@ -1597,6 +1664,7 @@ export async function clearAllDefaultCategories(): Promise<{ success: boolean }>
     data: { isDefault: false },
   });
 
+  invalidateCrmProductTaxonomyTags();
   return { success: true };
 }
 
@@ -1610,6 +1678,7 @@ export async function setDefaultTaxonomyCategory(
     await prisma.productCategory.updateMany({
       data: { isDefault: false },
     });
+    invalidateCrmProductTaxonomyTags();
     return { success: true, defaultId: null };
   }
 
@@ -1622,6 +1691,7 @@ export async function setDefaultTaxonomyCategory(
     data: { isDefault: nextVal },
   });
 
+  invalidateCrmProductTaxonomyTags();
   return { success: true, defaultId: nextVal ? id : null };
 }
 
@@ -1634,6 +1704,7 @@ export async function createTaxonomyBrand(name: string) {
   const created = await prisma.productBrand.create({
     data: { name: trimmed, order: (last?.order ?? -1) + 1 },
   });
+  invalidateCrmProductTaxonomyTags();
   return created;
 }
 
@@ -1654,12 +1725,15 @@ export async function updateTaxonomyBrand(id: string, name: string) {
     data: { brand: trimmed },
   });
 
+  invalidateCrmProductTaxonomyTags();
   return updated;
 }
 
 export async function deleteTaxonomyBrand(id: string) {
   const session = await requireProductAccess();
-  return prisma.productBrand.delete({ where: { id } });
+  const deleted = await prisma.productBrand.delete({ where: { id } });
+  invalidateCrmProductTaxonomyTags();
+  return deleted;
 }
 
 export async function reorderTaxonomyBrands(orderedIds: string[]) {
@@ -1673,6 +1747,7 @@ export async function reorderTaxonomyBrands(orderedIds: string[]) {
       })
     )
   );
+  invalidateCrmProductTaxonomyTags();
   return { success: true };
 }
 
@@ -1691,6 +1766,7 @@ export async function toggleDefaultTaxonomyBrand(
     data: { isDefault: nextVal },
   });
 
+  invalidateCrmProductTaxonomyTags();
   return { success: true, id, isDefault: nextVal };
 }
 
@@ -1701,6 +1777,7 @@ export async function clearAllDefaultBrands(): Promise<{ success: boolean }> {
     data: { isDefault: false },
   });
 
+  invalidateCrmProductTaxonomyTags();
   return { success: true };
 }
 
@@ -1714,6 +1791,7 @@ export async function setDefaultTaxonomyBrand(
     await prisma.productBrand.updateMany({
       data: { isDefault: false },
     });
+    invalidateCrmProductTaxonomyTags();
     return { success: true, defaultId: null };
   }
 
@@ -1726,6 +1804,7 @@ export async function setDefaultTaxonomyBrand(
     data: { isDefault: nextVal },
   });
 
+  invalidateCrmProductTaxonomyTags();
   return { success: true, defaultId: nextVal ? id : null };
 }
 
@@ -1749,6 +1828,7 @@ export async function reorderProductVariants(
     data: { updatedAt: new Date() },
   });
 
+  invalidateCrmProductListTags();
   return { success: true, productId };
 }
 

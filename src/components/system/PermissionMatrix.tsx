@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { batchUpdatePermissions, toggleMenuLock, syncMenuRegistry } from "@/lib/actions/permission";
 import { Check, Loader2, ChevronLeft, ChevronRight, Save, Lock, Unlock, RefreshCw } from "lucide-react";
 import { useDialog } from "@/providers/DialogProvider";
@@ -55,17 +55,44 @@ export function PermissionMatrix({ initialDepartments, menus }: PermissionMatrix
   const [isSaving, setIsSaving] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
 
-  const mainMenus = menuList.filter(m => m.level === 1);
-  const subMenus = menuList.filter(m => m.level === 2);
-  const rightMenus = menuList.filter(m => m.level === 3);
+  const { mainMenus, subMenus, rightMenus, menuById, menuByKey, childrenByParentKey } = useMemo(() => {
+    const main: MenuItem[] = [];
+    const sub: MenuItem[] = [];
+    const right: MenuItem[] = [];
+    const byId = new Map<string, MenuItem>();
+    const byKey = new Map<string, MenuItem>();
+    const byParent = new Map<string, MenuItem[]>();
+
+    for (const m of menuList) {
+      byId.set(m.id, m);
+      byKey.set(m.key, m);
+      if (m.level === 1) main.push(m);
+      else if (m.level === 2) sub.push(m);
+      else if (m.level === 3) right.push(m);
+      if (m.parentKey) {
+        const list = byParent.get(m.parentKey);
+        if (list) list.push(m);
+        else byParent.set(m.parentKey, [m]);
+      }
+    }
+
+    return {
+      mainMenus: main,
+      subMenus: sub,
+      rightMenus: right,
+      menuById: byId,
+      menuByKey: byKey,
+      childrenByParentKey: byParent,
+    };
+  }, [menuList]);
 
   const getSubMenuRowSpan = (subMenuKey: string) => {
-    const sideCount = rightMenus.filter(r => r.parentKey === subMenuKey).length;
+    const sideCount = (childrenByParentKey.get(subMenuKey) || []).filter((r) => r.level === 3).length;
     return 1 + sideCount; 
   };
 
   const getMainMenuRowSpan = (mainMenuKey: string) => {
-    const subs = subMenus.filter(s => s.parentKey === mainMenuKey);
+    const subs = (childrenByParentKey.get(mainMenuKey) || []).filter((s) => s.level === 2);
     let count = 0;
     for (const sub of subs) {
       count += getSubMenuRowSpan(sub.key);
@@ -74,9 +101,9 @@ export function PermissionMatrix({ initialDepartments, menus }: PermissionMatrix
   };
 
   const isChecked = (deptId: string, menuId: string) => {
-    const menu = menus.find(m => m.id === menuId);
+    const menu = menuById.get(menuId);
     if (menu && menu.level === 3 && menu.isLocked && menu.parentKey) {
-      const parent = menus.find(p => p.key === menu.parentKey);
+      const parent = menuByKey.get(menu.parentKey);
       if (parent) {
         return !!localPermissions[deptId]?.[parent.id];
       }
@@ -87,43 +114,40 @@ export function PermissionMatrix({ initialDepartments, menus }: PermissionMatrix
   const handleToggle = (deptId: string, menuId: string, currentState: boolean) => {
     const newValue = !currentState;
     setLocalPermissions(prev => {
-      const next = JSON.parse(JSON.stringify(prev));
-      if (!next[deptId]) next[deptId] = {};
-      next[deptId][menuId] = newValue;
-      
-      const menu = menus.find(m => m.id === menuId);
-      if (!menu) return next;
+      const nextDept = { ...(prev[deptId] || {}), [menuId]: newValue };
+      const menu = menuById.get(menuId);
+      if (!menu) return { ...prev, [deptId]: nextDept };
 
       if (newValue) {
         if (menu.parentKey) {
-          const parent = menus.find(m => m.key === menu.parentKey);
-          if (parent) next[deptId][parent.id] = true;
+          const parent = menuByKey.get(menu.parentKey);
+          if (parent) nextDept[parent.id] = true;
         }
         if (menu.level === 2) {
-          const children = menus.filter(m => m.parentKey === menu.key);
+          const children = childrenByParentKey.get(menu.key) || [];
           children.forEach(child => {
-            next[deptId][child.id] = true;
+            nextDept[child.id] = true;
           });
         }
         if (menu.key === "pipeline.information") {
-          const productMenu = menus.find(m => m.key === "product");
+          const productMenu = menuByKey.get("product");
           if (productMenu) {
-            next[deptId][productMenu.id] = true;
+            nextDept[productMenu.id] = true;
             if (productMenu.parentKey) {
-              const productParent = menus.find(m => m.key === productMenu.parentKey);
-              if (productParent) next[deptId][productParent.id] = true;
+              const productParent = menuByKey.get(productMenu.parentKey);
+              if (productParent) nextDept[productParent.id] = true;
             }
           }
         }
       } else {
         if (menu.level === 2) {
-          const children = menus.filter(m => m.parentKey === menu.key);
+          const children = childrenByParentKey.get(menu.key) || [];
           children.forEach(child => {
-            next[deptId][child.id] = false;
+            nextDept[child.id] = false;
           });
         }
       }
-      return next;
+      return { ...prev, [deptId]: nextDept };
     });
     setHasChanges(true);
   };

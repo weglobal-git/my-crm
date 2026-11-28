@@ -1,4 +1,5 @@
-import { NextAuthOptions } from "next-auth"
+import { cache } from "react"
+import { getServerSession, NextAuthOptions } from "next-auth"
 import GoogleProvider from "next-auth/providers/google"
 import CredentialsProvider from "next-auth/providers/credentials"
 import { PrismaAdapter } from "@auth/prisma-adapter"
@@ -108,7 +109,19 @@ export const authOptions: NextAuthOptions = {
         if (dbUser === undefined) {
           dbUser = await prisma.user.findUnique({
             where: { id: token.sub },
-            include: { departments: true }
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              role: true,
+              image: true,
+              departments: {
+                select: {
+                  id: true,
+                  name: true,
+                },
+              },
+            },
           });
           authUserSessionCache.set(token.sub, {
             expiresAt: now + AUTH_USER_CACHE_TTL_MS,
@@ -160,3 +173,12 @@ export const authOptions: NextAuthOptions = {
     }
   }
 }
+
+/**
+ * Per-request deduplicated session reader (`React.cache`).
+ * Prevents RootLayout + Page + nested server helpers from running JWT decoding
+ * and auth callbacks repeatedly within the same HTTP request.
+ */
+export const getCachedServerSession = cache(async () => {
+  return getServerSession(authOptions);
+});

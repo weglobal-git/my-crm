@@ -2,20 +2,23 @@
 
 import prisma from "@/lib/prisma";
 import { Role } from "@prisma/client";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession, invalidateAuthUserCache } from "@/lib/auth";
 import { revalidatePath } from "next/cache";
 import { invalidatePermissionCache } from "@/lib/actions/permission";
+import {
+  invalidateCrmPipelineMetaTags,
+  invalidateCrmUsersDirectoryTags,
+} from "@/lib/cache/crm-cache";
 
 async function checkAdmin() {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user || session.user.role !== "ADMIN") {
     throw new Error("Unauthorized. Only ADMIN can perform this action.");
   }
 }
 
 export async function getUsers() {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user || session.user.role !== "ADMIN") {
     throw new Error("Unauthorized.");
   }
@@ -26,7 +29,7 @@ export async function getUsers() {
 }
 
 export async function getDepartments() {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user) {
     throw new Error("Unauthorized.");
   }
@@ -41,6 +44,10 @@ export async function updateUserRole(userId: string, newRole: Role) {
     where: { id: userId },
     data: { role: newRole }
   });
+  invalidateAuthUserCache(userId);
+  await invalidatePermissionCache(userId);
+  invalidateCrmUsersDirectoryTags();
+  invalidateCrmPipelineMetaTags();
   revalidatePath("/user");
   return user;
 }
@@ -55,6 +62,10 @@ export async function updateUserDepartments(userId: string, departmentIds: strin
       }
     }
   });
+  invalidateAuthUserCache(userId);
+  await invalidatePermissionCache(userId);
+  invalidateCrmUsersDirectoryTags();
+  invalidateCrmPipelineMetaTags();
   revalidatePath("/user");
   return user;
 }
@@ -66,6 +77,8 @@ export async function createDepartment(name: string) {
   const dept = await prisma.department.create({
     data: { name: name.trim() }
   });
+  await invalidatePermissionCache();
+  invalidateCrmPipelineMetaTags();
   revalidatePath("/user");
   return dept;
 }
@@ -123,6 +136,8 @@ export async function deleteDepartment(id: string) {
 
   await prisma.department.delete({ where: { id } });
   await invalidatePermissionCache();
+  invalidateCrmPipelineMetaTags();
+  invalidateCrmUsersDirectoryTags();
   revalidatePath("/system");
   return true;
 }
@@ -165,6 +180,7 @@ export async function createUser(data: { name: string, email: string, role: Role
     }
   });
   
+  invalidateCrmUsersDirectoryTags();
   revalidatePath("/system");
   return user;
 }
@@ -214,6 +230,8 @@ export async function updateUserDetails(userId: string, name: string, email: str
     });
   }
   
+  invalidateAuthUserCache(userId);
+  invalidateCrmUsersDirectoryTags();
   revalidatePath("/system");
   return user;
 }
@@ -228,13 +246,15 @@ export async function updateDepartmentName(id: string, name: string) {
   });
   
   await invalidatePermissionCache();
+  invalidateCrmPipelineMetaTags();
+  invalidateCrmUsersDirectoryTags();
   revalidatePath("/system");
   return dept;
 }
 
 export async function deleteUser(userId: string) {
   await checkAdmin();
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   
   if (session?.user?.id === userId) {
     throw new Error("You cannot delete your own account.");
@@ -249,6 +269,9 @@ export async function deleteUser(userId: string) {
     where: { id: userId }
   });
   
+  invalidateAuthUserCache(userId);
+  await invalidatePermissionCache(userId);
+  invalidateCrmUsersDirectoryTags();
   revalidatePath("/system");
   return { success: true };
 }

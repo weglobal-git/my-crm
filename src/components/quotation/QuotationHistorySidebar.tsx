@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { QuoteStatus } from "@prisma/client";
 import {
   ChevronRight,
   FileText,
@@ -32,22 +31,6 @@ interface QuotationHistorySidebarProps {
   onSelectDocument: (id: string) => void;
   onRefresh: () => void;
 }
-
-const STATUS_DOT_CLASS: Record<QuoteStatus, string> = {
-  [QuoteStatus.DRAFT]: "bg-slate-500",
-  [QuoteStatus.SENT]: "bg-sky-400",
-  [QuoteStatus.APPROVED]: "bg-[#C7F33C]",
-  [QuoteStatus.REJECTED]: "bg-red-400",
-  [QuoteStatus.INVOICED]: "bg-emerald-400",
-};
-
-const STATUS_LABEL: Record<QuoteStatus, string> = {
-  [QuoteStatus.DRAFT]: "Draft",
-  [QuoteStatus.SENT]: "Sent",
-  [QuoteStatus.APPROVED]: "Approved",
-  [QuoteStatus.REJECTED]: "Rejected",
-  [QuoteStatus.INVOICED]: "Invoiced",
-};
 
 export function QuotationHistorySidebar({
   quotations,
@@ -248,11 +231,12 @@ export function QuotationHistorySidebar({
                           <div className="flex items-center justify-between gap-1.5 min-w-0">
                             <div className="flex items-center gap-1.5 min-w-0">
                               {isDocLoading ? (
-                                <Loader2 className="w-2.5 h-2.5 animate-spin text-[#C7F33C] shrink-0" />
+                                <Loader2 className="w-3 h-3 animate-spin text-[#C7F33C] shrink-0" />
                               ) : (
-                                <span
-                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${STATUS_DOT_CLASS[doc.status]}`}
-                                  title={STATUS_LABEL[doc.status]}
+                                <FileText
+                                  className={`w-3 h-3 shrink-0 ${
+                                    isSelected ? "text-[#C7F33C]" : "text-slate-500"
+                                  }`}
                                 />
                               )}
                               <span
@@ -271,7 +255,7 @@ export function QuotationHistorySidebar({
                             )}
                           </div>
 
-                          <div className="flex items-center justify-between gap-2 pl-3 text-[10px] text-slate-500">
+                          <div className="flex items-center justify-between gap-2 pl-4.5 text-[10px] text-slate-500">
                             <span className="truncate">{dateLabel}</span>
                             {doc.documentType !== "PACKING_LIST" && doc.totalAmount > 0 && (
                               <span className="tabular-nums text-slate-400 shrink-0">

@@ -1,8 +1,7 @@
 "use server";
 
 import crypto from "crypto";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 import {
   getLineConfig,
@@ -24,7 +23,7 @@ async function requireAuthenticatedUserId(): Promise<{
   id: string;
   name: string;
 }> {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user?.id) {
     throw new Error("Unauthorized");
   }

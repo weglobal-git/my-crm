@@ -1,6 +1,5 @@
 import { redirect } from "next/navigation";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession } from "@/lib/auth";
 import { getUserVisibleMenuKeys } from "@/lib/actions/permission";
 import { getDashboardSalesSnapshot, resolveDashboardSectionAccess } from "@/lib/dashboard/dashboard-data";
 import { DashboardOverviewView } from "@/components/dashboard/DashboardOverviewView";
@@ -19,7 +18,7 @@ export default async function DashboardOverviewPage({
     account?: string | string[];
   }>;
 }) {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user?.id) redirect("/");
 
   const isAdmin = session.user.role === "ADMIN";

@@ -1,7 +1,6 @@
 "use server";
 
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession } from "@/lib/auth";
 import { aiGateway } from "@/lib/ai/gateway";
 import { GoogleGeminiAdapter } from "@/lib/ai/adapters/gemini";
 import prisma from "@/lib/prisma";
@@ -12,7 +11,7 @@ const FEATURE_FLAG_AI_ADMIN = process.env.FEATURE_FLAG_AI_ADMIN === "true";
 aiGateway.registerAdapter("GOOGLE_GEMINI", new GoogleGeminiAdapter());
 
 async function checkAdminAuth() {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   
   if (!session || !session.user) {
     throw new Error("Unauthorized: Please log in.");
@@ -68,17 +67,23 @@ export async function getSystemAiStats() {
 
   let budgetLimit = 1.00;
   try {
-    const globalLimitRow = await prisma.systemConfig.findUnique({ where: { id: "ai_budget_limit" } });
-    if (globalLimitRow?.googleRefreshToken) {
-      const parsed = JSON.parse(globalLimitRow.googleRefreshToken);
-      if (typeof parsed.limitUsd === "number") budgetLimit = parsed.limitUsd;
-    }
-  } catch {}
+    const rows = await prisma.systemConfig.findMany({
+      where: { id: { in: ["ai_budget_limit", configId] } },
+      select: { id: true, googleRefreshToken: true },
+    });
+    const rowMap = new Map(rows.map((r) => [r.id, r.googleRefreshToken]));
 
-  try {
-    const existing = await prisma.systemConfig.findUnique({ where: { id: configId } });
-    if (existing?.googleRefreshToken) {
-      const data = JSON.parse(existing.googleRefreshToken);
+    const globalLimitRaw = rowMap.get("ai_budget_limit");
+    if (globalLimitRaw) {
+      try {
+        const parsed = JSON.parse(globalLimitRaw);
+        if (typeof parsed.limitUsd === "number") budgetLimit = parsed.limitUsd;
+      } catch {}
+    }
+
+    const usageRaw = rowMap.get(configId);
+    if (usageRaw) {
+      const data = JSON.parse(usageRaw);
       return {
         enabled: true,
         degraded: false,

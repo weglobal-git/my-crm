@@ -25,7 +25,8 @@ export interface ProductAiQuickQuoteDrawerProps {
   ) => void;
   onOpenBlankBuilder: () => void;
   onOpenHistoryDocument: (doc: QuotationListItemDTO) => void;
-  onRequoteHistoryDocument: (
+  onEditHistoryDocument: (doc: QuotationListItemDTO) => void;
+  onDuplicateHistoryDocument: (
     doc: QuotationListItemDTO,
     overrideDocType?: QuotationDocumentType
   ) => void;
@@ -37,7 +38,8 @@ export function ProductAiQuickQuoteDrawer({
   onApplyAiItems,
   onOpenBlankBuilder,
   onOpenHistoryDocument,
-  onRequoteHistoryDocument,
+  onEditHistoryDocument,
+  onDuplicateHistoryDocument,
 }: ProductAiQuickQuoteDrawerProps) {
   const [subTab, setSubTab] = useState<"builder" | "history">("builder");
   const [showMemory, setShowMemory] = useState(false);
@@ -167,9 +169,13 @@ export function ProductAiQuickQuoteDrawer({
               onClose();
               onOpenHistoryDocument(doc);
             }}
-            onRequoteDocument={(doc, docType) => {
+            onEditDocument={(doc) => {
               onClose();
-              onRequoteHistoryDocument(doc, docType);
+              onEditHistoryDocument(doc);
+            }}
+            onDuplicateDocument={(doc, docType) => {
+              onClose();
+              onDuplicateHistoryDocument(doc, docType);
             }}
             onRefresh={() => void loadHistory(true)}
             onOpenBlankBuilder={() => {

@@ -25,6 +25,7 @@ export const AccountCardRow = memo(function AccountCardRow({
   onOpenAISummary,
 }: AccountCardRowProps) {
   const [hoverRating, setHoverRating] = useState<number | null>(null);
+  const [isStarPickerOpen, setIsStarPickerOpen] = useState(false);
   const isCompact = cardDensity === "compact";
 
   const displayName = account.displayName?.trim() || account.name;
@@ -66,7 +67,7 @@ export const AccountCardRow = memo(function AccountCardRow({
         onKeyDown={handleKeyDown}
         onPointerEnter={() => onIntent?.(account.id)}
         onFocus={() => onIntent?.(account.id)}
-        className="group/row w-full text-left transition-colors duration-100 cursor-pointer select-none px-3 py-1.5 flex items-center min-h-[36px] border-b border-[#3A3B3C]/60 hover:bg-[#3A3B3C]/45 text-slate-100"
+        className="group/row w-full text-left transition-colors duration-100 cursor-pointer select-none px-3 py-1.5 flex items-center min-h-[36px] border-b border-[#3A3B3C]/60 hover:bg-[#3A3B3C]/45 text-slate-100 [content-visibility:auto] [contain-intrinsic-size:auto_37px]"
       >
         {/* Desktop Single-Line Flat Layout */}
         <div className="hidden sm:grid grid-cols-[92px_minmax(0,1fr)_124px_104px_100px] gap-3 items-center w-full">
@@ -108,70 +109,82 @@ export const AccountCardRow = memo(function AccountCardRow({
             )}
           </div>
 
-          {/* Col 3: Compact Star Rating (★ 4 calm default -> 5 interactive stars on hover/focus) */}
+          {/* Col 3: Compact Star Rating (★ 4 calm default -> 5 interactive stars mounted on hover/focus) */}
           <div
-            className="group/stars w-[124px] shrink-0 flex items-center h-6"
+            tabIndex={0}
+            className="w-[124px] shrink-0 flex items-center h-6 focus:outline-none"
             onClick={(e) => e.stopPropagation()}
-            onMouseLeave={() => setHoverRating(null)}
+            onMouseEnter={() => setIsStarPickerOpen(true)}
+            onMouseLeave={() => {
+              setHoverRating(null);
+              setIsStarPickerOpen(false);
+            }}
+            onFocus={() => setIsStarPickerOpen(true)}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setHoverRating(null);
+                setIsStarPickerOpen(false);
+              }
+            }}
             title={
               currentRating > 0
                 ? `Rated ${currentRating}/5 — Hover to change rating`
                 : "Unrated — Hover to rate"
             }
           >
-            {/* Default calm display */}
-            <div className="flex group-hover/stars:hidden group-focus-within/stars:hidden items-center gap-1 tabular-nums">
-              <Star
-                className={`w-3 h-3 shrink-0 ${
-                  currentRating > 0
-                    ? "fill-amber-400 text-amber-400"
-                    : "text-slate-600 fill-transparent"
-                }`}
-              />
-              <span
-                className={`text-xs ${
-                  currentRating > 0
-                    ? "font-semibold text-amber-400"
-                    : "font-normal text-slate-600"
-                }`}
-              >
-                {currentRating > 0 ? currentRating : "—"}
-              </span>
-            </div>
-
-            {/* Hover / Focus 5-star interactive picker */}
-            <div className="hidden group-hover/stars:flex group-focus-within/stars:flex items-center gap-1 tabular-nums">
-              <div className="flex items-center">
-                {[1, 2, 3, 4, 5].map((star) => {
-                  const isFilled = star <= effectiveRating;
-                  return (
-                    <button
-                      key={star}
-                      type="button"
-                      aria-label={`Rate ${star} star${star > 1 ? "s" : ""}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const nextRating = currentRating === star ? 0 : star;
-                        onRatingChange(account.id, nextRating);
-                      }}
-                      onMouseEnter={() => setHoverRating(star)}
-                      className="p-0.5 rounded transition-transform hover:scale-125 focus:outline-none cursor-pointer"
-                    >
-                      <Star
-                        className={`w-3 h-3 transition-colors ${
-                          isFilled
-                            ? "fill-amber-400 text-amber-400"
-                            : "text-slate-500 fill-transparent"
-                        }`}
-                      />
-                    </button>
-                  );
-                })}
+            {isStarPickerOpen ? (
+              <div className="flex items-center gap-1 tabular-nums">
+                <div className="flex items-center">
+                  {[1, 2, 3, 4, 5].map((star) => {
+                    const isFilled = star <= effectiveRating;
+                    return (
+                      <button
+                        key={star}
+                        type="button"
+                        aria-label={`Rate ${star} star${star > 1 ? "s" : ""}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const nextRating = currentRating === star ? 0 : star;
+                          onRatingChange(account.id, nextRating);
+                        }}
+                        onMouseEnter={() => setHoverRating(star)}
+                        className="p-0.5 rounded transition-transform hover:scale-125 focus:outline-none cursor-pointer"
+                      >
+                        <Star
+                          className={`w-3 h-3 transition-colors ${
+                            isFilled
+                              ? "fill-amber-400 text-amber-400"
+                              : "text-slate-500 fill-transparent"
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="text-xs font-bold min-w-[12px] text-amber-400">
+                  {effectiveRating}
+                </span>
               </div>
-              <span className="text-xs font-bold min-w-[12px] text-amber-400">
-                {effectiveRating}
-              </span>
-            </div>
+            ) : (
+              <div className="flex items-center gap-1 tabular-nums">
+                <Star
+                  className={`w-3 h-3 shrink-0 ${
+                    currentRating > 0
+                      ? "fill-amber-400 text-amber-400"
+                      : "text-slate-600 fill-transparent"
+                  }`}
+                />
+                <span
+                  className={`text-xs ${
+                    currentRating > 0
+                      ? "font-semibold text-amber-400"
+                      : "font-normal text-slate-600"
+                  }`}
+                >
+                  {currentRating > 0 ? currentRating : "—"}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Col 4: Account Type */}
@@ -245,7 +258,7 @@ export const AccountCardRow = memo(function AccountCardRow({
       onKeyDown={handleKeyDown}
       onPointerEnter={() => onIntent?.(account.id)}
       onFocus={() => onIntent?.(account.id)}
-      className="group w-full text-left rounded-xl transition-colors duration-150 cursor-pointer select-none px-4 py-2 mb-2 flex items-center min-h-[56px] border border-transparent bg-[#3A3B3C] hover:bg-[#444648] text-slate-100"
+      className="group w-full text-left rounded-xl transition-colors duration-150 cursor-pointer select-none px-4 py-2 mb-2 flex items-center min-h-[56px] border border-transparent bg-[#3A3B3C] hover:bg-[#444648] text-slate-100 [content-visibility:auto] [contain-intrinsic-size:auto_64px]"
     >
       {/* Desktop Standard Card Layout (Matches ProductCardRow Standard card) */}
       <div className="hidden sm:grid grid-cols-[72px_minmax(0,1fr)_170px_120px_100px] gap-4 items-center w-full">

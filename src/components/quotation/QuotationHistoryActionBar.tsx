@@ -1,10 +1,10 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { QuoteStatus } from "@prisma/client";
 import {
   Check,
   CopyPlus,
+  Edit3,
   FileText,
   Link2,
   Loader2,
@@ -16,38 +16,28 @@ import {
   QuotationDocumentType,
 } from "@/lib/quotation/quotation-dto";
 import { syncQuotationPricesToCompanyPrice } from "@/lib/actions/quotation";
-import { FlatSelect } from "@/components/ui/FormControls";
 
 interface QuotationHistoryActionBarProps {
   quotation: QuotationDetailDTO;
   canDelete: boolean;
-  isRequoting: boolean;
+  isLoadingAction: boolean;
   isDeleting: boolean;
-  onStatusChange: (id: string, nextStatus: QuoteStatus) => Promise<void>;
-  onRequote: (id: string, overrideDocType?: QuotationDocumentType) => void;
+  onEdit: (id: string) => void;
+  onDuplicate: (id: string, overrideDocType?: QuotationDocumentType) => void;
   onOpenLinkedDocument: (id: string) => void;
   onDelete: (id: string) => Promise<void>;
 }
 
-const STATUS_OPTIONS: Array<{ value: QuoteStatus; label: string }> = [
-  { value: QuoteStatus.DRAFT, label: "Draft" },
-  { value: QuoteStatus.SENT, label: "Sent" },
-  { value: QuoteStatus.APPROVED, label: "Approved" },
-  { value: QuoteStatus.REJECTED, label: "Rejected" },
-  { value: QuoteStatus.INVOICED, label: "Invoiced" },
-];
-
 export function QuotationHistoryActionBar({
   quotation,
   canDelete,
-  isRequoting,
+  isLoadingAction,
   isDeleting,
-  onStatusChange,
-  onRequote,
+  onEdit,
+  onDuplicate,
   onOpenLinkedDocument,
   onDelete,
 }: QuotationHistoryActionBarProps) {
-  const [updatingStatus, setUpdatingStatus] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [isSyncingPrices, setIsSyncingPrices] = useState(false);
   const [syncResult, setSyncResult] = useState<{ syncedCount: number } | null>(null);
@@ -66,16 +56,6 @@ export function QuotationHistoryActionBar({
       ),
     [quotation.items]
   );
-
-  const handleStatusSelect = async (next: QuoteStatus) => {
-    if (next === quotation.status || updatingStatus) return;
-    setUpdatingStatus(true);
-    try {
-      await onStatusChange(quotation.id, next);
-    } finally {
-      setUpdatingStatus(false);
-    }
-  };
 
   const handleSyncPrices = async () => {
     if (isSyncingPrices || !hasSyncableFgPrices) return;
@@ -98,24 +78,14 @@ export function QuotationHistoryActionBar({
   return (
     <div className="w-full max-w-[820px] mb-3.5 space-y-1.5 print-hidden">
       <div className="px-3 py-2 rounded-xl bg-[#202123] flex flex-wrap items-center justify-between gap-2">
-        {/* Left: Status + Linked QT <-> INV references */}
+        {/* Left: Document identity + Linked QT <-> INV references */}
         <div className="flex items-center gap-2 flex-wrap min-w-0">
           <span className="font-mono text-xs font-semibold text-[#C7F33C]">
             {quotation.quoteNumber}
           </span>
-          <span className="text-[11px] text-slate-400 truncate max-w-[180px]">
+          <span className="text-[11px] text-slate-400 truncate max-w-[200px]">
             {quotation.companyName}
           </span>
-
-          <div className="w-[110px]">
-            <FlatSelect
-              value={quotation.status}
-              onChange={(val) => void handleStatusSelect(val as QuoteStatus)}
-              disabled={updatingStatus}
-              options={STATUS_OPTIONS}
-              className="py-1 text-[11px] bg-[#18191A] border-transparent hover:bg-[#2A2C2E]"
-            />
-          </div>
 
           {quotation.revisionOfId && quotation.revisionOfQuoteNumber && (
             <button
@@ -164,12 +134,12 @@ export function QuotationHistoryActionBar({
             quotation.documentType === "PROFORMA_INVOICE") && (
             <button
               type="button"
-              disabled={isRequoting}
-              onClick={() => onRequote(quotation.id, "INVOICE")}
+              disabled={isLoadingAction}
+              onClick={() => onDuplicate(quotation.id, "INVOICE")}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[11px] font-medium text-slate-200 hover:text-white cursor-pointer transition-colors disabled:opacity-50"
-              title="Create Invoice from this quotation in Builder"
+              title="Create Invoice from this document in Builder"
             >
-              {isRequoting ? (
+              {isLoadingAction ? (
                 <Loader2 className="w-3 h-3 animate-spin" />
               ) : (
                 <FileText className="w-3 h-3 text-[#C7F33C]" />
@@ -180,17 +150,32 @@ export function QuotationHistoryActionBar({
 
           <button
             type="button"
-            disabled={isRequoting}
-            onClick={() => onRequote(quotation.id)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#C7F33C]/15 hover:bg-[#C7F33C]/25 text-[11px] font-semibold text-[#C7F33C] cursor-pointer transition-colors disabled:opacity-50"
-            title="Open a copy of this document in Builder to edit or re-quote"
+            disabled={isLoadingAction}
+            onClick={() => onDuplicate(quotation.id)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-[11px] font-medium text-slate-200 hover:text-white cursor-pointer transition-colors disabled:opacity-50"
+            title="Duplicate as a new document with a new number"
           >
-            {isRequoting ? (
+            {isLoadingAction ? (
               <Loader2 className="w-3 h-3 animate-spin" />
             ) : (
-              <CopyPlus className="w-3 h-3" />
+              <CopyPlus className="w-3 h-3 text-slate-300" />
             )}
-            <span>Re-quote</span>
+            <span>Duplicate</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isLoadingAction}
+            onClick={() => onEdit(quotation.id)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#C7F33C]/15 hover:bg-[#C7F33C]/25 text-[11px] font-semibold text-[#C7F33C] cursor-pointer transition-colors disabled:opacity-50"
+            title="Edit this saved document in place (keeps original document number)"
+          >
+            {isLoadingAction ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Edit3 className="w-3 h-3" />
+            )}
+            <span>Edit</span>
           </button>
 
           {canDelete &&

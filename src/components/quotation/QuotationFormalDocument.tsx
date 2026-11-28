@@ -36,14 +36,18 @@ import {
   FREE_KEY_CHARGE_PRESETS,
   FreeKeyCategory,
   PriceComparisonResult,
+  QUOTATION_DELIVERY_TERM_PRESETS,
   QUOTATION_DOCUMENT_TYPE_META,
+  QUOTATION_PAYMENT_TERM_PRESETS,
   QuotationBankAccount,
   QuotationCurrency,
+  QuotationCustomerOptionDTO,
   QuotationCustomerSnapshot,
   QuotationDiscountType,
   QuotationDocumentType,
   QuotationLayoutOptions,
   QuotationSalesRepOptionDTO,
+  SB_BANK_ACCOUNTS,
   SB_DOCUMENT_COMPANY_INFO,
   SB_PRODUCT_CATEGORY_LINKS,
   formatQuotationMoney,
@@ -115,6 +119,8 @@ export interface FormalDocumentData {
   selectedSalesOwnerId?: string | null;
   salesRepOptions?: QuotationSalesRepOptionDTO[];
   customer: QuotationCustomerSnapshot | null;
+  customerOptions?: QuotationCustomerOptionDTO[];
+  isLoadingCustomers?: boolean;
   selectedContactId?: string | null;
   contactOptions?: FormalDocumentContactOption[];
   isCustomerInfoModifiedFromCrm?: boolean;
@@ -153,6 +159,7 @@ export interface FormalDocumentEditHandlers {
   onChangeShippedFrom?: (val: string) => void;
   onChangeShippedTo?: (val: string) => void;
   onSelectSalesOwnerId?: (userId: string) => void;
+  onSelectCustomer?: (customer: QuotationCustomerOptionDTO | null) => void;
   onRequestChangeCompany?: () => void;
   onSelectContactId?: (contactId: string | null) => void;
   onResetCustomerFieldsToCrm?: () => void;
@@ -1237,7 +1244,63 @@ export function QuotationFormalDocument({
 
           <div className="flex items-center gap-1.5">
             <span className="font-bold text-black shrink-0">Company:</span>
-            {editable && handlers?.onRequestChangeCompany ? (
+            {editable && handlers?.onSelectCustomer ? (
+              <>
+                <div className="print-hidden min-w-0 flex-1">
+                  <QuotationDocumentSelect
+                    ariaLabel="Company Account"
+                    searchable
+                    searchPlaceholder="Search CRM company account..."
+                    emptyText={
+                      data.isLoadingCustomers
+                        ? "Loading accounts..."
+                        : "No matching company account"
+                    }
+                    minMenuWidth={280}
+                    value={data.customer?.companyId || ""}
+                    options={(data.customerOptions || []).map((c) => {
+                      const label = c.displayName || c.name;
+                      const parts: string[] = [];
+                      if (c.country) parts.push(c.country);
+                      if (c.quoteCount > 0) {
+                        parts.push(
+                          `${c.quoteCount} past ${c.quoteCount === 1 ? "quote" : "quotes"}`
+                        );
+                      }
+                      return {
+                        value: c.id,
+                        label,
+                        sublabel: parts.join(" · ") || undefined,
+                      };
+                    })}
+                    onChange={(val) => {
+                      const found =
+                        (data.customerOptions || []).find((c) => c.id === val) || null;
+                      handlers.onSelectCustomer?.(found);
+                    }}
+                    renderTriggerLabel={() => (
+                      <span
+                        className={
+                          data.customer?.companyName
+                            ? "text-[#111827] font-medium"
+                            : "text-amber-700 font-semibold"
+                        }
+                      >
+                        {data.customer?.companyName ||
+                          (data.isLoadingCustomers
+                            ? "Loading accounts..."
+                            : "Select CRM Account...")}
+                      </span>
+                    )}
+                    triggerClassName={`${inlineFieldClass} text-[9.5px] leading-[1.35] max-w-full`}
+                    chevronClassName="w-2.5 h-2.5 text-[#00756B]"
+                  />
+                </div>
+                <span className="hidden print:inline text-[9.5px] leading-[1.35] text-black break-words">
+                  {data.customer?.companyName || ""}
+                </span>
+              </>
+            ) : editable && handlers?.onRequestChangeCompany ? (
               <>
                 <button
                   type="button"
@@ -1393,16 +1456,46 @@ export function QuotationFormalDocument({
             )}
           </div>
 
-          <div className="flex items-baseline gap-1.5">
+          <div className="flex items-center gap-1.5">
             <span className="font-bold text-black shrink-0">Term of Delivery:</span>
-            <InlinePrintText
-              value={data.termOfDelivery}
-              editable={Boolean(editable && handlers?.onChangeTermOfDelivery)}
-              onChange={(val) => handlers?.onChangeTermOfDelivery?.(val)}
-              placeholder="FACTORY EX-WORK"
-              textClassName="text-[9.5px] leading-[1.35] text-[#111827] print:text-black"
-              inputClassName="flex-1 min-w-0"
-            />
+            {editable && handlers?.onChangeTermOfDelivery ? (
+              <>
+                <div className="print-hidden min-w-0 flex-1">
+                  <QuotationDocumentSelect
+                    ariaLabel="Term of Delivery"
+                    minMenuWidth={200}
+                    value={data.termOfDelivery}
+                    options={[
+                      ...QUOTATION_DELIVERY_TERM_PRESETS.map((term) => ({
+                        value: term,
+                        label: term,
+                      })),
+                      ...(data.termOfDelivery &&
+                      !QUOTATION_DELIVERY_TERM_PRESETS.includes(
+                        data.termOfDelivery as (typeof QUOTATION_DELIVERY_TERM_PRESETS)[number]
+                      )
+                        ? [{ value: data.termOfDelivery, label: data.termOfDelivery }]
+                        : []),
+                    ]}
+                    onChange={(val) => handlers.onChangeTermOfDelivery?.(val)}
+                    renderTriggerLabel={() => (
+                      <span className="text-[#111827]">
+                        {data.termOfDelivery || "FACTORY EX-WORK"}
+                      </span>
+                    )}
+                    triggerClassName={`${inlineFieldClass} text-[9.5px] leading-[1.35] text-[#111827] max-w-full`}
+                    chevronClassName="w-2.5 h-2.5 text-slate-400"
+                  />
+                </div>
+                <span className="hidden print:inline text-[9.5px] leading-[1.35] text-black">
+                  {data.termOfDelivery}
+                </span>
+              </>
+            ) : (
+              <span className="text-[9.5px] leading-[1.35] text-[#111827] print:text-black">
+                {data.termOfDelivery}
+              </span>
+            )}
           </div>
 
           <div className="flex items-baseline gap-1.5">
@@ -1677,18 +1770,48 @@ export function QuotationFormalDocument({
               <div className="text-[10px] font-bold uppercase tracking-wide text-[#00756B]">
                 PAYMENT TERMS:
               </div>
-              <div className="flex items-baseline gap-1.5">
+              <div className="flex items-center gap-1.5">
                 <span className="font-bold text-black shrink-0">
                   Terms &amp; Condition:
                 </span>
-                <InlinePrintText
-                  value={data.paymentTerm}
-                  editable={Boolean(editable && handlers?.onChangePaymentTerm)}
-                  onChange={(val) => handlers?.onChangePaymentTerm?.(val)}
-                  placeholder="100% Before Loading"
-                  textClassName="text-[9.5px] leading-[1.35] text-[#111827] print:text-black placeholder:text-slate-400"
-                  inputClassName="flex-1 min-w-0"
-                />
+                {editable && handlers?.onChangePaymentTerm ? (
+                  <>
+                    <div className="print-hidden min-w-0 flex-1">
+                      <QuotationDocumentSelect
+                        ariaLabel="Payment Terms"
+                        minMenuWidth={240}
+                        value={data.paymentTerm}
+                        options={[
+                          ...QUOTATION_PAYMENT_TERM_PRESETS.map((preset) => ({
+                            value: preset,
+                            label: preset,
+                          })),
+                          ...(data.paymentTerm &&
+                          !QUOTATION_PAYMENT_TERM_PRESETS.includes(
+                            data.paymentTerm as (typeof QUOTATION_PAYMENT_TERM_PRESETS)[number]
+                          )
+                            ? [{ value: data.paymentTerm, label: data.paymentTerm }]
+                            : []),
+                        ]}
+                        onChange={(val) => handlers.onChangePaymentTerm?.(val)}
+                        renderTriggerLabel={() => (
+                          <span className="text-[#111827]">
+                            {data.paymentTerm || "100% Before Loading"}
+                          </span>
+                        )}
+                        triggerClassName={`${inlineFieldClass} text-[9.5px] leading-[1.35] text-[#111827] max-w-full`}
+                        chevronClassName="w-2.5 h-2.5 text-slate-400"
+                      />
+                    </div>
+                    <span className="hidden print:inline text-[9.5px] leading-[1.35] text-black">
+                      {data.paymentTerm}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-[9.5px] leading-[1.35] text-[#111827] print:text-black">
+                    {data.paymentTerm}
+                  </span>
+                )}
               </div>
             </div>
           )}
@@ -1698,11 +1821,43 @@ export function QuotationFormalDocument({
               <div className="text-[10px] font-bold uppercase tracking-wide text-[#00756B]">
                 BANK ACCOUNT INFORMATION:
               </div>
-              <div>
-                <span className="font-bold text-black">Account Name: </span>
-                <span className="text-[#111827] print:text-black">
-                  {data.bankAccount.accountName}
-                </span>
+              <div className="flex items-center gap-1.5">
+                <span className="font-bold text-black shrink-0">Account Name:</span>
+                {editable && handlers?.onSelectBankAccount ? (
+                  <>
+                    <div className="print-hidden min-w-0 flex-1">
+                      <QuotationDocumentSelect
+                        ariaLabel="Bank Account"
+                        title="Click to switch official SB Interlab bank account"
+                        minMenuWidth={280}
+                        value={data.bankAccount.id}
+                        options={SB_BANK_ACCOUNTS.map((bank) => ({
+                          value: bank.id,
+                          label: bank.shortLabel,
+                          sublabel: `${bank.accountName} · SWIFT: ${bank.swiftCode}`,
+                        }))}
+                        onChange={(val) => {
+                          const found = SB_BANK_ACCOUNTS.find((b) => b.id === val);
+                          if (found) handlers.onSelectBankAccount?.(found);
+                        }}
+                        renderTriggerLabel={() => (
+                          <span className="text-[#111827]">
+                            {data.bankAccount?.accountName}
+                          </span>
+                        )}
+                        triggerClassName={`${inlineFieldClass} text-[9.5px] leading-[1.35] text-[#111827] max-w-full`}
+                        chevronClassName="w-2.5 h-2.5 text-slate-400"
+                      />
+                    </div>
+                    <span className="hidden print:inline text-[9.5px] leading-[1.35] text-black">
+                      {data.bankAccount.accountName}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-[#111827] print:text-black">
+                    {data.bankAccount.accountName}
+                  </span>
+                )}
               </div>
               <div>
                 <span className="font-bold text-black">Account Number: </span>
@@ -1967,3 +2122,4 @@ export function QuotationFormalDocument({
     </div>
   );
 }
+ 

@@ -63,6 +63,10 @@ export async function dispatchDashboardInvalidation(
       const { invalidateLeaderboardCache } = await import('@/lib/dashboard/leaderboard-data');
       invalidateLeaderboardCache();
     }
+    if (input.resources.some((r) => r !== 'leaderboard')) {
+      const { invalidateDashboardSnapshotCache } = await import('@/lib/dashboard/dashboard-data');
+      invalidateDashboardSnapshotCache();
+    }
 
     const recipientIds = await resolveDashboardAudience();
     if (recipientIds.length === 0) return;

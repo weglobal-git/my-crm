@@ -481,5 +481,47 @@ describe('Catalog Print Variant Filtering & Header Print Contract', () => {
     assert.match(printModalSource, /@page\s*\{\s*size:\s*A4 portrait;\s*margin:\s*10mm 0;\s*\}/);
     assert.match(printModalSource, /#catalog-print-container\s*\{[\s\S]*?padding-left:\s*10mm !important;[\s\S]*?padding-right:\s*10mm !important;/);
   });
+
+  it('aligns Product Catalog header, title, page width, and typography with QuotationFormalDocument standard', () => {
+    const sbHeaderSource = readFileSync(
+      new URL('../../components/common/SBHeader.tsx', import.meta.url),
+      'utf8'
+    );
+    const printModalSource = readFileSync(
+      new URL('../../components/product/ProductCatalogPrintModal.tsx', import.meta.url),
+      'utf8'
+    );
+
+    // Official shared corporate header info from Quotation standard
+    assert.match(sbHeaderSource, /SB_DOCUMENT_COMPANY_INFO/);
+    assert.match(sbHeaderSource, /text-\[15px\]/);
+    assert.match(sbHeaderSource, /text-\[8\.5px\]/);
+    assert.match(sbHeaderSource, /h-8 sm:h-9/);
+
+    // Page width (820px), centered title "PRODUCT CATALOG", and standardized font scale
+    assert.match(printModalSource, /catalog-list-sheet w-full max-w-\[820px\] bg-white text-black rounded-xl px-6 py-4 sm:px-7 sm:py-5/);
+    assert.match(printModalSource, /catalog-page w-full max-w-\[820px\] bg-white text-black rounded-xl px-6 py-4 sm:px-7 sm:py-5/);
+    assert.match(printModalSource, /text-\[20px\] font-normal tracking-\[0\.14em\] uppercase text-black leading-tight[\s\S]*?PRODUCT CATALOG/);
+    assert.match(printModalSource, /text-\[10\.5px\] font-bold text-black leading-snug/);
+    assert.match(printModalSource, /text-\[8\.5px\] leading-\[1\.32\] text-\[#1F2937\] print:text-black/);
+  });
+
+  it('prevents circular state updates when switching between Catalog and Quotation with no preselected products', () => {
+    const printModalSource = readFileSync(
+      new URL('../../components/product/ProductCatalogPrintModal.tsx', import.meta.url),
+      'utf8'
+    );
+    const composerSource = readFileSync(
+      new URL('../../components/quotation/useFormalQuotationComposer.ts', import.meta.url),
+      'utf8'
+    );
+
+    assert.doesNotMatch(
+      printModalSource,
+      /useFormalQuotationComposer\(\{[\s\S]*?selectedProducts:\s*effectiveSelectedProducts/
+    );
+    assert.match(printModalSource, /setDynamicCatalogProductsIfChanged/);
+    assert.match(composerSource, /selectedProductIdsKey/);
+  });
 });
 

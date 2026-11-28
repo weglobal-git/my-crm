@@ -706,6 +706,11 @@ export function AccountFiltersDrawer({
   ...contentProps
 }: AccountFiltersDrawerProps) {
   const drawerRef = useRef<HTMLDivElement>(null);
+  const [hasOpened, setHasOpened] = useState(isOpen);
+
+  if (isOpen && !hasOpened) {
+    setHasOpened(true);
+  }
 
   useEffect(() => {
     if (!isOpen) return;
@@ -729,6 +734,10 @@ export function AccountFiltersDrawer({
       document.removeEventListener("keydown", handleKeyDown);
     };
   }, [isOpen, onClose]);
+
+  if (!hasOpened && !isOpen) {
+    return null;
+  }
 
   return (
     <>

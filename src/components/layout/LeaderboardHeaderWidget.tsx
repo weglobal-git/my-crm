@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useMemo, useEffect, useRef } from "react";
+import dynamic from "next/dynamic";
 import useSWR, { preload } from "swr";
 import { useSession } from "next-auth/react";
 import { Trophy } from "lucide-react";
@@ -15,7 +16,10 @@ import {
   getLeaderboardWinnerSummaryAction,
 } from "@/lib/actions/dashboard";
 import { getBangkokMonth, getBangkokYear } from "@/lib/dashboard/sales-overview";
-import { LeaderboardDrawer } from "./LeaderboardDrawer";
+
+const loadLeaderboardDrawer = () =>
+  import("./LeaderboardDrawer").then((mod) => mod.LeaderboardDrawer);
+const LeaderboardDrawer = dynamic(loadLeaderboardDrawer, { ssr: false });
 
 function getInitials(name: string): string {
   if (!name) return "?";
@@ -36,8 +40,27 @@ export function LeaderboardHeaderWidget() {
   const { canSee, isAdmin, isLoading: isPermissionsLoading } = usePermissions();
   const canViewLeaderboard = isAdmin || (!isPermissionsLoading && canSee("pipeline.activity"));
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [hasOpenedDrawer, setHasOpenedDrawer] = useState(false);
+  const [isWinnerFetchReady, setIsWinnerFetchReady] = useState(false);
   const [selectedDeptId, setSelectedDeptId] = useState<string | null>(null);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Defer navbar trophy badge fetch briefly after hydration so Cmd+R never lets a
+  // cold Leaderboard calculation contend with primary page render & notifications.
+  useEffect(() => {
+    if (isWinnerFetchReady) return;
+    const win = typeof window !== "undefined" ? window : null;
+    const ric = win && "requestIdleCallback" in win
+      ? (win as Window & { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number; cancelIdleCallback: (id: number) => void })
+      : null;
+
+    if (ric) {
+      const id = ric.requestIdleCallback(() => setIsWinnerFetchReady(true), { timeout: 350 });
+      return () => ric.cancelIdleCallback(id);
+    }
+    const timer = setTimeout(() => setIsWinnerFetchReady(true), 300);
+    return () => clearTimeout(timer);
+  }, [isWinnerFetchReady]);
 
   const currentMonth = getBangkokMonth();
   const currentYear = getBangkokYear();
@@ -67,7 +90,7 @@ export function LeaderboardHeaderWidget() {
   );
 
   const { data: winnerData, isLoading: isWidgetLoading, mutate: mutateWinner } = useSWR(
-    session?.user?.id && canViewLeaderboard ? winnerKey : null,
+    session?.user?.id && canViewLeaderboard && (isWinnerFetchReady || isDrawerOpen) ? winnerKey : null,
     async () => {
       return await getLeaderboardWinnerSummaryAction({
         departmentId: selectedDeptId,
@@ -138,6 +161,7 @@ export function LeaderboardHeaderWidget() {
     if (!session?.user?.id || isDrawerOpen) return;
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = setTimeout(() => {
+      void loadLeaderboardDrawer();
       void preload(drawerKey, () =>
         getDashboardLeaderboardAction({
           departmentId: selectedDeptId,
@@ -159,7 +183,10 @@ export function LeaderboardHeaderWidget() {
     <>
       <button
         type="button"
-        onClick={() => setIsDrawerOpen(true)}
+        onClick={() => {
+          setHasOpenedDrawer(true);
+          setIsDrawerOpen(true);
+        }}
         onMouseEnter={handleHoverStart}
         onMouseLeave={handleHoverEnd}
         className="group flex items-center p-1 rounded-full hover:bg-[#3A3B3C]/50 transition-colors cursor-pointer select-none text-left"
@@ -204,24 +231,26 @@ export function LeaderboardHeaderWidget() {
         )}
       </button>
 
-      {/* Slide-over Leaderboard Drawer */}
-      <LeaderboardDrawer
-        isOpen={isDrawerOpen}
-        onClose={() => setIsDrawerOpen(false)}
-        data={drawerData}
-        isLoading={isLoading}
-        error={error}
-        selectedDeptId={selectedDeptId ?? drawerData?.departmentId ?? null}
-        onSelectDepartment={(id) => setSelectedDeptId(id)}
-        currentMonth={currentMonth}
-        currentYear={currentYear}
-        selectedMonth={drawerMonth}
-        selectedYear={drawerYear}
-        onChangePeriod={(m, y) => {
-          setDrawerMonth(m);
-          setDrawerYear(y);
-        }}
-      />
+      {/* Slide-over Leaderboard Drawer (code-split & mounted only after first open) */}
+      {hasOpenedDrawer && (
+        <LeaderboardDrawer
+          isOpen={isDrawerOpen}
+          onClose={() => setIsDrawerOpen(false)}
+          data={drawerData}
+          isLoading={isLoading}
+          error={error}
+          selectedDeptId={selectedDeptId ?? drawerData?.departmentId ?? null}
+          onSelectDepartment={(id) => setSelectedDeptId(id)}
+          currentMonth={currentMonth}
+          currentYear={currentYear}
+          selectedMonth={drawerMonth}
+          selectedYear={drawerYear}
+          onChangePeriod={(m, y) => {
+            setDrawerMonth(m);
+            setDrawerYear(y);
+          }}
+        />
+      )}
     </>
   );
 }

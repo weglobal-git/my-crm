@@ -12,8 +12,9 @@ export default function CalendarLoading() {
             <div className="w-36 h-7 rounded-lg bg-[#3A3B3C]" />
           </div>
           <div className="flex items-center gap-2">
-            <div className="w-20 h-8 rounded-xl bg-[#3A3B3C] border border-[#4E4F50]/50" />
-            <div className="w-24 h-8 rounded-xl bg-[#4E4F50]" />
+            <div className="w-8 h-8 rounded-full bg-[#3A3B3C] border border-[#4E4F50]/50" />
+            <div className="w-8 h-8 rounded-full bg-[#3A3B3C] border border-[#4E4F50]/50" />
+            <div className="w-8 h-8 rounded-full bg-[#4E4F50]" />
           </div>
         </div>
 

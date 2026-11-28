@@ -15,10 +15,12 @@ export function ClientShell({
   children,
   initialVisibleKeys,
   initialDbMenus,
+  initialSessionUserId,
 }: { 
   children: ReactNode;
   initialVisibleKeys?: string[];
   initialDbMenus?: MenuDefinition[];
+  initialSessionUserId?: string | null;
 }) {
   const { data: session, status } = useSession();
 
@@ -57,6 +59,7 @@ export function ClientShell({
     <PermissionProvider 
       initialVisibleKeys={initialVisibleKeys}
       initialDbMenus={initialDbMenus}
+      initialSessionUserId={initialSessionUserId}
     >
       <SidebarProvider>
         {session && session.user && <Sidebar />}

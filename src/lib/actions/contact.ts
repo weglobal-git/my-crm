@@ -1,9 +1,14 @@
 "use server";
 
+import { cache } from "react";
 import prisma from "@/lib/prisma";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession } from "@/lib/auth";
 import { ContactType, ContactStatus, Role, Prisma, AddressType } from "@prisma/client";
+import {
+  CRM_CACHE_TAGS,
+  cachedQuery,
+  invalidateCrmContactFacetTags,
+} from "@/lib/cache/crm-cache";
 import { maskEmail, maskPhone } from "@/lib/contact-utils";
 import { safePusherTrigger } from "@/lib/pusher-server";
 import { normalizeCountryName } from "@/lib/data/countries";
@@ -68,7 +73,7 @@ export async function getContactActor(
   providedSession?: SessionLike
 ): Promise<ContactActor> {
   const session =
-    providedSession !== undefined ? providedSession : ((await getServerSession(authOptions)) as SessionLike);
+    providedSession !== undefined ? providedSession : ((await getCachedServerSession()) as SessionLike);
   if (!session?.user?.id && !session?.user?.email) {
     throw new Error("Unauthorized");
   }
@@ -260,98 +265,99 @@ export interface GetCompaniesParams {
   actor?: ContactActor;
 }
 
-let cachedCountries: { country: string; count: number }[] | null = null;
 let cachedCountryDbVariants = new Map<string, string[]>();
-let lastCountriesFetch = 0;
-const COUNTRIES_CACHE_TTL_MS = 5 * 60 * 1000; // 5-minute memory cache
+
+const getCompanyCountriesRequestCached = cache(async (): Promise<{ country: string; count: number }[]> => {
+  try {
+    const cachedPayload = await cachedQuery(
+      async () => {
+        const raw = await prisma.company.groupBy({
+          by: ["country"],
+          _count: { id: true },
+          where: {
+            country: {
+              not: null,
+            },
+          },
+          orderBy: {
+            _count: {
+              id: "desc",
+            },
+          },
+        });
+
+        const countMap = new Map<string, number>();
+        const variantsMap = new Map<string, Set<string>>();
+
+        for (const r of raw) {
+          if (!r.country || !r.country.trim()) continue;
+          const canonical = normalizeCountryName(r.country);
+          countMap.set(canonical, (countMap.get(canonical) || 0) + r._count.id);
+
+          const key = canonical.toUpperCase();
+          let s = variantsMap.get(key);
+          if (!s) {
+            s = new Set<string>();
+            variantsMap.set(key, s);
+          }
+          s.add(r.country.trim());
+          s.add(canonical);
+        }
+
+        const countries = Array.from(countMap.entries())
+          .map(([country, count]) => ({ country, count }))
+          .sort((a, b) => b.count - a.count);
+
+        const variantEntries = Array.from(variantsMap.entries()).map(([k, v]) => [k, Array.from(v)] as [string, string[]]);
+        return { countries, variantEntries };
+      },
+      ["crm-contact-countries-v1"],
+      { revalidate: 600, tags: [CRM_CACHE_TAGS.contactFacets] }
+    );
+
+    cachedCountryDbVariants = new Map(cachedPayload.variantEntries);
+    return cachedPayload.countries;
+  } catch (err) {
+    console.error("Failed to fetch company countries:", err);
+    return [];
+  }
+});
 
 export async function getCompanyCountries(): Promise<{ country: string; count: number }[]> {
   await requireContactPageActor();
-  const now = Date.now();
-  if (cachedCountries && now - lastCountriesFetch < COUNTRIES_CACHE_TTL_MS) {
-    return cachedCountries;
-  }
-  try {
-    const raw = await prisma.company.groupBy({
-      by: ["country"],
-      _count: { id: true },
-      where: {
-        country: {
-          not: null,
-        },
-      },
-      orderBy: {
-        _count: {
-          id: "desc",
-        },
-      },
-    });
-
-    const countMap = new Map<string, number>();
-    const variantsMap = new Map<string, Set<string>>();
-
-    for (const r of raw) {
-      if (!r.country || !r.country.trim()) continue;
-      const canonical = normalizeCountryName(r.country);
-      countMap.set(canonical, (countMap.get(canonical) || 0) + r._count.id);
-
-      const key = canonical.toUpperCase();
-      let s = variantsMap.get(key);
-      if (!s) {
-        s = new Set<string>();
-        variantsMap.set(key, s);
-      }
-      s.add(r.country.trim());
-      s.add(canonical);
-    }
-
-    const result = Array.from(countMap.entries())
-      .map(([country, count]) => ({ country, count }))
-      .sort((a, b) => b.count - a.count);
-
-    cachedCountryDbVariants = new Map(
-      Array.from(variantsMap.entries()).map(([k, v]) => [k, Array.from(v)])
-    );
-    cachedCountries = result;
-    lastCountriesFetch = now;
-    return result;
-  } catch (err) {
-    console.error("Failed to fetch company countries:", err);
-    return cachedCountries || [];
-  }
+  return getCompanyCountriesRequestCached();
 }
 
-let cachedTypes: { type: ContactType; count: number }[] | null = null;
-let lastTypesFetch = 0;
-const TYPES_CACHE_TTL_MS = 5 * 60 * 1000; // 5-minute memory cache
+const getCompanyTypesRequestCached = cache(async (): Promise<{ type: ContactType; count: number }[]> => {
+  try {
+    return await cachedQuery(
+      async () => {
+        const raw = await prisma.company.groupBy({
+          by: ["type"],
+          _count: { id: true },
+          orderBy: {
+            _count: {
+              id: "desc",
+            },
+          },
+        });
+
+        return raw
+          .filter((r) => r.type)
+          .map((r) => ({ type: r.type, count: r._count.id }));
+      },
+      ["crm-contact-types-v1"],
+      { revalidate: 600, tags: [CRM_CACHE_TAGS.contactFacets] }
+    );
+  } catch (err) {
+    console.error("Failed to fetch company types:", err);
+    return [];
+  }
+});
 
 export async function getCompanyTypes(): Promise<{ type: ContactType; count: number }[]> {
   await requireContactPageActor();
-  const now = Date.now();
-  if (cachedTypes && now - lastTypesFetch < TYPES_CACHE_TTL_MS) {
-    return cachedTypes;
-  }
-  try {
-    const raw = await prisma.company.groupBy({
-      by: ["type"],
-      _count: { id: true },
-      orderBy: {
-        _count: {
-          id: "desc",
-        },
-      },
-    });
-
-    const result = raw
-      .filter((r) => r.type)
-      .map((r) => ({ type: r.type, count: r._count.id }));
-    cachedTypes = result;
-    lastTypesFetch = now;
-    return result;
-  } catch (err) {
-    console.error("Failed to fetch company types:", err);
-    return cachedTypes || [];
-  }
+  return getCompanyTypesRequestCached();
 }
 
 let cachedStatusStats: { qualifiedCount: number; unqualifiedCount: number; totalCount: number } | null = null;
@@ -675,10 +681,7 @@ function invalidateInitialCompaniesCache(includeFacetMetadata = false) {
   cachedStatusStats = null;
   lastStatusStatsFetch = 0;
   if (includeFacetMetadata) {
-    cachedCountries = null;
-    lastCountriesFetch = 0;
-    cachedTypes = null;
-    lastTypesFetch = 0;
+    invalidateCrmContactFacetTags();
   }
 }
 

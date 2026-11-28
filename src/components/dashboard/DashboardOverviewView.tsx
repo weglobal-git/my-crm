@@ -1,12 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import type { DashboardSectionAccess, SalesOverviewSnapshot } from "@/lib/dashboard/sales-overview";
 import { WorkspaceLayout } from "@/components/layout/WorkspaceLayout";
 import { DashboardToolbar, type DashboardTab } from "./DashboardToolbar";
 import { SalesSummarySection } from "./SalesSummarySection";
-import { DashboardPrintReport, type PrintSections } from "./DashboardPrintReport";
+import type { PrintSections } from "./DashboardPrintReport";
 import { getBangkokMonth, getBangkokYear } from "@/lib/dashboard/sales-overview";
+
+const DashboardPrintReport = dynamic(
+  () => import("./DashboardPrintReport").then((mod) => mod.DashboardPrintReport),
+  { ssr: false }
+);
 
 import { useDashboardData, type DashboardFilterState } from "./useDashboardData";
 import type { ScopeActorInfo } from "@/lib/dashboard/dashboard-keys";

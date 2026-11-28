@@ -143,10 +143,9 @@ export default function ContactLoading() {
                       <SlidersHorizontal className="w-3.5 h-3.5" />
                     </div>
 
-                    {/* Add Account Button skeleton */}
-                    <div className="h-8 px-3.5 rounded-full text-xs font-bold bg-[#C7F33C] text-black flex items-center gap-1.5 shrink-0">
-                      <Plus className="w-3.5 h-3.5 text-black stroke-[2.5]" />
-                      <span>Add</span>
+                    {/* Add Account Button skeleton (icon-only circle) */}
+                    <div className="w-8 h-8 rounded-full bg-[#C7F33C] text-black flex items-center justify-center shrink-0">
+                      <Plus className="w-4 h-4 text-black stroke-[2.5]" />
                     </div>
                   </div>
                 </div>

@@ -1,8 +1,29 @@
 {
+  "regions": ["sin1"],
   "crons": [
     {
       "path": "/api/cron/archive",
       "schedule": "0 0 * * *"
     }
-  ]
+  ],
+  "functions": {
+    "src/app/api/**/*": {
+      "memory": 1792
+    },
+    "src/app/pipeline/page.tsx": {
+      "memory": 1792
+    },
+    "src/app/dashboard/overview/page.tsx": {
+      "memory": 1792
+    },
+    "src/app/calendar/page.tsx": {
+      "memory": 1792
+    },
+    "src/app/contact/page.tsx": {
+      "memory": 1792
+    },
+    "src/app/product/page.tsx": {
+      "memory": 1792
+    }
+  }
 }

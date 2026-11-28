@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from "react";
+import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { usePathname } from "next/navigation";
 
 export interface PageSearchConfig {
@@ -100,28 +100,41 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isSearchModalOpen, isMobileMenuOpen, isTabletSidebarOpen, isManageModalOpen]);
 
+  const contextValue = useMemo<SidebarContextType>(
+    () => ({
+      isTabletSidebarOpen,
+      setIsTabletSidebarOpen,
+      toggleTabletSidebar,
+      isSearchModalOpen,
+      setIsSearchModalOpen,
+      isMobileMenuOpen,
+      setIsMobileMenuOpen,
+      pageManageContent,
+      setPageManageContent,
+      isManageModalOpen,
+      setIsManageModalOpen,
+      hasActiveFilters,
+      setHasActiveFilters,
+      pageSearchConfig,
+      setPageSearchConfig,
+      columnNavConfig,
+      setColumnNavConfig,
+    }),
+    [
+      isTabletSidebarOpen,
+      toggleTabletSidebar,
+      isSearchModalOpen,
+      isMobileMenuOpen,
+      pageManageContent,
+      isManageModalOpen,
+      hasActiveFilters,
+      pageSearchConfig,
+      columnNavConfig,
+    ]
+  );
+
   return (
-    <SidebarContext.Provider
-      value={{
-        isTabletSidebarOpen,
-        setIsTabletSidebarOpen,
-        toggleTabletSidebar,
-        isSearchModalOpen,
-        setIsSearchModalOpen,
-        isMobileMenuOpen,
-        setIsMobileMenuOpen,
-        pageManageContent,
-        setPageManageContent,
-        isManageModalOpen,
-        setIsManageModalOpen,
-        hasActiveFilters,
-        setHasActiveFilters,
-        pageSearchConfig,
-        setPageSearchConfig,
-        columnNavConfig,
-        setColumnNavConfig,
-      }}
-    >
+    <SidebarContext.Provider value={contextValue}>
       {children}
     </SidebarContext.Provider>
   );

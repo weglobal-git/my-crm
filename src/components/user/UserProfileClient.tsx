@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from 'react';
+import dynamic from 'next/dynamic';
 import { SettingsLayout, SettingsSidebar, SettingsSidebarItem, SettingsContent, SettingsGroup, SettingsRow } from '@/components/layout/SettingsLayout';
 import { User, Globe, Moon, Bell, Camera } from 'lucide-react';
 import Image from 'next/image';
@@ -10,7 +11,10 @@ import { Search } from 'lucide-react';
 import { useSession } from 'next-auth/react';
 import { updateProfileImage, updateProfileName } from '@/lib/actions/profile';
 import { useDialog } from '@/providers/DialogProvider';
-import { LineNotificationSettings } from '@/components/user/LineNotificationSettings';
+
+const loadLineNotificationSettings = () =>
+  import('@/components/user/LineNotificationSettings').then((m) => m.LineNotificationSettings);
+const LineNotificationSettings = dynamic(loadLineNotificationSettings, { ssr: false });
 
 type Tab = 'profile' | 'language' | 'theme' | 'notifications';
 
@@ -145,13 +149,18 @@ export default function UserProfileClient() {
             onClick={() => setActiveTab('theme')}
             iconBgColor="bg-indigo-500"
           />
-          <SettingsSidebarItem 
-            icon={<Bell />} 
-            label="Notifications" 
-            isActive={activeTab === 'notifications'} 
-            onClick={() => setActiveTab('notifications')}
-            iconBgColor="bg-rose-500"
-          />
+          <div
+            onMouseEnter={() => { void loadLineNotificationSettings(); }}
+            onFocus={() => { void loadLineNotificationSettings(); }}
+          >
+            <SettingsSidebarItem 
+              icon={<Bell />} 
+              label="Notifications" 
+              isActive={activeTab === 'notifications'} 
+              onClick={() => setActiveTab('notifications')}
+              iconBgColor="bg-rose-500"
+            />
+          </div>
         </SettingsSidebar>
 
         {/* Right Content Area */}
@@ -211,7 +220,7 @@ export default function UserProfileClient() {
                         disabled={isUpdatingAvatar}
                         className={`relative rounded-full aspect-square border-2 overflow-hidden transition-all duration-200 hover:scale-110 ${currentImage === url ? 'border-[#C7F33C] shadow-[0_0_0_4px_rgba(212,255,58,0.2)] scale-110' : 'border-transparent hover:border-[#4E4F50]'}`}
                       >
-                        <Image src={url} alt={`Avatar ${idx + 1}`} fill unoptimized className="object-cover bg-transparent" />
+                        <Image src={url} alt={`Avatar ${idx + 1}`} fill unoptimized loading="lazy" className="object-cover bg-transparent" />
                       </button>
                     ))}
                   </div>

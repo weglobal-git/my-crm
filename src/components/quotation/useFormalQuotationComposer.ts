@@ -22,6 +22,7 @@ import {
   getQuotationCustomers,
   getQuotationSalesReps,
   syncQuotationPricesToCompanyPrice,
+  updateQuotation,
 } from "@/lib/actions/quotation";
 import {
   CustomerLastQuotedPriceDTO,
@@ -129,7 +130,18 @@ export function useFormalQuotationComposer({
   initialQuotationSeed = null,
   onQuotationSaved,
 }: UseFormalQuotationComposerParams) {
-  // Revision lineage (supports both initial seed and live History -> Builder re-quotes)
+  // Edit-in-place state vs Revision lineage (supports both initial seed and live History -> Builder handoffs)
+  const [editingQuotation, setEditingQuotation] = useState<{
+    id: string;
+    quoteNumber: string;
+  } | null>(
+    initialQuotationSeed?.editQuotationId
+      ? {
+          id: initialQuotationSeed.editQuotationId,
+          quoteNumber: initialQuotationSeed.sourceQuoteNumber || "",
+        }
+      : null
+  );
   const [activeRevision, setActiveRevision] = useState<{
     id: string;
     quoteNumber: string;
@@ -137,7 +149,7 @@ export function useFormalQuotationComposer({
     initialQuotationSeed?.revisionOfId
       ? {
           id: initialQuotationSeed.revisionOfId,
-          quoteNumber: initialQuotationSeed.revisionOfQuoteNumber,
+          quoteNumber: initialQuotationSeed.revisionOfQuoteNumber || "",
         }
       : null
   );
@@ -146,11 +158,19 @@ export function useFormalQuotationComposer({
   const [documentType, setDocumentType] = useState<QuotationDocumentType>(
     initialQuotationSeed?.documentType || "QUOTATION"
   );
-  const [documentNumber, setDocumentNumber] = useState<string>("");
-  const [isCustomDocumentNumber, setIsCustomDocumentNumber] = useState<boolean>(false);
+  const [documentNumber, setDocumentNumber] = useState<string>(
+    initialQuotationSeed?.editQuotationId
+      ? initialQuotationSeed.sourceQuoteNumber || ""
+      : ""
+  );
+  const [isCustomDocumentNumber, setIsCustomDocumentNumber] = useState<boolean>(
+    Boolean(initialQuotationSeed?.editQuotationId && initialQuotationSeed?.sourceQuoteNumber)
+  );
   const [documentNumberConflict, setDocumentNumberConflict] = useState<string | null>(null);
   const [documentDate, setDocumentDate] = useState<string>(() =>
-    new Date().toISOString().slice(0, 10)
+    initialQuotationSeed?.editQuotationId && initialQuotationSeed?.sourceDocumentDate
+      ? initialQuotationSeed.sourceDocumentDate.slice(0, 10)
+      : new Date().toISOString().slice(0, 10)
   );
   const [termOfDelivery, setTermOfDelivery] = useState<string>(
     initialQuotationSeed?.incoterm || "FACTORY EX-WORK"
@@ -358,14 +378,23 @@ export function useFormalQuotationComposer({
   const [syncPricesError, setSyncPricesError] = useState<string | null>(null);
   const pendingPrintRef = useRef(false);
 
-  // Sync newly added selectedProducts if none seeded yet
+  // Sync newly added selectedProducts if none seeded yet (keyed by ID list so unstable
+  // array references with identical product IDs never trigger redundant setRows loops)
+  const selectedProductsRef = useRef(selectedProducts);
+  selectedProductsRef.current = selectedProducts;
+  const selectedProductIdsKey = useMemo(
+    () => selectedProducts.map((sp) => sp.id).join(","),
+    [selectedProducts]
+  );
+
   useEffect(() => {
-    if (initialQuotationSeed) return;
+    if (initialQuotationSeed || !selectedProductIdsKey) return;
+    const currentSelected = selectedProductsRef.current;
     setRows((prev) => {
       const existingProductIds = new Set(
         prev.filter((r) => r.itemType === "PRODUCT" && r.productId).map((r) => r.productId)
       );
-      const missing = selectedProducts.filter((sp) => !existingProductIds.has(sp.id));
+      const missing = currentSelected.filter((sp) => !existingProductIds.has(sp.id));
       if (missing.length === 0) return prev;
       return [
         ...prev,
@@ -391,7 +420,7 @@ export function useFormalQuotationComposer({
         })),
       ];
     });
-  }, [selectedProducts, initialQuotationSeed]);
+  }, [selectedProductIdsKey, initialQuotationSeed]);
 
   // Lazy-load CRM customers & Export Sales Reps when Quotation mode becomes active
   useEffect(() => {
@@ -539,14 +568,23 @@ export function useFormalQuotationComposer({
       setDocumentNumberConflict("Please enter a document number or click Auto.");
       return;
     }
-    if (savedQuotation && savedQuotation.quoteNumber === clean && !hasUnsavedChanges) {
+    if (
+      (savedQuotation && savedQuotation.quoteNumber === clean && !hasUnsavedChanges) ||
+      (editingQuotation &&
+        editingQuotation.quoteNumber.toLowerCase() === clean.toLowerCase())
+    ) {
       setDocumentNumberConflict(null);
       return;
     }
 
     let cancelled = false;
     const timer = setTimeout(() => {
-      checkDocumentNumberAvailable(clean, documentType, documentDate)
+      checkDocumentNumberAvailable(
+        clean,
+        documentType,
+        documentDate,
+        editingQuotation?.id || null
+      )
         .then((res) => {
           if (cancelled) return;
           if (!res.available) {
@@ -1830,6 +1868,7 @@ export function useFormalQuotationComposer({
         markDirty();
       },
       onSelectSalesOwnerId: handleSelectSalesOwnerId,
+      onSelectCustomer: handleSelectCustomer,
       onRequestChangeCompany: requestSelectCustomer,
       onSelectContactId: handleSelectContactId,
       onResetCustomerFieldsToCrm: handleResetCustomerFieldsToCrm,
@@ -2076,6 +2115,7 @@ export function useFormalQuotationComposer({
     [
       handleChangeDocumentType,
       handleSelectSalesOwnerId,
+      handleSelectCustomer,
       requestSelectCustomer,
       handleSelectContactId,
       handleResetCustomerFieldsToCrm,
@@ -2111,7 +2151,7 @@ export function useFormalQuotationComposer({
         return false;
       }
       if (!selectedCustomerId || !activeCustomerSnapshot) {
-        setSaveError("Please select a customer account from the sidebar before saving.");
+        setSaveError("Please select a Company account on the document before saving.");
         return false;
       }
       if (documentNumberConflict) {
@@ -2127,12 +2167,13 @@ export function useFormalQuotationComposer({
       setIsSaving(true);
       setSaveError(null);
       try {
-        const res = await createQuotation({
+        const payload = {
           documentType,
           documentDate,
-          customQuoteNumber: isCustomDocumentNumber
-            ? sanitizeDocumentNumber(documentNumber)
-            : null,
+          customQuoteNumber:
+            editingQuotation || isCustomDocumentNumber
+              ? sanitizeDocumentNumber(documentNumber)
+              : null,
           companyId: selectedCustomerId,
           contactId: selectedContactId,
           opportunityId: selectedOpportunityId,
@@ -2160,10 +2201,22 @@ export function useFormalQuotationComposer({
           customerSnapshot: activeCustomerSnapshot,
           layoutOptions,
           items: itemInputs,
-        });
+        };
+
+        const res = editingQuotation
+          ? await updateQuotation(editingQuotation.id, payload)
+          : await createQuotation(payload);
 
         setDocumentNumber(res.quotation.quoteNumber);
-        setIsCustomDocumentNumber(false);
+        if (editingQuotation) {
+          setEditingQuotation({
+            id: res.quotation.id,
+            quoteNumber: res.quotation.quoteNumber,
+          });
+          setIsCustomDocumentNumber(true);
+        } else {
+          setIsCustomDocumentNumber(false);
+        }
         setDocumentNumberConflict(null);
         setSyncPricesResult(null);
         setSyncPricesError(null);
@@ -2195,6 +2248,8 @@ export function useFormalQuotationComposer({
       documentNumberConflict,
       savedQuotation,
       hasUnsavedChanges,
+      editingQuotation,
+      activeRevision,
       documentType,
       documentDate,
       isCustomDocumentNumber,
@@ -2202,7 +2257,6 @@ export function useFormalQuotationComposer({
       selectedOpportunityId,
       selectedContactId,
       selectedSalesOwnerId,
-      initialQuotationSeed,
       currency,
       exchangeRate,
       termOfDelivery,
@@ -2297,6 +2351,8 @@ export function useFormalQuotationComposer({
       selectedSalesOwnerId,
       salesRepOptions: salesReps,
       customer: activeCustomerSnapshot,
+      customerOptions: customers,
+      isLoadingCustomers,
       selectedContactId,
       contactOptions: selectedCustomer?.contacts || [],
       isCustomerInfoModifiedFromCrm,
@@ -2338,6 +2394,8 @@ export function useFormalQuotationComposer({
       selectedSalesOwnerId,
       salesReps,
       activeCustomerSnapshot,
+      customers,
+      isLoadingCustomers,
       selectedContactId,
       selectedCustomer,
       isCustomerInfoModifiedFromCrm,
@@ -2359,7 +2417,7 @@ export function useFormalQuotationComposer({
     ]
   );
 
-  // Load a saved document seed directly into Builder (Re-quote / Convert to Invoice from History tab)
+  // Load a saved document seed directly into Builder (Edit in-place OR Duplicate / To Invoice from History)
   const applyRequoteSeed = useCallback(
     (seed: RequoteSeed, extraProducts: ProductListItemDTO[] = []) => {
       if (extraProducts.length > 0) {
@@ -2372,15 +2430,34 @@ export function useFormalQuotationComposer({
         });
       }
 
+      const isEdit = Boolean(seed.editQuotationId);
       const todayStr = new Date().toISOString().slice(0, 10);
+      const nextDateStr =
+        isEdit && seed.sourceDocumentDate
+          ? seed.sourceDocumentDate.slice(0, 10)
+          : todayStr;
+
+      setEditingQuotation(
+        isEdit && seed.editQuotationId
+          ? {
+              id: seed.editQuotationId,
+              quoteNumber: seed.sourceQuoteNumber || "",
+            }
+          : null
+      );
       setActiveRevision(
         seed.revisionOfId
-          ? { id: seed.revisionOfId, quoteNumber: seed.revisionOfQuoteNumber }
+          ? { id: seed.revisionOfId, quoteNumber: seed.revisionOfQuoteNumber || "" }
           : null
       );
       setDocumentType(seed.documentType);
-      setDocumentDate(todayStr);
-      setIsCustomDocumentNumber(false);
+      setDocumentDate(nextDateStr);
+      if (isEdit && seed.sourceQuoteNumber) {
+        setDocumentNumber(seed.sourceQuoteNumber);
+        setIsCustomDocumentNumber(true);
+      } else {
+        setIsCustomDocumentNumber(false);
+      }
       setDocumentNumberConflict(null);
       setTermOfDelivery(seed.incoterm || "FACTORY EX-WORK");
       setShippedFrom(seed.shippedFrom || "Bangkok, Thailand");
@@ -2482,17 +2559,31 @@ export function useFormalQuotationComposer({
       setSaveError(null);
       setSyncPricesResult(null);
       setSyncPricesError(null);
-      setHasEditedDraft(true);
+      setHasEditedDraft(!isEdit);
       setHasUnsavedChanges(false);
-      void fetchAutoNumber(seed.documentType, todayStr);
+      if (!isEdit) {
+        void fetchAutoNumber(seed.documentType, nextDateStr);
+      }
     },
     [preparedByDefault, preparedByUserId, fetchAutoNumber]
   );
+
+  const handleCancelEditMode = useCallback(() => {
+    setEditingQuotation(null);
+    setIsCustomDocumentNumber(false);
+    setDocumentNumberConflict(null);
+    const todayStr = new Date().toISOString().slice(0, 10);
+    setDocumentDate(todayStr);
+    void fetchAutoNumber(documentType, todayStr);
+  }, [documentType, fetchAutoNumber]);
 
   return {
     documentData,
     editHandlers,
     // Sidebar props
+    editingQuotationId: editingQuotation?.id || null,
+    editingQuoteNumber: editingQuotation?.quoteNumber || null,
+    handleCancelEditMode,
     revisionOfQuoteNumber: activeRevision?.quoteNumber || null,
     applyRequoteSeed,
     documentType,

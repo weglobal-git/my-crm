@@ -1,6 +1,5 @@
 import { redirect } from "next/navigation";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession } from "@/lib/auth";
 import { getUserVisibleMenuKeys } from "@/lib/actions/permission";
 import {
   getCachedInitialCompanies,
@@ -15,7 +14,7 @@ import { getStoredAccountCardDensityServer } from "@/lib/contact/account-card-de
 export const dynamic = "force-dynamic";
 
 export default async function ContactPage() {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
 
   if (!session?.user) {
     redirect("/");

@@ -187,12 +187,16 @@ export function DealQuotationTab({
     });
   }, []);
 
-  const handleRequoteHistoryDoc = useCallback(
-    async (doc: QuotationListItemDTO, overrideDocType?: QuotationDocumentType) => {
+  const handleOpenInBuilderFromHistory = useCallback(
+    async (
+      doc: QuotationListItemDTO,
+      mode: "edit" | "duplicate",
+      overrideDocType?: QuotationDocumentType
+    ) => {
       setIsLoadingRequote(true);
       setActionError(null);
       try {
-        const payload = await getRequotePayload(doc.id, overrideDocType);
+        const payload = await getRequotePayload(doc.id, overrideDocType, mode);
         setModalLaunch({
           key: Date.now(),
           initialMode: "quotation",
@@ -201,13 +205,13 @@ export function DealQuotationTab({
           initialAiAppliedItems: null,
           initialQuotationSeed: {
             ...payload.seed,
-            opportunityId: deal.id,
+            opportunityId: mode === "edit" ? payload.seed.opportunityId : deal.id,
           },
           selectedProducts: payload.selectedProducts,
           initialOverviews: payload.initialOverviews,
         });
       } catch (err) {
-        console.error("Failed to load re-quote payload from deal drawer:", err);
+        console.error("Failed to load document into Builder from deal drawer:", err);
         setActionError("Failed to open document in Builder.");
       } finally {
         setIsLoadingRequote(false);
@@ -318,7 +322,10 @@ export function DealQuotationTab({
           scopedCompanyName={companyName}
           activeOpportunityId={deal.id}
           onOpenDocument={handleOpenHistoryDoc}
-          onRequoteDocument={(doc, docType) => void handleRequoteHistoryDoc(doc, docType)}
+          onEditDocument={(doc) => void handleOpenInBuilderFromHistory(doc, "edit")}
+          onDuplicateDocument={(doc, docType) =>
+            void handleOpenInBuilderFromHistory(doc, "duplicate", docType)
+          }
           onRefresh={() => void mutateHistory()}
           onOpenBlankBuilder={launchBlankBuilder}
         />

@@ -4,7 +4,8 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from "react"
 import dynamic from "next/dynamic";
 import { ProductStatus } from "@prisma/client";
 import { preload } from "swr";
-import { BookOpen, FileText, FolderTree, Plus, SlidersHorizontal, Sparkles, Eye, TrendingUp, Rows3, Rows2 } from "lucide-react";
+import { FolderTree, Plus, SlidersHorizontal, Eye, TrendingUp, Rows3, Rows2 } from "lucide-react";
+import { QuotationQuickToolsPill } from "@/components/quotation/QuotationQuickToolsPill";
 import { WorkspaceLayout } from "@/components/layout/WorkspaceLayout";
 import { useSidebar } from "@/components/layout/SidebarContext";
 import {
@@ -66,6 +67,8 @@ const CreateProductPanel = dynamic(loadCreateProductPanel, { ssr: false });
 const loadManageTaxonomyPanel = () =>
   import("./ManageTaxonomyPanel").then((mod) => mod.ManageTaxonomyPanel);
 const ManageTaxonomyPanel = dynamic(loadManageTaxonomyPanel, { ssr: false });
+
+const EMPTY_SELECTED_PRODUCTS: ProductListItemDTO[] = [];
 
 const fetchProductOverview = ([, id]: readonly [string, string] | [string, string]) =>
   getProductOverview(id);
@@ -196,10 +199,14 @@ export function ProductView({
     []
   );
 
-  const handleRequoteFromProductDrawer = useCallback(
-    async (doc: QuotationListItemDTO, overrideDocType?: QuotationDocumentType) => {
+  const handleOpenHistoryInBuilder = useCallback(
+    async (
+      doc: QuotationListItemDTO,
+      mode: "edit" | "duplicate",
+      overrideDocType?: QuotationDocumentType
+    ) => {
       try {
-        const payload = await getRequotePayload(doc.id, overrideDocType);
+        const payload = await getRequotePayload(doc.id, overrideDocType, mode);
         openCentralModal({
           mode: "quotation",
           requote: {
@@ -209,7 +216,7 @@ export function ProductView({
           },
         });
       } catch (err) {
-        console.error("Failed to open re-quote from product drawer:", err);
+        console.error("Failed to open document in Builder from product drawer:", err);
       }
     },
     [openCentralModal]
@@ -1000,66 +1007,19 @@ export function ProductView({
                     )}
                   </button>
 
-                  {/* Product Catalog Button */}
-                  <button
-                    type="button"
-                    onClick={() => openCentralModal({ mode: "catalog" })}
-                    className={`hidden md:flex w-8 h-8 rounded-full items-center justify-center border transition-all cursor-pointer relative shrink-0 ${
-                      selectedForPrintIds.size > 0
-                        ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C] hover:bg-[#C7F33C]/20"
-                        : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-white hover:bg-[#3A3B3C]"
-                    }`}
-                    title={
-                      selectedForPrintIds.size > 0
-                        ? `Product Catalog (${selectedForPrintIds.size} selected)`
-                        : "Product Catalog"
-                    }
-                  >
-                    <BookOpen className="w-3.5 h-3.5" />
-                    {selectedForPrintIds.size > 0 && (
-                      <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center tabular-nums">
-                        {selectedForPrintIds.size}
-                      </span>
-                    )}
-                  </button>
-
-                  {/* Quotation Builder Button */}
-                  <button
-                    type="button"
-                    onClick={() => openCentralModal({ mode: "quotation" })}
-                    className={`hidden md:flex w-8 h-8 rounded-full items-center justify-center border transition-all cursor-pointer relative shrink-0 ${
-                      selectedForPrintIds.size > 0
-                        ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C] hover:bg-[#C7F33C]/20"
-                        : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-white hover:bg-[#3A3B3C]"
-                    }`}
-                    title={
-                      selectedForPrintIds.size > 0
-                        ? `Create Quotation (${selectedForPrintIds.size} selected)`
-                        : "Create Quotation"
-                    }
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    {selectedForPrintIds.size > 0 && (
-                      <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center tabular-nums">
-                        {selectedForPrintIds.size}
-                      </span>
-                    )}
-                  </button>
-
-                  {/* AI Quick Quote Drawer Button */}
-                  <button
-                    type="button"
-                    onClick={() => {
+                  {/* Unified Catalog | Quotation | AI Quick Quote Long Pill */}
+                  <QuotationQuickToolsPill
+                    className="hidden md:flex"
+                    selectedCount={selectedForPrintIds.size}
+                    onOpenCatalog={() => openCentralModal({ mode: "catalog" })}
+                    onOpenQuotation={() => openCentralModal({ mode: "quotation" })}
+                    onOpenAiQuote={() => {
                       void loadProductAiQuickQuoteDrawer();
                       setIsAiQuickQuoteDrawerOpen(true);
                     }}
-                    className="hidden md:flex w-8 h-8 rounded-full items-center justify-center border border-[#688523] bg-[#242D16] text-[#C7F33C] hover:bg-[#2E3A1C] transition-all cursor-pointer shrink-0"
-                    title="AI Quick Quote & History Drawer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                  </button>
+                  />
 
-                  {/* Add Product Button (Matches ContactView primary CTA) */}
+                  {/* Add Product Button (Clean icon-only circular primary CTA) */}
                   <button
                     type="button"
                     onClick={() => {
@@ -1067,11 +1027,11 @@ export function ProductView({
                       setIsCreateProductOpen(true);
                     }}
                     onPointerEnter={handleCreatePanelIntent}
-                    className="h-8 px-3.5 rounded-full text-xs font-bold bg-[#C7F33C] text-black hover:bg-[#b5dc35] transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    aria-label="Add Product"
+                    className="w-8 h-8 rounded-full bg-[#C7F33C] text-black hover:bg-[#b5dc35] transition-colors flex items-center justify-center shrink-0 cursor-pointer"
                     title="Add Product"
                   >
-                    <Plus className="w-3.5 h-3.5 text-black stroke-[2.5]" />
-                    <span>Add</span>
+                    <Plus className="w-4 h-4 text-black stroke-[2.5]" />
                   </button>
                 </div>
               }
@@ -1246,8 +1206,11 @@ export function ProductView({
               historyDocId: doc.id,
             })
           }
-          onRequoteHistoryDocument={(doc, docType) =>
-            void handleRequoteFromProductDrawer(doc, docType)
+          onEditHistoryDocument={(doc) =>
+            void handleOpenHistoryInBuilder(doc, "edit")
+          }
+          onDuplicateHistoryDocument={(doc, docType) =>
+            void handleOpenHistoryInBuilder(doc, "duplicate", docType)
           }
         />
       )}
@@ -1262,12 +1225,12 @@ export function ProductView({
             pendingRequotePayload
               ? pendingRequotePayload.selectedProducts
               : pendingAiModalItems
-              ? []
+              ? EMPTY_SELECTED_PRODUCTS
               : printModalLaunchMode === "catalog"
               ? printTargetProducts
               : selectedForPrintIds.size > 0
               ? printTargetProducts
-              : []
+              : EMPTY_SELECTED_PRODUCTS
           }
           allProducts={products}
           availableCategories={availableCategories}

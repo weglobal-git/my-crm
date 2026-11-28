@@ -171,20 +171,23 @@ export default function ProductLoading() {
                     <div className="hidden md:flex w-8 h-8 rounded-full items-center justify-center border bg-[#252728] border-[#3A3B3C] text-slate-300">
                       <TrendingUp className="w-3.5 h-3.5" />
                     </div>
-                    <div className="hidden md:flex w-8 h-8 rounded-full items-center justify-center border bg-[#252728] border-[#3A3B3C] text-slate-300">
-                      <BookOpen className="w-3.5 h-3.5" />
-                    </div>
-                    <div className="hidden md:flex w-8 h-8 rounded-full items-center justify-center border bg-[#252728] border-[#3A3B3C] text-slate-300">
-                      <FileText className="w-3.5 h-3.5" />
-                    </div>
-                    <div className="hidden md:flex w-8 h-8 rounded-full items-center justify-center border border-[#688523] bg-[#242D16] text-[#C7F33C]">
-                      <Sparkles className="w-3.5 h-3.5" />
+                    <div className="hidden md:flex h-8 px-1 rounded-full bg-[#252728] border border-[#3A3B3C] items-center shrink-0">
+                      <div className="h-6 px-2 flex items-center justify-center text-slate-300">
+                        <BookOpen className="w-3.5 h-3.5" />
+                      </div>
+                      <span className="text-slate-600 text-xs">|</span>
+                      <div className="h-6 px-2 flex items-center justify-center text-slate-300">
+                        <FileText className="w-3.5 h-3.5" />
+                      </div>
+                      <span className="text-slate-600 text-xs">|</span>
+                      <div className="h-6 px-2 flex items-center justify-center text-[#C7F33C]">
+                        <Sparkles className="w-3.5 h-3.5" />
+                      </div>
                     </div>
 
-                    {/* Add Product Button skeleton */}
-                    <div className="h-8 px-3.5 rounded-full text-xs font-bold bg-[#C7F33C] text-black flex items-center gap-1.5 shrink-0">
-                      <Plus className="w-3.5 h-3.5 text-black stroke-[2.5]" />
-                      <span>Add</span>
+                    {/* Add Product Button skeleton (icon-only circle) */}
+                    <div className="w-8 h-8 rounded-full bg-[#C7F33C] text-black flex items-center justify-center shrink-0">
+                      <Plus className="w-4 h-4 text-black stroke-[2.5]" />
                     </div>
                   </div>
                 </div>

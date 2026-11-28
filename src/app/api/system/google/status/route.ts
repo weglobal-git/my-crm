@@ -1,22 +1,21 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getDriveService } from "@/lib/google";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession } from "@/lib/auth";
 
 let cachedGoogleStatus: { data: Record<string, unknown>; timestamp: number } | null = null;
 const CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes cache
 
 export async function GET() {
-  const now = Date.now();
-  if (cachedGoogleStatus && now - cachedGoogleStatus.timestamp < CACHE_TTL_MS) {
-    return NextResponse.json(cachedGoogleStatus.data);
-  }
-
   try {
-    const session = await getServerSession(authOptions);
+    const session = await getCachedServerSession();
     if (!session || (session.user as { role?: string }).role !== "ADMIN") {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const now = Date.now();
+    if (cachedGoogleStatus && now - cachedGoogleStatus.timestamp < CACHE_TTL_MS) {
+      return NextResponse.json(cachedGoogleStatus.data);
     }
 
     const config = await prisma.systemConfig.findUnique({
@@ -73,7 +72,7 @@ export async function GET() {
 
 export async function DELETE() {
   try {
-    const session = await getServerSession(authOptions);
+    const session = await getCachedServerSession();
     if (!session || (session.user as { role?: string }).role !== "ADMIN") {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }

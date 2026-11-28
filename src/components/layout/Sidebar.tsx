@@ -238,10 +238,24 @@ export function Sidebar() {
   }
 
   const prefetchTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const prefetchedAtRef = useRef<Map<string, number>>(new Map());
 
+  // Intent-debounced prefetch (120ms) with 30s cooldown prevents mouse-sweep prefetch storms
+  // from saturating Neon Postgres & Vercel serverless pools across all dynamic CRM routes.
   const handleIntentPrefetch = useCallback((href: string) => {
     if (!href || href === "#" || href === pathname) return;
-    router.prefetch(href);
+    if (prefetchTimerRef.current) {
+      clearTimeout(prefetchTimerRef.current);
+      prefetchTimerRef.current = null;
+    }
+    const lastPrefetched = prefetchedAtRef.current.get(href) ?? 0;
+    if (Date.now() - lastPrefetched < 30_000) return;
+
+    prefetchTimerRef.current = setTimeout(() => {
+      prefetchTimerRef.current = null;
+      prefetchedAtRef.current.set(href, Date.now());
+      router.prefetch(href);
+    }, 120);
   }, [pathname, router]);
 
   const handleCancelPrefetch = useCallback(() => {

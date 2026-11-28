@@ -29,7 +29,7 @@ import {
   DepartmentGlyph,
   resolveProgressDeptKind,
 } from "@/components/pipeline/ProgressDepartmentIcon";
-import { applyTeamChatEvent } from "@/components/pipeline/DealTeamChatTab";
+import { applyTeamChatEvent } from "@/lib/deal-team-chat-sync";
 import type { TabType } from "@/components/pipeline/EditDealPanel";
 
 const EditDealPanel = dynamic(

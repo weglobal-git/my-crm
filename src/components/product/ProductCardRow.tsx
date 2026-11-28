@@ -1,6 +1,6 @@
 "use client";
 
-import React, { memo, useMemo } from "react";
+import React, { memo, useMemo, useState } from "react";
 import { Check, Package, Flame } from "lucide-react";
 import { ProductListItemDTO } from "@/lib/product/product-dto";
 import type { ProductCardDensity } from "@/lib/product/product-card-density-shared";
@@ -32,6 +32,7 @@ export const ProductCardRow = memo(function ProductCardRow({
   onToggleBestSelling,
   onIntent,
 }: ProductCardRowProps) {
+  const [isRowHovered, setIsRowHovered] = useState(false);
   const isCompact = cardDensity === "compact";
   const isBestSelling = (product.starRating || 0) > 0;
   const brandDisplay = product.brand?.trim() || "—";
@@ -137,9 +138,21 @@ export const ProductCardRow = memo(function ProductCardRow({
         tabIndex={0}
         onClick={handleRowClick}
         onKeyDown={handleKeyDown}
-        onPointerEnter={() => onIntent?.(product.id)}
-        onFocus={() => onIntent?.(product.id)}
-        className={`group/row w-full text-left transition-colors duration-100 cursor-pointer select-none px-3 py-1.5 flex items-center min-h-[36px] border-b border-[#3A3B3C]/60 ${
+        onPointerEnter={() => {
+          setIsRowHovered(true);
+          onIntent?.(product.id);
+        }}
+        onPointerLeave={() => setIsRowHovered(false)}
+        onFocus={() => {
+          setIsRowHovered(true);
+          onIntent?.(product.id);
+        }}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setIsRowHovered(false);
+          }
+        }}
+        className={`group/row w-full text-left transition-colors duration-100 cursor-pointer select-none px-3 py-1.5 flex items-center min-h-[36px] border-b border-[#3A3B3C]/60 [content-visibility:auto] [contain-intrinsic-size:auto_37px] ${
           isChecked
             ? "bg-[#252820]/45 hover:bg-[#2C3122]/60 text-white"
             : isDimmed
@@ -205,27 +218,31 @@ export const ProductCardRow = memo(function ProductCardRow({
                 {product.variantCount}
               </span>
             )}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleBestSelling?.(product.id, !isBestSelling);
-              }}
-              className={`w-5 h-5 rounded-full shrink-0 flex items-center justify-center transition-colors cursor-pointer ${
-                isBestSelling
-                  ? isDimmed
-                    ? "bg-amber-500/10 text-amber-300/50 border border-amber-500/20"
-                    : "bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25"
-                  : "opacity-0 group-hover/row:opacity-100 focus:opacity-100 text-slate-400 hover:text-amber-300 hover:bg-[#3A3B3C]"
-              }`}
-              title={isBestSelling ? "Remove from Best Selling" : "Pin as Best Selling in this category"}
-            >
-              <Flame
-                className={`w-3 h-3 ${
-                  isBestSelling ? "fill-amber-400 text-amber-400" : "text-slate-400"
+            {isBestSelling || isRowHovered ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleBestSelling?.(product.id, !isBestSelling);
+                }}
+                className={`w-5 h-5 rounded-full shrink-0 flex items-center justify-center transition-colors cursor-pointer ${
+                  isBestSelling
+                    ? isDimmed
+                      ? "bg-amber-500/10 text-amber-300/50 border border-amber-500/20"
+                      : "bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25"
+                    : "text-slate-400 hover:text-amber-300 hover:bg-[#3A3B3C]"
                 }`}
-              />
-            </button>
+                title={isBestSelling ? "Remove from Best Selling" : "Pin as Best Selling in this category"}
+              >
+                <Flame
+                  className={`w-3 h-3 ${
+                    isBestSelling ? "fill-amber-400 text-amber-400" : "text-slate-400"
+                  }`}
+                />
+              </button>
+            ) : (
+              <span className="w-5 h-5 shrink-0" aria-hidden="true" />
+            )}
           </div>
 
           {/* Col 2: Brand */}
@@ -316,9 +333,21 @@ export const ProductCardRow = memo(function ProductCardRow({
       tabIndex={0}
       onClick={handleRowClick}
       onKeyDown={handleKeyDown}
-      onPointerEnter={() => onIntent?.(product.id)}
-      onFocus={() => onIntent?.(product.id)}
-      className={`group w-full text-left rounded-xl transition-colors duration-150 cursor-pointer select-none px-4 py-2 mb-2 flex items-center min-h-[56px] border ${
+      onPointerEnter={() => {
+        setIsRowHovered(true);
+        onIntent?.(product.id);
+      }}
+      onPointerLeave={() => setIsRowHovered(false)}
+      onFocus={() => {
+        setIsRowHovered(true);
+        onIntent?.(product.id);
+      }}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setIsRowHovered(false);
+        }
+      }}
+      className={`group w-full text-left rounded-xl transition-colors duration-150 cursor-pointer select-none px-4 py-2 mb-2 flex items-center min-h-[56px] border [content-visibility:auto] [contain-intrinsic-size:auto_64px] ${
         isChecked
           ? "bg-[#303524] border-[#688523]/70 hover:bg-[#363C28] text-white"
           : isDimmed
@@ -370,6 +399,7 @@ export const ProductCardRow = memo(function ProductCardRow({
               alt={product.name}
               className="w-full h-full object-cover"
               loading="lazy"
+              decoding="async"
               onError={(e) => {
                 (e.currentTarget as HTMLElement).style.display = "none";
               }}
@@ -405,27 +435,31 @@ export const ProductCardRow = memo(function ProductCardRow({
             )}
 
             {/* Best Selling Badge / Action */}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleBestSelling?.(product.id, !isBestSelling);
-              }}
-              className={`w-5 h-5 rounded-full shrink-0 flex items-center justify-center transition-colors cursor-pointer ${
-                isBestSelling
-                  ? isDimmed
-                    ? "bg-amber-500/10 text-amber-300/50 border border-amber-500/20"
-                    : "bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25"
-                  : "opacity-0 group-hover:opacity-100 focus:opacity-100 bg-[#252728] hover:bg-[#323438] text-slate-400 hover:text-amber-300"
-              }`}
-              title={isBestSelling ? "Remove from Best Selling" : "Pin as Best Selling in this category"}
-            >
-              <Flame
-                className={`w-3 h-3 ${
-                  isBestSelling ? "fill-amber-400 text-amber-400" : "text-slate-400"
+            {isBestSelling || isRowHovered ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleBestSelling?.(product.id, !isBestSelling);
+                }}
+                className={`w-5 h-5 rounded-full shrink-0 flex items-center justify-center transition-colors cursor-pointer ${
+                  isBestSelling
+                    ? isDimmed
+                      ? "bg-amber-500/10 text-amber-300/50 border border-amber-500/20"
+                      : "bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25"
+                    : "bg-[#252728] hover:bg-[#323438] text-slate-400 hover:text-amber-300"
                 }`}
-              />
-            </button>
+                title={isBestSelling ? "Remove from Best Selling" : "Pin as Best Selling in this category"}
+              >
+                <Flame
+                  className={`w-3 h-3 ${
+                    isBestSelling ? "fill-amber-400 text-amber-400" : "text-slate-400"
+                  }`}
+                />
+              </button>
+            ) : (
+              <span className="w-5 h-5 shrink-0" aria-hidden="true" />
+            )}
           </div>
           {standardSubtitle && (
             <p
@@ -529,6 +563,7 @@ export const ProductCardRow = memo(function ProductCardRow({
                 alt={product.name}
                 className="w-full h-full object-cover"
                 loading="lazy"
+                decoding="async"
               />
             ) : (
               <Package className="w-4 h-4 text-slate-400" />

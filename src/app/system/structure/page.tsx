@@ -1,11 +1,10 @@
 import { getDbMenus } from "@/lib/actions/permission";
 import { MenuStructureBuilder } from "@/components/system/MenuStructureBuilder";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession } from "@/lib/auth";
 import { redirect } from "next/navigation";
 
 export default async function StructurePage() {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   
   if (!session?.user) {
     redirect("/login");

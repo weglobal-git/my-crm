@@ -850,6 +850,7 @@ describe("Formal Quotation / Invoice / Packing List DTO & Calculation Engine", (
       "../../components/quotation/QuotationDrawerHistoryList.tsx",
       "../../components/quotation/QuotationHistorySidebar.tsx",
       "../../components/quotation/QuotationHistoryActionBar.tsx",
+      "../../components/quotation/QuotationQuickToolsPill.tsx",
       "../../components/pipeline/DealQuotationTab.tsx",
       "../../components/product/ProductAiQuickQuoteDrawer.tsx",
     ];
@@ -950,17 +951,36 @@ describe("Formal Quotation / Invoice / Packing List DTO & Calculation Engine", (
       /onChangeCustomerField\?\.\("contactName"/,
       "Customer field must be bound to CRM Contact ID (no free-typing contactName)"
     );
-    assert.match(docSrc, /onRequestChangeCompany/);
+    assert.match(docSrc, /onSelectCustomer/);
+    assert.match(docSrc, /ariaLabel="Company Account"/);
+    assert.match(docSrc, /ariaLabel="Term of Delivery"/);
+    assert.match(docSrc, /ariaLabel="Payment Terms"/);
+    assert.match(docSrc, /ariaLabel="Bank Account"/);
     assert.match(docSrc, /onSelectContactId/);
     assert.match(docSrc, /onSelectSalesOwnerId/);
     assert.match(docSrc, /onUseExportStepPrice/);
     assert.match(docSrc, /onApplyLastQuotedPrice/);
     assert.match(docSrc, /FREE_KEY_CHARGE_PRESETS/);
 
+    // Verify decluttered sidebar removes duplicated document controls while keeping standalone AI Quick Quote
+    const sidebarSrc = readFileSync(
+      new URL("../../components/quotation/QuotationSidebarControls.tsx", import.meta.url),
+      "utf8"
+    );
+    assert.doesNotMatch(sidebarSrc, /QuotationCustomerPicker/);
+    assert.doesNotMatch(sidebarSrc, /Document Type/);
+    assert.doesNotMatch(sidebarSrc, /Document No\./);
+    assert.doesNotMatch(sidebarSrc, /Prepared By \(Sales Export\)/);
+    assert.doesNotMatch(sidebarSrc, /Trade &amp; Bank Details/);
+    assert.doesNotMatch(sidebarSrc, /\+ FG Product/);
+    assert.doesNotMatch(sidebarSrc, /\+ Free-Key/);
+    assert.match(sidebarSrc, /AI Quick Quote \(Paste Text\)/);
+
     const actionsSrc = readFileSync(
       new URL("../actions/quotation.ts", import.meta.url),
       "utf8"
     );
+    assert.match(actionsSrc, /export async function updateQuotation/);
     assert.doesNotMatch(
       actionsSrc,
       /[\u0E01-\u0E3A\u0E40-\u0E5B]/,

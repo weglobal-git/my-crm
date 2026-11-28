@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import { TrendingUp, TrendingDown, Sparkles } from "lucide-react";
+import { TrendingUp, TrendingDown } from "lucide-react";
 import {
   calculateSharePercent,
   calculateYoY,
@@ -50,6 +50,31 @@ export function AnnualSalesReportTable({
 
   return (
     <div className="overflow-hidden rounded-[2rem] border border-[#4E4F50] bg-[#3A3B3C]">
+      {/* Shared SVG symbol eliminates repeating ~68 inline Lucide Sparkles path trees (~36 KB HTML) */}
+      <svg
+        width={0}
+        height={0}
+        className="absolute w-0 h-0 overflow-hidden pointer-events-none"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <defs>
+          <symbol
+            id="crm-annual-sparkles"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z" />
+            <path d="M20 2v4" />
+            <path d="M22 4h-4" />
+            <circle cx="4" cy="20" r="2" />
+          </symbol>
+        </defs>
+      </svg>
       <div className="overflow-x-auto">
         <table className="min-w-[850px] w-full border-separate border-spacing-0 text-left text-xs">
           <thead>
@@ -189,7 +214,9 @@ export function AnnualSalesReportTable({
                                       <>
                                         {yoy.type === "new" ? (
                                           <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded font-bold bg-[#C7F33C]/20 text-[#C7F33C] border border-[#C7F33C]/30">
-                                            <Sparkles className="w-2.5 h-2.5" />
+                                            <svg className="w-2.5 h-2.5" aria-hidden="true">
+                                              <use href="#crm-annual-sparkles" />
+                                            </svg>
                                             New
                                           </span>
                                         ) : yoy.deltaPercent > 0 ? (

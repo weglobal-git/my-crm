@@ -124,7 +124,8 @@ export async function getNextDocumentNumber(
 export async function checkDocumentNumberAvailable(
   rawDocumentNumber: string,
   documentType: QuotationDocumentType = "QUOTATION",
-  documentDateIso?: string | null
+  documentDateIso?: string | null,
+  excludeQuotationId?: string | null
 ): Promise<{
   available: boolean;
   normalized: string;
@@ -151,6 +152,7 @@ export async function checkDocumentNumberAvailable(
         equals: normalized,
         mode: "insensitive",
       },
+      ...(excludeQuotationId ? { id: { not: excludeQuotationId } } : {}),
     },
     select: { id: true },
   });
@@ -1297,6 +1299,421 @@ export async function createQuotation(
   };
 }
 
+/**
+ * Updates an existing saved Quotation / PI / Invoice / Packing List in place,
+ * keeping its original ID & document number (unless explicitly changed to another unused number).
+ */
+export async function updateQuotation(
+  id: string,
+  input: CreateQuotationInput
+): Promise<{ success: true; quotation: QuotationDetailDTO }> {
+  const session = await requireQuotationAccess();
+  const actorId = session.user.id;
+
+  const existing = await prisma.quotation.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      quoteNumber: true,
+      documentType: true,
+      status: true,
+      sentAt: true,
+      revisionOfId: true,
+    },
+  });
+  if (!existing) {
+    throw new Error("Quotation not found.");
+  }
+
+  if (!input.companyId || !input.companyId.trim()) {
+    throw new Error("Please select a customer account before saving.");
+  }
+  if (!input.items || input.items.length === 0) {
+    throw new Error("At least 1 line item is required.");
+  }
+
+  const company = await prisma.company.findUnique({
+    where: { id: input.companyId },
+    select: {
+      id: true,
+      name: true,
+      displayName: true,
+      country: true,
+      email: true,
+      phone: true,
+      address: true,
+    },
+  });
+  if (!company) {
+    throw new Error("Selected customer account was not found.");
+  }
+
+  let validContactId: string | null = null;
+  let resolvedContactName: string | null =
+    input.customerSnapshot?.contactName?.trim() || null;
+  if (input.contactId) {
+    const ct = await prisma.contact.findUnique({
+      where: { id: input.contactId },
+      select: { id: true, name: true, companyId: true },
+    });
+    if (ct && ct.companyId === company.id) {
+      validContactId = ct.id;
+      resolvedContactName = ct.name;
+    }
+  }
+
+  let validSalesOwnerId: string = actorId;
+  let resolvedPreparedBy: string =
+    input.preparedBy?.trim() || session.user.name || session.user.email || "Sales";
+  if (input.salesOwnerId) {
+    const owner = await prisma.user.findUnique({
+      where: { id: input.salesOwnerId },
+      select: { id: true, name: true, email: true },
+    });
+    if (owner) {
+      validSalesOwnerId = owner.id;
+      resolvedPreparedBy = (owner.name || owner.email || resolvedPreparedBy).trim();
+    }
+  }
+
+  let validOpportunityId: string | null = null;
+  if (input.opportunityId) {
+    const opp = await prisma.opportunity.findUnique({
+      where: { id: input.opportunityId },
+      select: { id: true, companyId: true },
+    });
+    if (opp && (!opp.companyId || opp.companyId === company.id)) {
+      validOpportunityId = opp.id;
+    }
+  }
+
+  const requestedVariantIds = input.items
+    .map((i) => i.variantId)
+    .filter((vid): vid is string => Boolean(vid));
+  const existingVariantIdSet = new Set(
+    requestedVariantIds.length > 0
+      ? (
+          await prisma.productVariant.findMany({
+            where: { id: { in: requestedVariantIds } },
+            select: { id: true },
+          })
+        ).map((v) => v.id)
+      : []
+  );
+
+  const sanitizedItems = input.items.map((item, idx) => {
+    const isFreeKey = item.itemType === "FREE_KEY";
+    const cartons = Math.max(0, Math.floor(item.quantity || 0));
+    const units = Math.max(0, Math.floor(item.units || 0));
+    const unitPrice = Math.max(0, Number(item.unitPrice) || 0);
+    const totalPrice =
+      units > 0
+        ? Math.round(units * unitPrice * 100) / 100
+        : Math.max(0, Number(item.totalPrice) || 0);
+
+    return {
+      sortOrder: idx,
+      itemType: isFreeKey ? "FREE_KEY" : "PRODUCT",
+      freeKeyCategory: isFreeKey
+        ? normalizeFreeKeyCategory(item.freeKeyCategory)
+        : null,
+      productId: isFreeKey ? null : item.productId || null,
+      variantId:
+        !isFreeKey && item.variantId && existingVariantIdSet.has(item.variantId)
+          ? item.variantId
+          : null,
+      productNameSnapshot:
+        item.productNameSnapshot.trim() || (isFreeKey ? "Custom Item" : "Product"),
+      formulaNameSnapshot: item.formulaNameSnapshot?.trim() || null,
+      thaiDescriptionSnapshot: item.thaiDescriptionSnapshot?.trim() || null,
+      brandSnapshot: item.brandSnapshot || null,
+      categorySnapshot: item.categorySnapshot || null,
+      imageUrlSnapshot: isFreeKey ? null : item.imageUrlSnapshot || null,
+      websiteUrlSnapshot: isFreeKey ? null : item.websiteUrlSnapshot || null,
+      formulasSnapshot: Array.isArray(item.formulasSnapshot)
+        ? item.formulasSnapshot.filter((f) => Boolean(f && f.trim()))
+        : [],
+      hsCodeSnapshot: item.hsCodeSnapshot || null,
+      cartonQtySnapshot:
+        typeof item.cartonQtySnapshot === "number" && item.cartonQtySnapshot > 0
+          ? Math.floor(item.cartonQtySnapshot)
+          : null,
+      netWeightSnapshot:
+        typeof item.netWeightSnapshot === "number" && item.netWeightSnapshot > 0
+          ? item.netWeightSnapshot
+          : null,
+      cartonGwSnapshot:
+        typeof item.cartonGwSnapshot === "number" && item.cartonGwSnapshot > 0
+          ? item.cartonGwSnapshot
+          : null,
+      cartonDimSnapshot: item.cartonDimSnapshot || null,
+      cbmSnapshot:
+        typeof item.cbmSnapshot === "number" && item.cbmSnapshot > 0
+          ? item.cbmSnapshot
+          : null,
+      stepTiersSnapshot: (item.stepTiersSnapshot || []) as unknown as Prisma.InputJsonValue,
+      quantity: cartons,
+      units,
+      unitPrice,
+      discount: Math.max(0, Number(item.discount) || 0),
+      totalPrice,
+      totalNetWeight:
+        typeof item.totalNetWeight === "number" && item.totalNetWeight > 0
+          ? Math.round(item.totalNetWeight * 1000) / 1000
+          : null,
+      totalWeight:
+        typeof item.totalWeight === "number" && item.totalWeight > 0
+          ? Math.round(item.totalWeight * 1000) / 1000
+          : null,
+      totalCBM:
+        typeof item.totalCBM === "number" && item.totalCBM > 0
+          ? Math.round(item.totalCBM * 10000) / 10000
+          : null,
+      isManualPrice: Boolean(item.isManualPrice),
+    };
+  });
+
+  const documentType = normalizeDocumentType(input.documentType);
+  const discountType = normalizeDiscountType(input.discountType);
+  const discountValue = Math.max(0, Number(input.discountValue) || 0);
+  const vatRate = Math.max(0, Math.min(100, Number(input.vatRate) || 0));
+
+  const totals = calculateQuotationTotals(sanitizedItems, {
+    discountType,
+    discountValue,
+    vatRate,
+  });
+
+  const status: QuoteStatus = input.status || existing.status || QuoteStatus.SENT;
+  const now = new Date();
+  const parsedDocDate = input.documentDate ? new Date(input.documentDate) : now;
+  const documentDate = Number.isNaN(parsedDocDate.getTime()) ? now : parsedDocDate;
+  const validDays =
+    typeof input.validDays === "number" && input.validDays > 0 && input.validDays <= 365
+      ? Math.floor(input.validDays)
+      : 30;
+  const validUntil = new Date(documentDate.getTime() + validDays * 24 * 60 * 60 * 1000);
+
+  const canonicalCompanyName = company.displayName || company.name;
+  const customerSnapshot: QuotationCustomerSnapshot = {
+    companyId: company.id,
+    companyName: canonicalCompanyName,
+    contactName: resolvedContactName || canonicalCompanyName,
+    email: input.customerSnapshot?.email?.trim() || company.email || null,
+    phone: input.customerSnapshot?.phone?.trim() || company.phone || null,
+    address: input.customerSnapshot?.address?.trim() || company.address || null,
+    country: input.customerSnapshot?.country?.trim() || company.country || null,
+    taxId: input.customerSnapshot?.taxId?.trim() || null,
+  };
+
+  const bankAccountSnapshot =
+    input.bankAccountSnapshot !== undefined
+      ? input.bankAccountSnapshot
+      : DEFAULT_BANK_ACCOUNT;
+
+  const importantNotes = Array.isArray(input.importantNotes)
+    ? input.importantNotes.map((n) => n.trim()).filter(Boolean)
+    : [...DEFAULT_IMPORTANT_NOTES];
+
+  const layoutOptions: QuotationLayoutOptions = {
+    ...DEFAULT_QUOTATION_LAYOUT_OPTIONS,
+    ...input.layoutOptions,
+    includeOrderQty: Boolean(input.includeOrderQty),
+  };
+
+  const targetNumber = input.customQuoteNumber
+    ? sanitizeDocumentNumber(input.customQuoteNumber)
+    : existing.quoteNumber;
+
+  if (!targetNumber) {
+    throw new Error("Document number cannot be empty.");
+  }
+
+  if (targetNumber.toLowerCase() !== existing.quoteNumber.toLowerCase()) {
+    const conflict = await prisma.quotation.findFirst({
+      where: {
+        quoteNumber: { equals: targetNumber, mode: "insensitive" },
+        id: { not: id },
+      },
+      select: { id: true },
+    });
+    if (conflict) {
+      throw new Error(
+        `Document number "${targetNumber}" is already in use. Please choose another number.`
+      );
+    }
+  }
+
+  const includeRelations = {
+    company: {
+      select: {
+        id: true,
+        name: true,
+        displayName: true,
+        country: true,
+        email: true,
+        phone: true,
+        address: true,
+      },
+    },
+    creator: {
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        image: true,
+      },
+    },
+    salesOwner: {
+      select: {
+        id: true,
+        name: true,
+        email: true,
+      },
+    },
+    contact: {
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        phone: true,
+      },
+    },
+    opportunity: {
+      select: {
+        id: true,
+        topic: true,
+      },
+    },
+    revisionOf: {
+      select: {
+        id: true,
+        quoteNumber: true,
+      },
+    },
+    revisions: {
+      select: {
+        id: true,
+        quoteNumber: true,
+        documentType: true,
+        status: true,
+        createdAt: true,
+        totalAmount: true,
+        currency: true,
+      },
+    },
+    items: true,
+  } as const;
+
+  let updated: FullQuotationRecord;
+  try {
+    updated = await prisma.quotation.update({
+      where: { id },
+      data: {
+        quoteNumber: targetNumber,
+        documentType,
+        documentDate,
+        title: input.title?.trim() || null,
+        status,
+        currency: input.currency === "USD" ? "USD" : "THB",
+        exchangeRate:
+          typeof input.exchangeRate === "number" && input.exchangeRate > 0
+            ? input.exchangeRate
+            : null,
+        incoterm: input.incoterm?.trim() || "FACTORY EX-WORK",
+        shippedFrom: input.shippedFrom?.trim() || "Bangkok, Thailand",
+        shippedTo: input.shippedTo?.trim() || null,
+        preparedBy: resolvedPreparedBy,
+        countryOfOrigin: input.countryOfOrigin?.trim() || "Thailand",
+        shippingMark: input.shippingMark?.trim() || null,
+        paymentTerm: input.paymentTerm?.trim() || null,
+        note: input.note?.trim() || null,
+        discountType,
+        discountValue,
+        discountLabel: input.discountLabel?.trim() || null,
+        discountAmount: totals.discountAmount,
+        vatRate,
+        vatAmount: totals.vatAmount,
+        subtotalAmount: totals.subtotalAmount,
+        includeOrderQty: Boolean(input.includeOrderQty),
+        totalCartons: totals.totalCartons,
+        totalPieces: totals.totalPieces,
+        totalAmount: totals.totalAmount,
+        totalNetWeight: totals.totalNetWeight,
+        totalWeight: totals.totalWeight,
+        totalCBM: totals.totalCBM,
+        customerSnapshot: customerSnapshot as unknown as Prisma.InputJsonValue,
+        bankAccountSnapshot: (bankAccountSnapshot ?? null) as unknown as Prisma.InputJsonValue,
+        importantNotes: importantNotes as unknown as Prisma.InputJsonValue,
+        layoutOptions: layoutOptions as unknown as Prisma.InputJsonValue,
+        companyId: company.id,
+        contactId: validContactId,
+        opportunityId: validOpportunityId,
+        salesOwnerId: validSalesOwnerId,
+        validUntil,
+        sentAt:
+          status === QuoteStatus.SENT && !existing.sentAt ? now : existing.sentAt,
+        items: {
+          deleteMany: {},
+          create: sanitizedItems,
+        },
+      },
+      include: includeRelations,
+    });
+  } catch (err) {
+    const prismaErr = err as { code?: string };
+    if (prismaErr?.code === "P2002") {
+      throw new Error(
+        `Document number "${targetNumber}" is already in use. Please choose another number.`
+      );
+    }
+    throw err;
+  }
+
+  if (validOpportunityId) {
+    const docLabel =
+      QUOTATION_DOCUMENT_TYPE_META[documentType]?.computerNoticeSubject || "Quotation";
+    const valueSummary =
+      documentType === "PACKING_LIST"
+        ? totals.totalCartons > 0
+          ? ` (${totals.totalCartons} CTN)`
+          : ""
+        : totals.totalAmount > 0
+        ? ` (${formatQuotationMoney(totals.totalAmount, input.currency === "USD" ? "USD" : "THB")})`
+        : "";
+    const systemContent = `Updated ${docLabel} ${updated.quoteNumber}${valueSummary}`;
+
+    try {
+      const createdLog = await prisma.activityLog.create({
+        data: {
+          opportunityId: validOpportunityId,
+          userId: actorId,
+          type: "SYSTEM_UPDATE",
+          content: systemContent,
+        },
+        include: {
+          user: true,
+          replies: { include: { user: true }, orderBy: { createdAt: "asc" } },
+        },
+      });
+      void notifyPrivatePipelineUpdate(validOpportunityId, {
+        action: "ACTIVITY_ADDED",
+        dealId: validOpportunityId,
+        activityLog: createdLog,
+      }).catch((err) => {
+        console.warn("[updateQuotation] Failed to push quotation update log:", err);
+      });
+    } catch (logErr) {
+      console.warn("[updateQuotation] Failed to create opportunity update log:", logErr);
+    }
+  }
+
+  return {
+    success: true,
+    quotation: mapQuotationRecordToDetailDTO(updated),
+  };
+}
+
 export async function getQuotations(params?: {
   search?: string;
   status?: QuoteStatus | "ALL";
@@ -1713,7 +2130,8 @@ export async function deleteQuotation(
 
 export async function getRequotePayload(
   id: string,
-  overrideDocumentType?: QuotationDocumentType
+  overrideDocumentType?: QuotationDocumentType,
+  mode: "duplicate" | "edit" = "duplicate"
 ): Promise<{
   seed: RequoteSeed;
   selectedProducts: ProductListItemDTO[];
@@ -1931,9 +2349,15 @@ export async function getRequotePayload(
     }
   }
 
+  const isEditMode = mode === "edit" && !overrideDocumentType;
   const seed: RequoteSeed = {
-    revisionOfId: quote.id,
-    revisionOfQuoteNumber: quote.quoteNumber,
+    editQuotationId: isEditMode ? quote.id : null,
+    sourceQuoteNumber: quote.quoteNumber,
+    sourceDocumentDate: quote.documentDate || quote.createdAt,
+    revisionOfId: isEditMode ? quote.revisionOfId : quote.id,
+    revisionOfQuoteNumber: isEditMode
+      ? quote.revisionOfQuoteNumber
+      : quote.quoteNumber,
     documentType: overrideDocumentType || quote.documentType,
     companyId: quote.companyId,
     contactId: quote.contactId || null,

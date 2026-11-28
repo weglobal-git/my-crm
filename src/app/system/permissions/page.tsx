@@ -1,11 +1,10 @@
 import { getPermissionMatrix } from "@/lib/actions/permission";
 import { PermissionMatrix } from "@/components/system/PermissionMatrix";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession } from "@/lib/auth";
 import { redirect } from "next/navigation";
 
 export default async function PermissionsPage() {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   
   if (!session?.user) {
     redirect("/login");

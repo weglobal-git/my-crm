@@ -21,11 +21,40 @@ import { usePermissions } from "@/providers/PermissionProvider";
 import type { PendingAcceleratorInfo } from "@/lib/actions/ai-accelerator";
 import type { PipelineDepartmentOption, PipelineStageTitlesByDepartment } from "@/lib/pipeline-stage-titles";
 import type { UserLeaveDTO } from "@/lib/actions/holiday";
+import { QuotationQuickToolsPill } from "@/components/quotation/QuotationQuickToolsPill";
+import { getRequotePayload } from "@/lib/actions/quotation";
+import type {
+  AiCatalogProductSummary,
+  AiQuickQuoteAppliedItem,
+} from "@/lib/quotation/quotation-ai-parser";
+import type {
+  QuotationDocumentType,
+  QuotationListItemDTO,
+  RequoteSeed,
+} from "@/lib/quotation/quotation-dto";
+import type {
+  ProductListItemDTO,
+  ProductOverviewDTO,
+} from "@/lib/product/product-dto";
 
 const OperationsBoard = dynamic(
   () => import("./OperationsBoard").then((m) => m.OperationsBoard),
   { ssr: false }
 );
+const loadProductCatalogPrintModal = () =>
+  import("@/components/product/ProductCatalogPrintModal").then(
+    (m) => m.ProductCatalogPrintModal
+  );
+const ProductCatalogPrintModal = dynamic(loadProductCatalogPrintModal, {
+  ssr: false,
+});
+const loadProductAiQuickQuoteDrawer = () =>
+  import("@/components/product/ProductAiQuickQuoteDrawer").then(
+    (m) => m.ProductAiQuickQuoteDrawer
+  );
+const ProductAiQuickQuoteDrawer = dynamic(loadProductAiQuickQuoteDrawer, {
+  ssr: false,
+});
 import {
   getPipelineCardDensityStorageKey,
   getStoredPipelineCardDensityClient,
@@ -216,6 +245,79 @@ export function PipelineView({
   const canShowRevenuePill = activeDept
     ? (isAdmin ? Boolean(activeDept.hasSalesAccess) : (Boolean(activeDept.hasSalesAccess) && canSee("pipeline.information")))
     : canSee("pipeline.information");
+
+  const canUseQuotationTools = Boolean(
+    isAdmin ||
+      canSee("pipeline.quotation") ||
+      canSee("product") ||
+      canSee("pipeline.information")
+  );
+
+  // On-demand Catalog / Quotation Builder / AI Quick Quote Drawer state for Pipeline toolbar
+  const [isAiQuickQuoteDrawerOpen, setIsAiQuickQuoteDrawerOpen] = useState(false);
+  const [quotationModalState, setQuotationModalState] = useState<{
+    key: number;
+    mode: "catalog" | "quotation" | "quotation_history";
+    aiItems?: {
+      items: AiQuickQuoteAppliedItem[];
+      catalogProducts: AiCatalogProductSummary[];
+    } | null;
+    historyDocId?: string | null;
+    requote?: {
+      seed: RequoteSeed;
+      selectedProducts: ProductListItemDTO[];
+      initialOverviews: ProductOverviewDTO[];
+    } | null;
+  } | null>(null);
+
+  const openPipelineQuotationModal = useCallback(
+    (opts: {
+      mode: "catalog" | "quotation" | "quotation_history";
+      aiItems?: {
+        items: AiQuickQuoteAppliedItem[];
+        catalogProducts: AiCatalogProductSummary[];
+      } | null;
+      historyDocId?: string | null;
+      requote?: {
+        seed: RequoteSeed;
+        selectedProducts: ProductListItemDTO[];
+        initialOverviews: ProductOverviewDTO[];
+      } | null;
+    }) => {
+      void loadProductCatalogPrintModal();
+      setQuotationModalState({
+        key: Date.now(),
+        mode: opts.mode,
+        aiItems: opts.aiItems ?? null,
+        historyDocId: opts.historyDocId ?? null,
+        requote: opts.requote ?? null,
+      });
+    },
+    []
+  );
+
+  const handleOpenHistoryInPipelineBuilder = useCallback(
+    async (
+      doc: QuotationListItemDTO,
+      mode: "edit" | "duplicate",
+      overrideDocType?: QuotationDocumentType
+    ) => {
+      try {
+        const payload = await getRequotePayload(doc.id, overrideDocType, mode);
+        openPipelineQuotationModal({
+          mode: "quotation",
+          requote: {
+            seed: payload.seed,
+            selectedProducts: payload.selectedProducts,
+            initialOverviews: payload.initialOverviews,
+          },
+        });
+      } catch (err) {
+        console.error("Failed to open quotation in Builder from pipeline toolbar:", err);
+      }
+    },
+    [openPipelineQuotationModal]
+  );
 
   // Esc to clear active board filters (owner from ⌘+Click, card type, revenue, yellow, or red)
   useEffect(() => {
@@ -622,28 +724,41 @@ export function PipelineView({
                 )}
               </div>
 
-              {/* Centralized Filters Button */}
+              {/* Unified Catalog | Quotation | AI Quote Long Pill (Sales / Quotation permission) */}
+              {canUseQuotationTools && (
+                <QuotationQuickToolsPill
+                  className="hidden sm:flex"
+                  onOpenCatalog={() => openPipelineQuotationModal({ mode: "catalog" })}
+                  onOpenQuotation={() => openPipelineQuotationModal({ mode: "quotation" })}
+                  onOpenAiQuote={() => {
+                    void loadProductAiQuickQuoteDrawer();
+                    setIsAiQuickQuoteDrawerOpen(true);
+                  }}
+                />
+              )}
+
+              {/* Centralized Filters Button (Clean icon-only circle matching Product & Contact) */}
               <button
                 type="button"
                 onClick={() => setIsFiltersOpen(true)}
                 onMouseEnter={() => void preload("all-users", getAllUsers)}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold flex items-center gap-2 border transition-all cursor-pointer ${
+                aria-label="Filters & Manage"
+                className={`w-8 h-8 rounded-full flex items-center justify-center border transition-all cursor-pointer relative shrink-0 ${
                   activeFilterCount > 0
-                    ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C]"
+                    ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C] hover:bg-[#C7F33C]/20"
                     : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-white hover:bg-[#3A3B3C]"
                 }`}
                 title="Filters & Manage"
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Filters</span>
                 {activeFilterCount > 0 && (
-                  <span className="w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center">
+                  <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center tabular-nums">
                     {activeFilterCount}
                   </span>
                 )}
               </button>
 
-              {/* New Card Button (Always rendered, disabled in Completed view to prevent layout shift) */}
+              {/* New Card Button (Clean icon-only circular primary CTA) */}
               <CreateDealButton 
                 stages={stages} 
                 companies={companies} 
@@ -687,6 +802,57 @@ export function PipelineView({
           isOpen={isLtcOpen}
           onClose={() => setIsLtcOpen(false)}
           stages={stages}
+        />
+      )}
+
+      {/* Shared AI Quick Quote & History Drawer (on-demand from Pipeline toolbar) */}
+      {canUseQuotationTools && isAiQuickQuoteDrawerOpen && (
+        <ProductAiQuickQuoteDrawer
+          isOpen={isAiQuickQuoteDrawerOpen}
+          onClose={() => setIsAiQuickQuoteDrawerOpen(false)}
+          onApplyAiItems={(items, catalogProducts) =>
+            openPipelineQuotationModal({
+              mode: "quotation",
+              aiItems: { items, catalogProducts },
+            })
+          }
+          onOpenBlankBuilder={() =>
+            openPipelineQuotationModal({ mode: "quotation" })
+          }
+          onOpenHistoryDocument={(doc) =>
+            openPipelineQuotationModal({
+              mode: "quotation_history",
+              historyDocId: doc.id,
+            })
+          }
+          onEditHistoryDocument={(doc) =>
+            void handleOpenHistoryInPipelineBuilder(doc, "edit")
+          }
+          onDuplicateHistoryDocument={(doc, docType) =>
+            void handleOpenHistoryInPipelineBuilder(doc, "duplicate", docType)
+          }
+        />
+      )}
+
+      {/* Shared Central Catalog / Quotation Builder Modal (on-demand from Pipeline toolbar) */}
+      {canUseQuotationTools && quotationModalState && (
+        <ProductCatalogPrintModal
+          key={quotationModalState.key}
+          isOpen={true}
+          onClose={() => setQuotationModalState(null)}
+          selectedProducts={quotationModalState.requote?.selectedProducts ?? []}
+          initialOverviews={quotationModalState.requote?.initialOverviews}
+          initialMode={
+            quotationModalState.mode === "catalog" ? "catalog" : "quotation"
+          }
+          initialQuotationTab={
+            quotationModalState.mode === "quotation_history"
+              ? "history"
+              : "builder"
+          }
+          initialAiAppliedItems={quotationModalState.aiItems ?? null}
+          initialHistoryDocumentId={quotationModalState.historyDocId ?? null}
+          initialQuotationSeed={quotationModalState.requote?.seed ?? null}
         />
       )}
 

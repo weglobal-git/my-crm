@@ -20,10 +20,9 @@ export default function PipelineLoading() {
               <div className="h-9 w-20 bg-[#3A3B3C]/50 rounded-full animate-pulse" />
               {/* Search Box Pill */}
               <div className="h-9 w-52 bg-[#3A3B3C]/50 rounded-full animate-pulse" />
-              {/* Card Type Filter Pill */}
-              <div className="h-9 w-28 bg-[#3A3B3C]/50 rounded-full animate-pulse" />
-              {/* + New Button */}
-              <div className="h-9 w-20 bg-[#C7F33C]/40 rounded-full animate-pulse" />
+              {/* Circular Filter & + New Button Skeletons */}
+              <div className="w-8 h-8 bg-[#3A3B3C]/50 rounded-full animate-pulse" />
+              <div className="w-8 h-8 bg-[#C7F33C]/40 rounded-full animate-pulse" />
             </div>
           </div>
 

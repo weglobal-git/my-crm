@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from "react";
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useSession } from "next-auth/react";
 import { getUserVisibleMenuKeys, getDbMenus } from "@/lib/actions/permission";
 import { MenuDefinition, MENU_REGISTRY } from "@/lib/menu-registry";
@@ -98,12 +98,15 @@ export function PermissionProvider({
   children,
   initialVisibleKeys = [],
   initialDbMenus = MENU_REGISTRY,
+  initialSessionUserId = null,
 }: { 
   children: React.ReactNode;
   initialVisibleKeys?: string[];
   initialDbMenus?: MenuDefinition[];
+  initialSessionUserId?: string | null;
 }) {
   const { data: session, status } = useSession();
+  const sessionUserId = session?.user?.id ?? null;
   const isAdmin = session?.user?.role === "ADMIN";
 
   const [dbMenus, setDbMenus] = useState<MenuDefinition[]>(() => normalizeMenusWithRegistry(initialDbMenus));
@@ -117,18 +120,29 @@ export function PermissionProvider({
   });
 
   const [isLoading, setIsLoading] = useState<boolean>(() => {
-    if (initialVisibleKeys.length > 0) return false;
+    if (initialVisibleKeys.length > 0 || initialSessionUserId) return false;
     return status === "loading";
   });
 
   const [activeMainMenu, setActiveMainMenu] = useState<string | null>(null);
+  // Track which user+role was already hydrated from SSR so mount doesn't fire 2 redundant Server Actions
+  const syncedSignatureRef = useRef<string | null>(
+    initialSessionUserId ? `${initialSessionUserId}:${isAdmin ? "ADMIN" : "USER"}` : null
+  );
 
-  // 2. Background Revalidation: sync latest DB menus and permissions seamlessly
+  // 2. Sync DB menus and permissions only when missing SSR hydration or when user/role changes
   useEffect(() => {
     if (status === "loading") return;
 
-    if (status === "authenticated" && session?.user?.id) {
-      const currentUserId = session.user.id;
+    if (status === "authenticated" && sessionUserId) {
+      const signature = `${sessionUserId}:${isAdmin ? "ADMIN" : "USER"}`;
+      if (syncedSignatureRef.current === signature) {
+        saveStoredPermissions(sessionUserId, dbMenus, Array.from(visibleKeys));
+        setIsLoading(false);
+        return;
+      }
+
+      const currentUserId = sessionUserId;
       let cancelled = false;
 
       Promise.all([
@@ -154,6 +168,7 @@ export function PermissionProvider({
             : expandSaleDealVisibleKeys(keys || [], mappedMenus);
           const resolvedKeys = Array.from(expandedSet);
 
+          syncedSignatureRef.current = signature;
           setDbMenus(mappedMenus);
           setVisibleKeys(expandedSet);
           setIsLoading(false);
@@ -168,11 +183,13 @@ export function PermissionProvider({
         cancelled = true;
       };
     } else {
+      syncedSignatureRef.current = null;
       setDbMenus([]);
       setVisibleKeys(new Set());
       setIsLoading(false);
     }
-  }, [session, status, isAdmin]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionUserId, status, isAdmin]);
 
   const canSee = useCallback(
     (menuKey: string) =>

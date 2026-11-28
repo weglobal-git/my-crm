@@ -1,9 +1,15 @@
 "use server";
 
+import { cache } from "react";
 import prisma from "@/lib/prisma";
 import { MENU_REGISTRY } from "../menu-registry";
 import { revalidatePath } from "next/cache";
 import { invalidatePipelineRecipientCache } from "@/lib/pipeline-security";
+import {
+  CRM_CACHE_TAGS,
+  cachedQuery,
+  invalidateCrmPermissionTags,
+} from "@/lib/cache/crm-cache";
 
 export async function syncMenuRegistry(shouldRevalidate: boolean = true) {
   // Sync the hardcoded MENU_REGISTRY with the database
@@ -159,28 +165,62 @@ async function syncSaleDealProductPermissions() {
 }
 
 export async function getPermissionMatrix() {
-  const existingMenus = await prisma.menuItem.findMany();
-  const existingKeys = new Set(existingMenus.map((m) => m.key));
+  let [departments, menus] = await Promise.all([
+    prisma.department.findMany({
+      include: {
+        permissions: true,
+      },
+      orderBy: { name: 'asc' }
+    }),
+    prisma.menuItem.findMany({
+      orderBy: [{ level: 'asc' }, { sortOrder: 'asc' }]
+    }),
+  ]);
+
+  const existingKeys = new Set(menus.map((m) => m.key));
   const missingRegistryItems = MENU_REGISTRY.filter((m) => !existingKeys.has(m.key));
 
   if (missingRegistryItems.length > 0) {
     await syncMenuRegistry(false);
+    [departments, menus] = await Promise.all([
+      prisma.department.findMany({
+        include: {
+          permissions: true,
+        },
+        orderBy: { name: 'asc' }
+      }),
+      prisma.menuItem.findMany({
+        orderBy: [{ level: 'asc' }, { sortOrder: 'asc' }]
+      }),
+    ]);
   } else {
-    await syncSaleDealProductPermissions();
+    // Zero-write read fast path: check in memory whether any department with
+    // pipeline.information is missing product/parent permission before touching DB writes.
+    const menuByKey = new Map(menus.map((m) => [m.key, m]));
+    const saleDealMenu = menuByKey.get("pipeline.information");
+    const productMenu = menuByKey.get("product");
+    const productParent = productMenu?.parentKey ? menuByKey.get(productMenu.parentKey) : undefined;
+
+    if (saleDealMenu && productMenu) {
+      const needsProductSync = departments.some((dept) => {
+        const visibleIds = new Set(dept.permissions.filter((p) => p.visible).map((p) => p.menuItemId));
+        if (!visibleIds.has(saleDealMenu.id)) return false;
+        if (!visibleIds.has(productMenu.id)) return true;
+        if (productParent && !visibleIds.has(productParent.id)) return true;
+        return false;
+      });
+
+      if (needsProductSync) {
+        await syncSaleDealProductPermissions();
+        departments = await prisma.department.findMany({
+          include: {
+            permissions: true,
+          },
+          orderBy: { name: 'asc' }
+        });
+      }
+    }
   }
-
-  const departments = await prisma.department.findMany({
-    include: {
-      permissions: {
-        include: { menuItem: true },
-      },
-    },
-    orderBy: { name: 'asc' }
-  });
-
-  const menus = await prisma.menuItem.findMany({
-    orderBy: [{ level: 'asc' }, { sortOrder: 'asc' }]
-  });
 
   return { departments, menus };
 }
@@ -294,108 +334,102 @@ type DbMenuItem = {
   updatedAt: Date;
 };
 
-let cachedDbMenus: DbMenuItem[] | null = null;
-let lastDbMenusFetch = 0;
-const DB_MENUS_CACHE_TTL = 5 * 60 * 1000; // 5-minute memory cache
-
-const userVisibleKeysCache = new Map<string, { keys: string[]; expires: number }>();
-const USER_VISIBLE_KEYS_TTL = 60 * 1000; // 60-second memory cache
-
-export async function invalidatePermissionCache() {
-  cachedDbMenus = null;
-  lastDbMenusFetch = 0;
-  userVisibleKeysCache.clear();
+export async function invalidatePermissionCache(userId?: string) {
   invalidatePipelineRecipientCache();
+  invalidateCrmPermissionTags(userId);
 }
 
-export async function getUserVisibleMenuKeys(userId: string): Promise<string[]> {
-  const now = Date.now();
-  const cached = userVisibleKeysCache.get(userId);
-  if (cached && cached.expires > now) {
-    return cached.keys;
-  }
+const getUserVisibleMenuKeysRequestCached = cache(async (userId: string): Promise<string[]> => {
+  return cachedQuery(
+    async () => {
+      const user = await prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          id: true,
+          role: true,
+          departments: {
+            select: { id: true }
+          }
+        }
+      });
 
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: {
-      id: true,
-      role: true,
-      departments: {
-        select: { id: true }
+      if (!user) return [];
+
+      // If Admin, they see everything
+      if (user.role === "ADMIN") {
+        return MENU_REGISTRY.map(m => m.key);
       }
-    }
-  });
 
-  if (!user) return [];
+      if (user.departments.length === 0) {
+        return []; // No department assigned
+      }
 
-  // If Admin, they see everything
-  if (user.role === "ADMIN") {
-    const adminKeys = MENU_REGISTRY.map(m => m.key);
-    userVisibleKeysCache.set(userId, { keys: adminKeys, expires: now + USER_VISIBLE_KEYS_TTL });
-    return adminKeys;
-  }
+      // Fetch department permissions and menu hierarchy in parallel
+      const [permissions, allMenus] = await Promise.all([
+        prisma.departmentMenuPermission.findMany({
+          where: {
+            departmentId: { in: user.departments.map((d: { id: string }) => d.id) },
+            visible: true
+          },
+          select: {
+            menuItem: {
+              select: { key: true }
+            }
+          }
+        }),
+        prisma.menuItem.findMany({
+          select: {
+            level: true,
+            isLocked: true,
+            parentKey: true,
+            key: true
+          }
+        }),
+      ]);
 
-  if (user.departments.length === 0) {
-    userVisibleKeysCache.set(userId, { keys: [], expires: now + USER_VISIBLE_KEYS_TTL });
-    return []; // No department assigned
-  }
+      // A user can see a menu if ANY of their departments has it visible
+      const visibleKeys = new Set<string>(permissions.map((p: { menuItem: { key: string } }) => p.menuItem.key));
 
-  // Get permissions for all user's departments
-  const permissions = await prisma.departmentMenuPermission.findMany({
-    where: {
-      departmentId: { in: user.departments.map((d: { id: string }) => d.id) },
-      visible: true
+      // If a parent sub-menu is visible, any of its children that are isLocked MUST be visible
+      allMenus.forEach((m: { level: number; isLocked: boolean; parentKey: string | null; key: string }) => {
+        if (m.level === 3 && m.isLocked && m.parentKey) {
+          if (visibleKeys.has(m.parentKey)) {
+            visibleKeys.add(m.key);
+          }
+        }
+      });
+
+      // Departments with Sale Deal (pipeline.information) permission automatically get Product access
+      if (visibleKeys.has("pipeline.information")) {
+        visibleKeys.add("product");
+        const productMenu = allMenus.find((m) => m.key === "product") || MENU_REGISTRY.find((m) => m.key === "product");
+        if (productMenu?.parentKey) {
+          visibleKeys.add(productMenu.parentKey);
+        }
+      }
+
+      // Ensure any visible level-2 menu also marks its parent level-1 menu key as visible
+      allMenus.forEach((m: { level: number; parentKey: string | null; key: string }) => {
+        if (m.level === 2 && m.parentKey && visibleKeys.has(m.key)) {
+          visibleKeys.add(m.parentKey);
+        }
+      });
+
+      return Array.from(visibleKeys);
     },
-    select: {
-      menuItem: {
-        select: { key: true }
-      }
+    ["crm-user-visible-keys-v1", userId],
+    {
+      revalidate: 300,
+      tags: [CRM_CACHE_TAGS.permissions, CRM_CACHE_TAGS.userPermissions(userId)],
     }
-  });
+  );
+});
 
-  // A user can see a menu if ANY of their departments has it visible
-  const visibleKeys = new Set<string>(permissions.map((p: { menuItem: { key: string } }) => p.menuItem.key));
-
-  // If a parent sub-menu is visible, any of its children that are isLocked MUST be visible
-  const allMenus = await prisma.menuItem.findMany({
-    select: {
-      level: true,
-      isLocked: true,
-      parentKey: true,
-      key: true
-    }
-  });
-  allMenus.forEach((m: { level: number; isLocked: boolean; parentKey: string | null; key: string }) => {
-    if (m.level === 3 && m.isLocked && m.parentKey) {
-      if (visibleKeys.has(m.parentKey)) {
-        visibleKeys.add(m.key);
-      }
-    }
-  });
-
-  // Departments with Sale Deal (pipeline.information) permission automatically get Product access
-  if (visibleKeys.has("pipeline.information")) {
-    visibleKeys.add("product");
-    const productMenu = allMenus.find((m) => m.key === "product") || MENU_REGISTRY.find((m) => m.key === "product");
-    if (productMenu?.parentKey) {
-      visibleKeys.add(productMenu.parentKey);
-    }
-  }
-
-  // Ensure any visible level-2 menu also marks its parent level-1 menu key as visible
-  allMenus.forEach((m: { level: number; parentKey: string | null; key: string }) => {
-    if (m.level === 2 && m.parentKey && visibleKeys.has(m.key)) {
-      visibleKeys.add(m.parentKey);
-    }
-  });
-
-  const result = Array.from(visibleKeys);
-  userVisibleKeysCache.set(userId, { keys: result, expires: now + USER_VISIBLE_KEYS_TTL });
-  return result;
+export async function getUserVisibleMenuKeys(userId: string): Promise<string[]> {
+  return getUserVisibleMenuKeysRequestCached(userId);
 }
 
 export async function updateMenuStructure(menuId: string, newParentKey: string, newSortOrder: number) {
-  await invalidatePermissionCache();
   await prisma.menuItem.update({
     where: { id: menuId },
     data: {
@@ -403,43 +437,59 @@ export async function updateMenuStructure(menuId: string, newParentKey: string, 
       sortOrder: newSortOrder,
     },
   });
+  await invalidatePermissionCache();
   return { success: true };
 }
 
-export async function getDbMenus() {
-  const now = Date.now();
-  if (cachedDbMenus && now - lastDbMenusFetch < DB_MENUS_CACHE_TTL) {
-    return cachedDbMenus;
-  }
-
+const getDbMenusRequestCached = cache(async (): Promise<DbMenuItem[]> => {
   try {
-    let menus = await prisma.menuItem.findMany({
-      orderBy: [{ level: 'asc' }, { sortOrder: 'asc' }]
-    });
+    const rawMenus = await cachedQuery(
+      async () => {
+        let menus = await prisma.menuItem.findMany({
+          orderBy: [{ level: 'asc' }, { sortOrder: 'asc' }]
+        });
 
-    // Auto-sync if any MENU_REGISTRY item (e.g. product) is missing in database or missing href
-    const existingByKey = new Map(menus.map((m) => [m.key, m]));
-    const needsSync = MENU_REGISTRY.some((reg) => {
-      const dbItem = existingByKey.get(reg.key);
-      if (!dbItem) return true;
-      if (reg.href && !dbItem.href) return true;
-      return false;
-    });
+        // Auto-sync if any MENU_REGISTRY item (e.g. product) is missing in database or missing href
+        const existingByKey = new Map(menus.map((m) => [m.key, m]));
+        const needsSync = MENU_REGISTRY.some((reg) => {
+          const dbItem = existingByKey.get(reg.key);
+          if (!dbItem) return true;
+          if (reg.href && !dbItem.href) return true;
+          return false;
+        });
 
-    if (needsSync) {
-      await syncMenuRegistry(false);
-      menus = await prisma.menuItem.findMany({
-        orderBy: [{ level: 'asc' }, { sortOrder: 'asc' }]
-      });
-    }
+        if (needsSync) {
+          await syncMenuRegistry(false);
+          menus = await prisma.menuItem.findMany({
+            orderBy: [{ level: 'asc' }, { sortOrder: 'asc' }]
+          });
+        }
 
-    cachedDbMenus = menus;
-    lastDbMenusFetch = now;
+        return menus;
+      },
+      ["crm-db-menus-v1"],
+      {
+        revalidate: 3600,
+        tags: [CRM_CACHE_TAGS.menus],
+      }
+    );
+
+    // Revive Date fields serialized by unstable_cache
+    const menus: DbMenuItem[] = rawMenus.map((m) => ({
+      ...m,
+      createdAt: m.createdAt instanceof Date ? m.createdAt : new Date(m.createdAt),
+      updatedAt: m.updatedAt instanceof Date ? m.updatedAt : new Date(m.updatedAt),
+    }));
+
     return menus;
   } catch (err) {
     console.error("[getDbMenus] Error:", err);
-    return cachedDbMenus || [];
+    return [];
   }
+});
+
+export async function getDbMenus() {
+  return getDbMenusRequestCached();
 }
 
 export async function createMainMenu(label: string, icon: string) {
@@ -458,6 +508,7 @@ export async function createMainMenu(label: string, icon: string) {
       sortOrder: maxSort + 1,
     }
   });
+  await invalidatePermissionCache();
   return { success: true, menu: created };
 }
 
@@ -466,6 +517,7 @@ export async function updateMenuDetails(id: string, label: string, icon: string,
     where: { id },
     data: { label, icon, description }
   });
+  await invalidatePermissionCache();
   return { success: true };
 }
 
@@ -488,6 +540,7 @@ export async function deleteMainMenu(id: string) {
   });
   
   await prisma.menuItem.delete({ where: { id } });
+  await invalidatePermissionCache();
   return { success: true };
 }
 
@@ -501,6 +554,7 @@ export async function updateMainMenuSortOrders(updates: {id: string, sortOrder: 
       })
     )
   );
+  await invalidatePermissionCache();
   return { success: true };
 }
 

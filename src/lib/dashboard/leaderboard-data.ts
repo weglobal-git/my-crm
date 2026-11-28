@@ -1,6 +1,11 @@
 import 'server-only';
 
 import prisma from '@/lib/prisma';
+import {
+  CRM_CACHE_TAGS,
+  cachedQuery,
+  invalidateCrmLeaderboardTags,
+} from '@/lib/cache/crm-cache';
 import type { PipelineActor } from '@/lib/pipeline-security';
 import {
   bangkokBoundary,
@@ -78,6 +83,7 @@ export function invalidateLeaderboardCache(scope?: string): void {
     if (scope === 'ADMIN') {
       leaderboardMemoryCache.clear();
       winnerMemoryCache.clear();
+      invalidateCrmLeaderboardTags();
       return;
     }
     for (const key of leaderboardMemoryCache.keys()) {
@@ -90,10 +96,62 @@ export function invalidateLeaderboardCache(scope?: string): void {
         winnerMemoryCache.delete(key);
       }
     }
+    invalidateCrmLeaderboardTags();
   } else {
     leaderboardMemoryCache.clear();
     winnerMemoryCache.clear();
+    invalidateCrmLeaderboardTags();
   }
+}
+
+async function getCachedLeaderboardDepartments(actor: PipelineActor) {
+  const actorScopeKey = actor.role === 'ADMIN' ? 'ADMIN' : actor.id;
+  return cachedQuery(
+    async () => {
+      const departmentQuery =
+        actor.role === 'ADMIN'
+          ? {}
+          : {
+              users: {
+                some: { id: actor.id },
+              },
+            };
+
+      return prisma.department.findMany({
+        where: departmentQuery,
+        select: {
+          id: true,
+          name: true,
+          users: {
+            select: {
+              id: true,
+              name: true,
+              image: true,
+            },
+          },
+          permissions: {
+            where: {
+              visible: true,
+              menuItem: {
+                key: 'pipeline.information',
+              },
+            },
+            select: {
+              id: true,
+            },
+          },
+        },
+        orderBy: {
+          name: 'asc',
+        },
+      });
+    },
+    ['crm-leaderboard-depts-v1', actorScopeKey],
+    {
+      revalidate: 300,
+      tags: [CRM_CACHE_TAGS.permissions, CRM_CACHE_TAGS.usersDirectory],
+    }
+  );
 }
 
 export function canActorAnalyseDepartment(role?: string | null): boolean {
@@ -169,20 +227,7 @@ export async function getDepartmentLeaderboardWinnerSummary(params: {
 }): Promise<LeaderboardWinnerSummaryResult> {
   const { actor, departmentId, month, year } = params;
 
-  const departmentQuery =
-    actor.role === 'ADMIN'
-      ? {}
-      : {
-          users: {
-            some: { id: actor.id },
-          },
-        };
-
-  const accessibleDepts = await prisma.department.findMany({
-    where: departmentQuery,
-    select: { id: true, name: true },
-    orderBy: { name: 'asc' },
-  });
+  const accessibleDepts = await getCachedLeaderboardDepartments(actor);
 
   if (accessibleDepts.length === 0) {
     return { rank1: null };
@@ -264,44 +309,8 @@ export async function getDepartmentLeaderboardData(params: {
   const normCountry = country?.trim().toLowerCase() || '';
   const normAccount = account?.trim().toLowerCase() || '';
 
-  // 1. Fetch accessible departments for RBAC validation & department switcher
-  const departmentQuery =
-    actor.role === 'ADMIN'
-      ? {}
-      : {
-          users: {
-            some: { id: actor.id },
-          },
-        };
-
-  const dbDepartments = await prisma.department.findMany({
-    where: departmentQuery,
-    select: {
-      id: true,
-      name: true,
-      users: {
-        select: {
-          id: true,
-          name: true,
-          image: true,
-        },
-      },
-      permissions: {
-        where: {
-          visible: true,
-          menuItem: {
-            key: 'pipeline.information',
-          },
-        },
-        select: {
-          id: true,
-        },
-      },
-    },
-    orderBy: {
-      name: 'asc',
-    },
-  });
+  // 1. Fetch accessible departments for RBAC validation & department switcher (cached)
+  const dbDepartments = await getCachedLeaderboardDepartments(actor);
 
   const availableDepartments: DepartmentInfo[] = dbDepartments.map((dept) => ({
     id: dept.id,
@@ -345,8 +354,11 @@ export async function getDepartmentLeaderboardData(params: {
   const targetDept = dbDepartments.find((d) => d.id === selectedDeptId)!;
   const hasSalesAccess = targetDept.permissions.length > 0;
   const departmentUsers = targetDept.users;
-  const userIds = departmentUsers.map((u) => u.id);
-  const userIdSet = new Set(userIds);
+
+  const baseData = await cachedQuery(
+    async () => {
+      const userIds = departmentUsers.map((u) => u.id);
+      const userIdSet = new Set(userIds);
 
   // 3. Date boundary for the selected period (Asia/Bangkok)
   const startDate = bangkokBoundary(year, month - 1);
@@ -1654,7 +1666,7 @@ export async function getDepartmentLeaderboardData(params: {
     },
   ];
 
-  const baseData: DepartmentLeaderboardData = {
+  const computedBaseData: DepartmentLeaderboardData = {
     departmentId: targetDept.id,
     departmentName: targetDept.name,
     hasSalesAccess,
@@ -1664,6 +1676,15 @@ export async function getDepartmentLeaderboardData(params: {
     overallXpItems: rankedXp,
     categories,
   };
+
+  return computedBaseData;
+    },
+    ['crm-leaderboard-dept-v1', selectedDeptId, String(month), String(year), normCountry, normAccount],
+    {
+      revalidate: 120,
+      tags: [CRM_CACHE_TAGS.leaderboard, CRM_CACHE_TAGS.holidays, CRM_CACHE_TAGS.leaves],
+    }
+  );
 
   leaderboardMemoryCache.set(deptCacheKey, {
     data: baseData,

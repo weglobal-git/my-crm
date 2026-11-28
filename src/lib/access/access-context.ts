@@ -1,9 +1,8 @@
 import 'server-only';
 
 import { cache } from 'react';
-import { getServerSession } from 'next-auth';
 import type { Role } from '@prisma/client';
-import { authOptions } from '@/lib/auth';
+import { getCachedServerSession } from '@/lib/auth';
 import prisma from '@/lib/prisma';
 import type { PipelineActor } from '@/lib/pipeline-security';
 
@@ -30,7 +29,7 @@ export function clearUserPipelineAccessCache(userId?: string) {
  * Resolves exclusively from authenticated server session.
  */
 export const resolveAccessContext = cache(async (): Promise<AccessContext> => {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user) throw new Error('Unauthorized');
 
   let userId = session.user.id;

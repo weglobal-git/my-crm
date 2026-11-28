@@ -1,11 +1,11 @@
 "use server";
 
 import prisma from "@/lib/prisma";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession, invalidateAuthUserCache } from "@/lib/auth";
+import { invalidateCrmUsersDirectoryTags } from "@/lib/cache/crm-cache";
 
 export async function updateProfileImage(imageUrl: string) {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
 
   if (!session?.user?.id) {
     throw new Error("Unauthorized");
@@ -17,6 +17,8 @@ export async function updateProfileImage(imageUrl: string) {
       data: { image: imageUrl },
     });
 
+    invalidateAuthUserCache(session.user.id);
+    invalidateCrmUsersDirectoryTags();
     return { success: true, image: updatedUser.image };
   } catch (error) {
     console.error("Error updating profile image:", error);
@@ -25,7 +27,7 @@ export async function updateProfileImage(imageUrl: string) {
 }
 
 export async function updateProfileName(name: string) {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
 
   if (!session?.user?.id) {
     throw new Error("Unauthorized");
@@ -37,6 +39,8 @@ export async function updateProfileName(name: string) {
       data: { name },
     });
 
+    invalidateAuthUserCache(session.user.id);
+    invalidateCrmUsersDirectoryTags();
     return { success: true, name: updatedUser.name };
   } catch (error) {
     console.error("Error updating profile name:", error);

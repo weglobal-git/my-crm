@@ -207,7 +207,14 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
     }
   };
 
+  // Cache tab-level external telemetry fetches (Cloudinary / Google Drive / AI stats) for 60s
+  // so switching between Dashboard, Integrations, Users, and Departments is instant (0ms).
+  const lastDashboardFetchAtRef = React.useRef<number>(0);
+  const lastGDriveFetchAtRef = React.useRef<number>(0);
+  const TELEMETRY_CACHE_TTL_MS = 60_000;
+
   React.useEffect(() => {
+    let cancelled = false;
     const formatBytes = (bytes: number) => {
       if (bytes === 0) return '0 B';
       const k = 1024;
@@ -216,8 +223,17 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
       return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
     };
 
+    const now = Date.now();
+
     if (activeTab === 'dashboard') {
+      if (now - lastDashboardFetchAtRef.current < TELEMETRY_CACHE_TTL_MS) {
+        return;
+      }
+      lastDashboardFetchAtRef.current = now;
+      lastGDriveFetchAtRef.current = now;
+
       queueMicrotask(() => {
+        if (cancelled) return;
         setIsLoadingCloudinary(true);
         setIsLoadingGDrive(true);
         setIsLoadingAiStats(true);
@@ -226,19 +242,19 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
       fetch('/api/system/storage')
         .then(res => res.json())
         .then(data => {
-          if (data.success) {
+          if (!cancelled && data.success) {
             setCloudinaryStorage({ percent: data.storage.used_percent, usageStr: formatBytes(data.storage.usage), limitStr: formatBytes(data.storage.limit) });
             setCloudinaryBandwidth({ percent: data.bandwidth.used_percent, usageStr: formatBytes(data.bandwidth.usage), limitStr: formatBytes(data.bandwidth.limit) });
           }
         })
         .catch(error => console.error("Failed to load Cloudinary data", error))
-        .finally(() => setIsLoadingCloudinary(false));
+        .finally(() => { if (!cancelled) setIsLoadingCloudinary(false); });
 
       // 2. Lazy load Google Drive quota
       fetch('/api/system/google/status')
         .then(res => res.json())
         .then(data => {
-          if (data.success) {
+          if (!cancelled && data.success) {
             setIsGoogleConnected(data.isConnected);
             if (data.email) setConnectedGoogleEmail(data.email);
             if (data.quota) {
@@ -247,25 +263,31 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
           }
         })
         .catch(error => console.error("Failed to load GDrive status", error))
-        .finally(() => setIsLoadingGDrive(false));
+        .finally(() => { if (!cancelled) setIsLoadingGDrive(false); });
 
       // 3. Lazy load AI Usage stats
       getSystemAiStats()
         .then(stats => {
-          setAiStats(stats);
-          if (stats?.budgetLimit) {
-            setBudgetLimitInput(stats.budgetLimit.toString());
+          if (!cancelled) {
+            setAiStats(stats);
+            if (stats?.budgetLimit) {
+              setBudgetLimitInput(stats.budgetLimit.toString());
+            }
           }
         })
         .catch(error => console.error("Failed to load AI stats", error))
-        .finally(() => setIsLoadingAiStats(false));
+        .finally(() => { if (!cancelled) setIsLoadingAiStats(false); });
 
     } else if (activeTab === 'integrations') {
-      queueMicrotask(() => setIsLoadingGDrive(true));
+      if (now - lastGDriveFetchAtRef.current < TELEMETRY_CACHE_TTL_MS) {
+        return;
+      }
+      lastGDriveFetchAtRef.current = now;
+      queueMicrotask(() => { if (!cancelled) setIsLoadingGDrive(true); });
       fetch('/api/system/google/status')
         .then(res => res.json())
         .then(data => {
-          if (data.success) {
+          if (!cancelled && data.success) {
             setIsGoogleConnected(data.isConnected);
             if (data.email) setConnectedGoogleEmail(data.email);
             if (data.quota) {
@@ -274,8 +296,12 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
           }
         })
         .catch(error => console.error("Failed to load GDrive status", error))
-        .finally(() => setIsLoadingGDrive(false));
+        .finally(() => { if (!cancelled) setIsLoadingGDrive(false); });
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [activeTab]);
 
   const handleConnectDrive = () => {
@@ -288,6 +314,9 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
       const data = await res.json();
       if (data.success) {
         setIsGoogleConnected(false);
+        setConnectedGoogleEmail(null);
+        lastGDriveFetchAtRef.current = 0;
+        lastDashboardFetchAtRef.current = 0;
         toast({ title: 'Disconnected', description: 'Google Drive has been unlinked.', type: 'info' });
       } else {
         toast({ title: 'Error', description: 'Failed to disconnect.', type: 'error' });

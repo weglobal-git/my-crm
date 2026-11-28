@@ -2,8 +2,7 @@
 
 import { after } from "next/server";
 import prisma from "@/lib/prisma";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession } from "@/lib/auth";
 import { Prisma } from "@prisma/client";
 
 import { 
@@ -61,7 +60,7 @@ export type GetMyNotificationsResult =
 
 export async function getMyNotifications(limit = 30): Promise<GetMyNotificationsResult> {
   try {
-    const session = await getServerSession(authOptions);
+    const session = await getCachedServerSession();
     if (!session?.user?.id) {
       return { success: true, data: [] };
     }
@@ -106,7 +105,7 @@ export async function getMyNotifications(limit = 30): Promise<GetMyNotifications
 
 // Mark notification as read (updates readAt timestamp without breaking workflow status)
 export async function markNotificationAsRead(notificationId: string) {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user?.id) throw new Error("Unauthorized");
 
   await prisma.notification.updateMany({
@@ -124,7 +123,7 @@ export async function markNotificationAsRead(notificationId: string) {
 
 // Mark all notifications as read
 export async function markAllNotificationsAsRead() {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user?.id) throw new Error("Unauthorized");
 
   await prisma.notification.updateMany({
@@ -141,7 +140,7 @@ export async function markAllNotificationsAsRead() {
 }
 
 export async function dismissNotification(notificationId: string) {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user?.id) throw new Error("Unauthorized");
 
   const updated = await prisma.notification.updateMany({
@@ -309,7 +308,7 @@ export async function requestTeamInvite(dealId: string, userId: string) {
 
 // Respond to notification (transfer or invite)
 export async function respondToNotification(notificationId: string, accept: boolean) {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user?.id) throw new Error("Unauthorized");
 
   const notification = await prisma.notification.findUnique({

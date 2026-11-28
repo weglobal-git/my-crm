@@ -1,48 +1,49 @@
 'use server';
 
+import { cache } from 'react';
 import prisma from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { getCachedServerSession } from '@/lib/auth';
 import { Prisma } from '@prisma/client';
 import { parseHolidayDates, parseUserLeaves, toggleHolidayDate, toggleUserLeave, type UserLeaveDTO } from '@/lib/holiday-config';
 import { dispatchCalendarHolidaysUpdate } from '@/lib/calendar/calendar-realtime-server';
 import { notifyPipelineAudience } from '@/lib/pipeline-security';
 import { dispatchDashboardInvalidation } from '@/lib/dashboard/dashboard-realtime-server';
+import {
+  CRM_CACHE_TAGS,
+  cachedQuery,
+  invalidateCrmCalendarConfigTags,
+} from '@/lib/cache/crm-cache';
 
 export type { UserLeaveDTO } from '@/lib/holiday-config';
 
 const CONFIG_ID = 'company_day_offs';
 const LEAVES_CONFIG_ID = 'user_leaves';
 
-let cachedHolidays: { data: string[]; timestamp: number } | null = null;
-let cachedLeaves: { data: UserLeaveDTO[]; timestamp: number } | null = null;
-const CACHE_TTL_MS = 60_000;
+const getCompanyHolidaysRequestCached = cache(async (): Promise<string[]> => {
+  try {
+    return await cachedQuery(
+      async () => {
+        const row = await prisma.systemConfig.findUnique({
+          where: { id: CONFIG_ID },
+          select: { googleRefreshToken: true },
+        });
+        if (!row?.googleRefreshToken) return [];
+        return parseHolidayDates(row.googleRefreshToken);
+      },
+      ['crm-company-holidays-v1'],
+      { revalidate: 3600, tags: [CRM_CACHE_TAGS.holidays] },
+    );
+  } catch (err) {
+    console.error('Failed to get company holidays:', err);
+    return [];
+  }
+});
 
 /**
  * Returns list of company holiday dates formatted as "YYYY-MM-DD"
  */
 export async function getCompanyHolidaysAction(): Promise<string[]> {
-  if (cachedHolidays && Date.now() - cachedHolidays.timestamp < CACHE_TTL_MS) {
-    return cachedHolidays.data;
-  }
-  try {
-    const row = await prisma.systemConfig.findUnique({
-      where: { id: CONFIG_ID },
-      select: { googleRefreshToken: true },
-    });
-
-    if (!row?.googleRefreshToken) {
-      cachedHolidays = { data: [], timestamp: Date.now() };
-      return [];
-    }
-
-    const holidays = parseHolidayDates(row.googleRefreshToken);
-    cachedHolidays = { data: holidays, timestamp: Date.now() };
-    return holidays;
-  } catch (err) {
-    console.error('Failed to get company holidays:', err);
-    return cachedHolidays?.data ?? [];
-  }
+  return getCompanyHolidaysRequestCached();
 }
 
 /**
@@ -51,7 +52,7 @@ export async function getCompanyHolidaysAction(): Promise<string[]> {
 export async function toggleCompanyHolidayAction(
   dateStr: string
 ): Promise<{ success: boolean; holidays: string[] }> {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user?.id) {
     throw new Error('Unauthorized');
   }
@@ -65,8 +66,8 @@ export async function toggleCompanyHolidayAction(
     toggleHolidayDate(parseHolidayDates(value), dateStr)
   );
 
-  // Update in-memory cache immediately
-  cachedHolidays = { data: updatedHolidays, timestamp: Date.now() };
+  // Expire cross-instance Data Cache immediately ({ expire: 0 })
+  invalidateCrmCalendarConfigTags('holidays');
 
   // Broadcast realtime updates across Calendar, Pipeline, and Leaderboard
   void dispatchCalendarHolidaysUpdate({ action: 'HOLIDAYS_UPDATED' });
@@ -79,31 +80,31 @@ export async function toggleCompanyHolidayAction(
   };
 }
 
+const getUserLeavesRequestCached = cache(async (): Promise<UserLeaveDTO[]> => {
+  try {
+    return await cachedQuery(
+      async () => {
+        const row = await prisma.systemConfig.findUnique({
+          where: { id: LEAVES_CONFIG_ID },
+          select: { googleRefreshToken: true },
+        });
+        if (!row?.googleRefreshToken) return [];
+        return parseUserLeaves(row.googleRefreshToken);
+      },
+      ['crm-user-leaves-v1'],
+      { revalidate: 3600, tags: [CRM_CACHE_TAGS.leaves] },
+    );
+  } catch (err) {
+    console.error('Failed to get user leaves:', err);
+    return [];
+  }
+});
+
 /**
  * Returns list of all user leaves across the system
  */
 export async function getUserLeavesAction(): Promise<UserLeaveDTO[]> {
-  if (cachedLeaves && Date.now() - cachedLeaves.timestamp < CACHE_TTL_MS) {
-    return cachedLeaves.data;
-  }
-  try {
-    const row = await prisma.systemConfig.findUnique({
-      where: { id: LEAVES_CONFIG_ID },
-      select: { googleRefreshToken: true },
-    });
-
-    if (!row?.googleRefreshToken) {
-      cachedLeaves = { data: [], timestamp: Date.now() };
-      return [];
-    }
-
-    const leaves = parseUserLeaves(row.googleRefreshToken);
-    cachedLeaves = { data: leaves, timestamp: Date.now() };
-    return leaves;
-  } catch (err) {
-    console.error('Failed to get user leaves:', err);
-    return cachedLeaves?.data ?? [];
-  }
+  return getUserLeavesRequestCached();
 }
 
 /**
@@ -112,7 +113,7 @@ export async function getUserLeavesAction(): Promise<UserLeaveDTO[]> {
 export async function toggleUserLeaveAction(
   dateStr: string
 ): Promise<{ success: boolean; leaves: UserLeaveDTO[] }> {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user?.id) {
     throw new Error('Unauthorized');
   }
@@ -134,8 +135,8 @@ export async function toggleUserLeaveAction(
       })
   );
 
-  // Update in-memory cache immediately
-  cachedLeaves = { data: updatedLeaves, timestamp: Date.now() };
+  // Expire cross-instance Data Cache immediately ({ expire: 0 })
+  invalidateCrmCalendarConfigTags('leaves');
 
   // Broadcast realtime updates across Calendar, Pipeline, and Leaderboard
   void dispatchCalendarHolidaysUpdate({ action: 'LEAVES_UPDATED' });

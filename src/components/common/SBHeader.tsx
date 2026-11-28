@@ -1,9 +1,10 @@
 "use client";
 
 import React from "react";
+import { SB_DOCUMENT_COMPANY_INFO } from "@/lib/quotation/quotation-dto";
 
 export interface SBHeaderProps {
-  /** Optional document title e.g. "Commercial Product Catalog", "Quotation", "Proforma Invoice" */
+  /** Optional legacy document title rendered under the logo when centered title is not used */
   documentTitle?: string;
   /** Optional document category badge or tag */
   documentBadge?: string;
@@ -15,20 +16,24 @@ export interface SBHeaderProps {
   pageInfo?: string;
   /** Item count or secondary metadata e.g. "24 Items" */
   metaInfo?: React.ReactNode;
-  /** Company Name override (defaults to official name) */
-  companyName?: string;
-  /** Company Address override (defaults to official address) */
+  /** Brand prefix override (defaults to official "sb") */
+  brandPrefix?: string;
+  /** Brand suffix override (defaults to official "interlab co., ltd") */
+  brandSuffix?: string;
+  /** Company Address override (defaults to official 9/5 Moo 6 address) */
   companyAddress?: string;
+  /** Company Emails override (defaults to official export emails) */
+  companyEmails?: string;
+  /** Company Tax ID override (defaults to official Tax ID) */
+  companyTaxId?: string;
   /** Company Tel override (defaults to official telephone) */
   companyTel?: string;
   /** Custom logo source path (defaults to /sbinterlab%20logo.svg) */
   logoSrc?: string;
-  /** Height class for the logo (defaults to "h-6 sm:h-7") */
+  /** Height class for the logo (defaults to Quotation standard "h-8 sm:h-9") */
   logoHeightClass?: string;
-  /** Whether to show the bottom divider line (defaults to true) */
+  /** Whether to show a bottom divider line (defaults to false, matching QuotationFormalDocument) */
   showDivider?: boolean;
-  /** Force even more compact mode if needed */
-  compact?: boolean;
   /** Additional container classes */
   className?: string;
   /** Custom slot for extending content */
@@ -36,17 +41,20 @@ export interface SBHeaderProps {
 }
 
 export const SB_COMPANY_DEFAULTS = {
-  name: "SB INTERLAB COMPANY LIMITED",
-  address: "9/1 Moo 6 Buengthonglang Lamlookka Pathumtanee 12150",
-  tel: "Tel 080-0517505",
-  logo: "/sbinterlab%20logo.svg",
+  brandPrefix: SB_DOCUMENT_COMPANY_INFO.brandPrefix,
+  brandSuffix: SB_DOCUMENT_COMPANY_INFO.brandSuffix,
+  name: SB_DOCUMENT_COMPANY_INFO.legalName,
+  address: SB_DOCUMENT_COMPANY_INFO.address,
+  emails: SB_DOCUMENT_COMPANY_INFO.emails,
+  taxId: SB_DOCUMENT_COMPANY_INFO.taxId,
+  tel: SB_DOCUMENT_COMPANY_INFO.tel,
+  logo: SB_DOCUMENT_COMPANY_INFO.logoPath,
 };
 
 /**
- * Standard World-Class Compact Enterprise Corporate Header: "SB Header"
- *
- * Left: Official SB Interlab Vector Logo + Optional Document Title tag
- * Right: Official Company Name, Address & Contact Details (Ultra-Compact)
+ * Official SB Interlab Corporate Document Header.
+ * Shared single-source-of-truth visual standard across Quotation, Proforma Invoice,
+ * Invoice, Packing List, and Commercial Product Catalog (screen & A4 PDF print).
  */
 export function SBHeader({
   documentTitle,
@@ -55,17 +63,18 @@ export function SBHeader({
   date,
   pageInfo,
   metaInfo,
-  companyName = SB_COMPANY_DEFAULTS.name,
+  brandPrefix = SB_COMPANY_DEFAULTS.brandPrefix,
+  brandSuffix = SB_COMPANY_DEFAULTS.brandSuffix,
   companyAddress = SB_COMPANY_DEFAULTS.address,
+  companyEmails = SB_COMPANY_DEFAULTS.emails,
+  companyTaxId = SB_COMPANY_DEFAULTS.taxId,
   companyTel = SB_COMPANY_DEFAULTS.tel,
   logoSrc = SB_COMPANY_DEFAULTS.logo,
-  logoHeightClass = "h-6 sm:h-7",
-  showDivider = true,
-  compact = false,
+  logoHeightClass = "h-8 sm:h-9",
+  showDivider = false,
   className = "",
   children,
 }: SBHeaderProps) {
-  // Format date if boolean true was passed
   const formattedDate =
     typeof date === "boolean"
       ? date
@@ -79,29 +88,28 @@ export function SBHeader({
 
   return (
     <header
-      className={`sb-header print-report-header shrink-0 w-full text-slate-900 select-none print:select-text ${
+      className={`sb-header print-report-header shrink-0 w-full text-black select-none print:select-text ${
         showDivider
-          ? "pb-2 mb-2 sm:pb-2.5 sm:mb-2.5 border-b border-slate-200/80 print:border-slate-300"
-          : ""
+          ? "pb-2 mb-2 border-b border-slate-300"
+          : "pb-0.5"
       } ${className}`}
     >
-      {/* ===================== Compact Corporate Identity Bar ===================== */}
       <div className="flex items-start justify-between gap-4">
-        {/* Left: Official Vector Logo & Optional Document Title */}
-        <div className="flex flex-col items-start justify-center shrink-0">
+        {/* Left: Official Vector Logo (matches QuotationFormalDocument) */}
+        <div className="flex flex-col items-start shrink-0 pt-0.5">
           <img
             src={logoSrc}
-            alt={companyName}
-            className={`${logoHeightClass} w-auto object-contain max-h-[28px] print:block`}
+            alt="SB Interlab"
+            className={`${logoHeightClass} w-auto object-contain shrink-0 print:block`}
             loading="eager"
           />
           {documentTitle && (
             <div className="flex items-center gap-1.5 mt-1">
-              <span className="text-[9px] sm:text-[9.5px] font-bold text-slate-700 uppercase tracking-widest leading-none">
+              <span className="text-[9px] font-bold text-[#00756B] uppercase tracking-widest leading-none">
                 {documentTitle}
               </span>
               {documentBadge && (
-                <span className="px-1.5 py-0.2 rounded text-[8px] font-bold bg-slate-100 text-slate-700 border border-slate-200 uppercase tracking-wider">
+                <span className="px-1.5 py-0.5 rounded text-[8px] font-bold bg-[#E6F9F7] text-[#005E56] uppercase tracking-wider">
                   {documentBadge}
                 </span>
               )}
@@ -109,31 +117,25 @@ export function SBHeader({
           )}
         </div>
 
-        {/* Right: Official Enterprise Information (Ultra-Compact) */}
-        <div className="text-right shrink-0">
-          <div
-            className={`font-bold tracking-[0.04em] text-slate-900 uppercase font-sans leading-tight ${
-              compact ? "text-[10px] sm:text-[10.5px]" : "text-[10.5px] sm:text-[11.5px]"
-            }`}
-          >
-            {companyName}
+        {/* Right: Official 9/5 Moo 6 Corporate Information (matches QuotationFormalDocument) */}
+        <div className="text-right leading-[1.3] shrink-0">
+          <div className="text-[15px] tracking-tight leading-tight">
+            <span className="font-bold text-[#00756B]">{brandPrefix}</span>
+            <span className="font-medium text-[#1F2937] print:text-black">
+              {brandSuffix}
+            </span>
           </div>
-          <div
-            className={`text-slate-500 font-normal leading-tight mt-0.5 ${
-              compact ? "text-[8px] sm:text-[8.5px]" : "text-[8.5px] sm:text-[9px]"
-            }`}
-          >
+          <div className="text-[8.5px] text-[#1F2937] print:text-black mt-0.5">
             {companyAddress}
           </div>
-          <div
-            className={`text-slate-500 font-medium leading-tight mt-0.5 ${
-              compact ? "text-[8px] sm:text-[8.5px]" : "text-[8.5px] sm:text-[9px]"
-            }`}
-          >
-            {companyTel}
+          <div className="text-[8.5px] text-[#1F2937] print:text-black">
+            {companyEmails}
+          </div>
+          <div className="text-[8.5px] text-[#1F2937] print:text-black">
+            Tax ID: {companyTaxId} &nbsp;Tel: {companyTel}
           </div>
           {(formattedDate || pageInfo || metaInfo) && (
-            <div className="text-[8px] text-slate-400 mt-0.5 leading-tight">
+            <div className="text-[8px] text-slate-500 print:text-black mt-0.5 leading-tight">
               {formattedDate && <span>Date: {formattedDate}</span>}
               {formattedDate && (pageInfo || metaInfo) && <span className="mx-1">·</span>}
               {pageInfo && <span>{pageInfo}</span>}
@@ -144,14 +146,12 @@ export function SBHeader({
         </div>
       </div>
 
-      {/* Optional Subtitle (if explicitly passed and needed) */}
       {subtitle && (
-        <div className="text-[9px] text-slate-500 mt-1 pt-1 border-t border-slate-100">
+        <div className="text-[8.5px] text-[#1F2937] print:text-black mt-1 pt-1 border-t border-slate-200">
           {subtitle}
         </div>
       )}
 
-      {/* Custom Children Slot */}
       {children}
     </header>
   );

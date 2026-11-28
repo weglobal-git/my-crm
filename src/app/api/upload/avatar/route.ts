@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth/next";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession, invalidateAuthUserCache } from "@/lib/auth";
+import { invalidateCrmUsersDirectoryTags } from "@/lib/cache/crm-cache";
 import { v2 as cloudinary } from "cloudinary";
 import prisma from "@/lib/prisma";
 
@@ -12,7 +12,7 @@ cloudinary.config({
 
 export async function POST(req: Request) {
   try {
-    const session = await getServerSession(authOptions);
+    const session = await getCachedServerSession();
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
@@ -39,6 +39,9 @@ export async function POST(req: Request) {
       where: { id: session.user.id },
       data: { image: uploadResponse.secure_url }
     });
+
+    invalidateAuthUserCache(session.user.id);
+    invalidateCrmUsersDirectoryTags();
 
     return NextResponse.json({ 
       success: true, 

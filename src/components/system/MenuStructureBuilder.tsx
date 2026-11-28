@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import {
   DndContext,
@@ -55,15 +55,18 @@ export function MenuStructureBuilder({ menus: initialMenus }: MenuStructureBuild
 
   // Update menus when initialMenus change (e.g. after refresh)
   useEffect(() => {
-    setTimeout(() => {
-      setMenus(initialMenus);
-    }, 0);
+    setMenus(initialMenus);
   }, [initialMenus]);
 
-  const mainMenus = menus.filter((m) => m.level === 1);
-  const userTools = mainMenus.filter(m => m.key !== 'system');
-  const adminTools = mainMenus.filter(m => m.key === 'system');
-  const subMenus = menus.filter((m) => m.level === 2);
+  const { mainMenus, userTools, adminTools, subMenus } = useMemo(() => {
+    const main = menus.filter((m) => m.level === 1);
+    return {
+      mainMenus: main,
+      userTools: main.filter((m) => m.key !== 'system'),
+      adminTools: main.filter((m) => m.key === 'system'),
+      subMenus: menus.filter((m) => m.level === 2),
+    };
+  }, [menus]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),

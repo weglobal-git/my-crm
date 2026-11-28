@@ -42,7 +42,10 @@ import {
   PriceStepTier,
   resolveCatalogPrintProductVariants,
 } from "@/lib/product/product-dto";
-import { getBatchProductOverviews } from "@/lib/actions/product";
+import {
+  getBatchProductOverviews,
+  getProductsWithFilters,
+} from "@/lib/actions/product";
 import {
   QuotationDetailDTO,
   QuotationDocumentType,
@@ -59,7 +62,6 @@ import {
   getQuotationById,
   getQuotations,
   getRequotePayload,
-  updateQuotationStatus,
 } from "@/lib/actions/quotation";
 import {
   buildFormalDocumentDataFromDetail,
@@ -100,11 +102,11 @@ export interface ProductCatalogPrintModalProps {
   onQuotationSaved?: (quotation: QuotationDetailDTO) => void;
 }
 
-// Concentric circle bullet matching the user screenshot exactly
+// Concentric SB Interlab teal bullet matching QuotationFormalDocument (SBGreenBullet)
 const BulletIcon = () => (
-  <span className="inline-flex items-center justify-center w-3.5 h-3.5 shrink-0 text-slate-500 mr-2 mt-[2px]">
-    <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor">
-      <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+  <span className="inline-flex items-center justify-center w-2.5 h-2.5 shrink-0 text-[#008C7F] mr-1 mt-[2px]">
+    <svg className="w-2 h-2" viewBox="0 0 16 16" fill="currentColor">
+      <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" strokeWidth="1.6" />
       <circle cx="8" cy="8" r="2.8" fill="currentColor" />
     </svg>
   </span>
@@ -408,15 +410,19 @@ export function ProductCatalogPrintModal({
           ? prev.map((q) => (q.id === saved.id ? saved : q))
           : [saved, ...prev];
       });
+      setSelectedHistoryDetail((cur) => (cur && cur.id === saved.id ? saved : cur));
       onQuotationSaved?.(saved);
     },
     [onQuotationSaved]
   );
 
   // Formal Quotation / Invoice / Packing List Composer (isolated feature hook)
+  // IMPORTANT: Pass the caller's `selectedProducts` prop (NOT `effectiveSelectedProducts` /
+  // `dynamicCatalogProducts`), otherwise Catalog fallback items feed back into `availableFgProducts`
+  // and trigger a circular setState loop when toggling between Catalog and Quotation.
   const quotationComposer = useFormalQuotationComposer({
     isActive: isOpen && docMode === "quotation",
-    selectedProducts: effectiveSelectedProducts,
+    selectedProducts,
     allProducts,
     detailsCache,
     onEnsureProductOverview: ensureProductOverview,
@@ -429,9 +435,26 @@ export function ProductCatalogPrintModal({
     onQuotationSaved: handleQuotationSaved,
   });
 
-  // When opened from /pipeline with no preselected products, sync quotation FG rows into Catalog mode on demand
+  // Update dynamicCatalogProducts only when the resolved product ID sequence actually changes
+  const setDynamicCatalogProductsIfChanged = useCallback(
+    (next: ProductListItemDTO[]) => {
+      setDynamicCatalogProducts((prev) => {
+        if (
+          prev.length === next.length &&
+          prev.every((item, idx) => item.id === next[idx]?.id)
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  // When opened with no preselected products (e.g. blank Quotation or /pipeline), populate Catalog mode on demand
+  const catalogFallbackLoadedRef = useRef(false);
   useEffect(() => {
-    if (selectedProducts.length > 0 || docMode !== "catalog") return;
+    if (!isOpen || selectedProducts.length > 0 || docMode !== "catalog") return;
     const fgIds = Array.from(
       new Set(
         quotationComposer.documentData.rows
@@ -445,18 +468,40 @@ export function ProductCatalogPrintModal({
         .map((id) => byId.get(id))
         .filter((p): p is ProductListItemDTO => Boolean(p));
       if (resolved.length > 0) {
-        setDynamicCatalogProducts(resolved);
+        setDynamicCatalogProductsIfChanged(resolved);
         return;
       }
     }
     if (quotationComposer.availableFgProducts.length > 0) {
-      setDynamicCatalogProducts(quotationComposer.availableFgProducts);
+      setDynamicCatalogProductsIfChanged(quotationComposer.availableFgProducts);
+      return;
     }
+    if (catalogFallbackLoadedRef.current) return;
+    catalogFallbackLoadedRef.current = true;
+    let active = true;
+    setIsLoading(true);
+    getProductsWithFilters({ status: "AVAILABLE", pageSize: 300 })
+      .then((res) => {
+        if (active && res?.products?.length) {
+          setDynamicCatalogProductsIfChanged(res.products);
+        }
+      })
+      .catch((err) => {
+        console.error("Failed to load active catalog on demand:", err);
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [
+    isOpen,
     selectedProducts.length,
     docMode,
     quotationComposer.documentData.rows,
     quotationComposer.availableFgProducts,
+    setDynamicCatalogProductsIfChanged,
   ]);
 
   // Load full detail for a history document (with local session cache)
@@ -545,48 +590,6 @@ export function ProductCatalogPrintModal({
     [selectedHistoryDetail]
   );
 
-  const handleHistoryStatusChange = useCallback(
-    async (id: string, nextStatus: QuoteStatus) => {
-      setHistoryError(null);
-      const prevList = historyQuotations;
-      const prevDetail = selectedHistoryDetail;
-
-      setHistoryQuotations((list) =>
-        list.map((item) => (item.id === id ? { ...item, status: nextStatus } : item))
-      );
-      setSelectedHistoryDetail((cur) =>
-        cur && cur.id === id ? { ...cur, status: nextStatus } : cur
-      );
-      const cached = historyDetailCacheRef.current.get(id);
-      if (cached) {
-        historyDetailCacheRef.current.set(id, { ...cached, status: nextStatus });
-      }
-
-      try {
-        const res = await updateQuotationStatus(id, nextStatus);
-        setHistoryQuotations((list) =>
-          list.map((item) =>
-            item.id === id
-              ? { ...item, status: res.status, sentAt: res.sentAt, updatedAt: res.updatedAt }
-              : item
-          )
-        );
-        setSelectedHistoryDetail((cur) =>
-          cur && cur.id === id
-            ? { ...cur, status: res.status, sentAt: res.sentAt, updatedAt: res.updatedAt }
-            : cur
-        );
-      } catch (err) {
-        console.error("Failed to update quotation status:", err);
-        setHistoryQuotations(prevList);
-        setSelectedHistoryDetail(prevDetail);
-        if (cached) historyDetailCacheRef.current.set(id, cached);
-        setHistoryError("Failed to update status.");
-      }
-    },
-    [historyQuotations, selectedHistoryDetail]
-  );
-
   const handleHistoryDelete = useCallback(
     async (id: string) => {
       setIsDeletingHistory(true);
@@ -622,12 +625,16 @@ export function ProductCatalogPrintModal({
     [historyQuotations, selectedHistoryId, handleSelectHistoryDocument]
   );
 
-  const handleHistoryRequote = useCallback(
-    async (id: string, overrideDocType?: QuotationDocumentType) => {
+  const handleHistoryOpenInBuilder = useCallback(
+    async (
+      id: string,
+      mode: "edit" | "duplicate",
+      overrideDocType?: QuotationDocumentType
+    ) => {
       setIsRequotingFromHistory(true);
       setHistoryError(null);
       try {
-        const payload = await getRequotePayload(id, overrideDocType);
+        const payload = await getRequotePayload(id, overrideDocType, mode);
         if (payload.selectedProducts.length === 0 && payload.seed.items.length === 0) {
           setHistoryError("No line items found in this document.");
           return;
@@ -644,7 +651,7 @@ export function ProductCatalogPrintModal({
         quotationComposer.applyRequoteSeed(payload.seed, payload.selectedProducts);
         setQuotationSubTab("builder");
       } catch (err) {
-        console.error("Failed to load re-quote payload:", err);
+        console.error("Failed to load document into Builder:", err);
         setHistoryError("Failed to open document in Builder.");
       } finally {
         setIsRequotingFromHistory(false);
@@ -1277,18 +1284,18 @@ export function ProductCatalogPrintModal({
           .print-grid-layout {
             display: grid !important;
             grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-            gap: 16px 20px !important;
+            gap: 12px 16px !important;
           }
           .print-list-layout {
             display: flex !important;
             flex-direction: column !important;
-            gap: 8px !important;
+            gap: 6px !important;
           }
           .print-list-card,
           .print-product-card {
-            border: 1px solid #e2e8f0 !important;
-            border-radius: 8px !important;
-            margin-bottom: 8px !important;
+            border: 1px solid #cbd5e1 !important;
+            border-radius: 6px !important;
+            margin-bottom: 6px !important;
             page-break-inside: avoid !important;
             break-inside: avoid !important;
             background-color: #ffffff !important;
@@ -1302,10 +1309,10 @@ export function ProductCatalogPrintModal({
             break-inside: auto !important;
           }
           .print-price-panel {
-            background-color: #f8fafc !important;
+            background-color: #f7fafa !important;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
-            border-left: 1px solid #e2e8f0 !important;
+            border-left: 1px solid #cbd5e1 !important;
           }
           .print-manual-input {
             border: none !important;
@@ -1503,42 +1510,23 @@ export function ProductCatalogPrintModal({
                 </div>
               ) : docMode === "quotation" ? (
                 <QuotationSidebarControls
+                  editingQuoteNumber={quotationComposer.editingQuoteNumber}
+                  onCancelEditMode={quotationComposer.handleCancelEditMode}
                   revisionOfQuoteNumber={
                     quotationComposer.revisionOfQuoteNumber ||
                     initialQuotationSeed?.revisionOfQuoteNumber ||
                     null
                   }
-                  documentType={quotationComposer.documentType}
-                  documentNumber={quotationComposer.documentNumber}
-                  isCustomDocumentNumber={quotationComposer.isCustomDocumentNumber}
-                  documentNumberConflict={quotationComposer.documentNumberConflict}
-                  onChangeDocumentType={quotationComposer.handleChangeDocumentType}
-                  onChangeDocumentNumber={(val) =>
-                    quotationComposer.editHandlers.onChangeDocumentNumber?.(val)
-                  }
-                  onResetAutoDocumentNumber={() =>
-                    quotationComposer.editHandlers.onResetAutoDocumentNumber?.()
-                  }
                   customers={quotationComposer.customers}
-                  isLoadingCustomers={quotationComposer.isLoadingCustomers}
-                  customerPickerFocusTick={quotationComposer.customerPickerFocusTick}
                   selectedCustomerId={quotationComposer.selectedCustomerId}
-                  selectedContactId={quotationComposer.selectedContactId}
                   selectedOpportunityId={quotationComposer.selectedOpportunityId}
-                  salesReps={quotationComposer.salesReps}
-                  selectedSalesOwnerId={quotationComposer.selectedSalesOwnerId}
                   matchedCustomPriceCount={quotationComposer.matchedCustomPriceCount}
                   customPricesApplied={quotationComposer.customPricesApplied}
                   savedHigherThanExportCount={quotationComposer.savedHigherThanExportCount}
                   savedHigherUsingSavedCount={quotationComposer.savedHigherUsingSavedCount}
-                  onSelectCustomer={quotationComposer.handleSelectCustomer}
-                  onSelectContactId={quotationComposer.handleSelectContactId}
-                  onSelectSalesOwnerId={quotationComposer.handleSelectSalesOwnerId}
                   onChangeOpportunityId={quotationComposer.setSelectedOpportunityId}
                   onSetPricingMode={quotationComposer.handleSetPricingMode}
                   onUseExportForHigherRows={quotationComposer.handleUseExportForHigherRows}
-                  onAddFgProduct={() => quotationComposer.openFgPicker()}
-                  onAddFreeKeyRow={quotationComposer.handleAddFreeKeyRow}
                   onOpenAiQuickQuote={() => setIsAiQuickQuoteOpen(true)}
                   currency={quotationComposer.currency}
                   exchangeRate={quotationComposer.exchangeRate}
@@ -1551,18 +1539,6 @@ export function ProductCatalogPrintModal({
                   }
                   vatRate={quotationComposer.vatRate}
                   onChangeVatRate={quotationComposer.setVatRate}
-                  termOfDelivery={quotationComposer.termOfDelivery}
-                  onChangeTermOfDelivery={(val) =>
-                    quotationComposer.editHandlers.onChangeTermOfDelivery?.(val)
-                  }
-                  paymentTerm={quotationComposer.paymentTerm}
-                  onChangePaymentTerm={(val) =>
-                    quotationComposer.editHandlers.onChangePaymentTerm?.(val)
-                  }
-                  bankAccount={quotationComposer.bankAccount}
-                  onSelectBankAccount={(bank) =>
-                    quotationComposer.editHandlers.onSelectBankAccount?.(bank)
-                  }
                   layoutOptions={quotationComposer.layoutOptions}
                   onToggleOption={quotationComposer.handleToggleOption}
                 />
@@ -1890,8 +1866,8 @@ export function ProductCatalogPrintModal({
                     </span>
                     <ModernToggleRow
                       icon={<FileText className="w-3.5 h-3.5" />}
-                      label="Quotation Header"
-                      description="SB Interlab info"
+                      label="Company Header"
+                      description="Official SB Interlab header"
                       checked={showDocHeader}
                       onChange={setShowDocHeader}
                     />
@@ -1926,24 +1902,42 @@ export function ProductCatalogPrintModal({
                     </span>
                   </button>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-3 gap-1.5">
                     <button
                       type="button"
                       onClick={() => {
                         if (selectedHistoryDetail) {
-                          void handleHistoryRequote(selectedHistoryDetail.id);
+                          void handleHistoryOpenInBuilder(selectedHistoryDetail.id, "edit");
                         }
                       }}
                       disabled={!selectedHistoryDetail || isRequotingFromHistory}
-                      className="py-2 px-2 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-45 disabled:cursor-not-allowed text-slate-100 font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                      title="Open copy in Builder to edit or re-quote"
+                      className="py-2 px-1.5 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-45 disabled:cursor-not-allowed text-slate-100 font-semibold text-[11px] rounded-xl flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                      title="Edit this document in place (keeps original number)"
                     >
                       {isRequotingFromHistory ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C7F33C]" />
+                        <Loader2 className="w-3 h-3 animate-spin text-[#C7F33C]" />
                       ) : (
-                        <CopyPlus className="w-3.5 h-3.5 text-[#C7F33C]" />
+                        <Edit3 className="w-3 h-3 text-[#C7F33C]" />
                       )}
-                      <span>Re-quote</span>
+                      <span>Edit</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedHistoryDetail) {
+                          void handleHistoryOpenInBuilder(
+                            selectedHistoryDetail.id,
+                            "duplicate"
+                          );
+                        }
+                      }}
+                      disabled={!selectedHistoryDetail || isRequotingFromHistory}
+                      className="py-2 px-1.5 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-45 disabled:cursor-not-allowed text-slate-100 font-semibold text-[11px] rounded-xl flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                      title="Duplicate as a brand new document"
+                    >
+                      <CopyPlus className="w-3 h-3 text-slate-300" />
+                      <span>Duplicate</span>
                     </button>
 
                     <button
@@ -1954,13 +1948,11 @@ export function ProductCatalogPrintModal({
                         }
                       }}
                       disabled={!selectedHistoryDetail || !historyFormalData}
-                      className="py-2 px-2 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-45 disabled:cursor-not-allowed text-white font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      className="py-2 px-1.5 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-45 disabled:cursor-not-allowed text-white font-semibold text-[11px] rounded-xl flex items-center justify-center gap-1 transition-colors cursor-pointer"
                       title="Export selected document items to CSV"
                     >
-                      <FileSpreadsheet className="w-3.5 h-3.5 text-[#C7F33C]" />
-                      <span>
-                        CSV ({selectedHistoryDetail ? selectedHistoryDetail.items.length : 0})
-                      </span>
+                      <FileSpreadsheet className="w-3 h-3 text-[#C7F33C]" />
+                      <span>CSV</span>
                     </button>
                   </div>
                 </>
@@ -1975,7 +1967,7 @@ export function ProductCatalogPrintModal({
 
                   {!quotationComposer.selectedCustomerId && !quotationComposer.saveError && (
                     <p className="text-[10px] text-slate-400 text-center leading-tight">
-                      Select a CRM customer account above to save this document.
+                      Select a Company account on the document to save.
                     </p>
                   )}
 
@@ -1989,7 +1981,11 @@ export function ProductCatalogPrintModal({
                       quotationComposer.isSaving
                     }
                     className="w-full py-2.5 px-3 bg-[#C7F33C] hover:bg-[#b0d635] disabled:opacity-45 disabled:cursor-not-allowed text-black font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                    title="Save formal document snapshot to history and print A4 PDF"
+                    title={
+                      quotationComposer.editingQuotationId
+                        ? "Update this saved document in place and print A4 PDF"
+                        : "Save formal document snapshot to history and print A4 PDF"
+                    }
                   >
                     {quotationComposer.isSaving ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -2001,6 +1997,8 @@ export function ProductCatalogPrintModal({
                         ? "Saving..."
                         : quotationComposer.savedQuotation && !quotationComposer.hasUnsavedChanges
                         ? `Print ${quotationComposer.savedQuotation.quoteNumber}`
+                        : quotationComposer.editingQuotationId
+                        ? "Update & Print PDF"
                         : "Save & Print PDF"}
                     </span>
                   </button>
@@ -2008,7 +2006,14 @@ export function ProductCatalogPrintModal({
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={() => void quotationComposer.saveDocument(QuoteStatus.DRAFT, false)}
+                      onClick={() =>
+                        void quotationComposer.saveDocument(
+                          quotationComposer.editingQuotationId
+                            ? QuoteStatus.SENT
+                            : QuoteStatus.DRAFT,
+                          false
+                        )
+                      }
                       disabled={
                         quotationComposer.rowCount === 0 ||
                         !quotationComposer.selectedCustomerId ||
@@ -2016,10 +2021,16 @@ export function ProductCatalogPrintModal({
                         quotationComposer.isSaving
                       }
                       className="py-2 px-2 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-45 disabled:cursor-not-allowed text-slate-100 border border-[#45474A] font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                      title="Save draft without printing"
+                      title={
+                        quotationComposer.editingQuotationId
+                          ? "Save changes to this document without printing"
+                          : "Save draft without printing"
+                      }
                     >
                       <Save className="w-3.5 h-3.5 text-[#C7F33C]" />
-                      <span>Save Draft</span>
+                      <span>
+                        {quotationComposer.editingQuotationId ? "Save Changes" : "Save Draft"}
+                      </span>
                     </button>
 
                     <button
@@ -2294,10 +2305,12 @@ export function ProductCatalogPrintModal({
                         currentUserRole === "ADMIN" ||
                         currentUserRole === "MANAGEMENT"
                       }
-                      isRequoting={isRequotingFromHistory}
+                      isLoadingAction={isRequotingFromHistory}
                       isDeleting={isDeletingHistory}
-                      onStatusChange={handleHistoryStatusChange}
-                      onRequote={(id, docType) => void handleHistoryRequote(id, docType)}
+                      onEdit={(id) => void handleHistoryOpenInBuilder(id, "edit")}
+                      onDuplicate={(id, docType) =>
+                        void handleHistoryOpenInBuilder(id, "duplicate", docType)
+                      }
                       onOpenLinkedDocument={(id) => void handleSelectHistoryDocument(id)}
                       onDelete={handleHistoryDelete}
                     />
@@ -2363,32 +2376,39 @@ export function ProductCatalogPrintModal({
                   </p>
                 </div>
               ) : layoutMode === "grid" ? (
-                /* GRID LOOKBOOK VIEW (2x2 per page) */
+                /* GRID LOOKBOOK VIEW (2x2 per page — matched to Quotation A4 standard) */
                 catalogPages.map((page, pageIdx) => (
                   <div
                     key={pageIdx}
-                    className="catalog-page w-full max-w-4xl bg-white text-slate-900 rounded-2xl p-6 sm:p-8 flex flex-col justify-between border border-slate-200 min-h-[600px]"
+                    className="catalog-page w-full max-w-[820px] bg-white text-black rounded-xl px-6 py-4 sm:px-7 sm:py-5 flex flex-col justify-between min-h-[600px] font-sans"
                   >
-                    {/* Page Header (Ultra-Compact Standard SB Header) */}
-                    {showDocHeader && (
-                      <SBHeader documentTitle="Commercial Product Catalog" />
+                    {/* Official Corporate Header (matched to QuotationFormalDocument) */}
+                    {showDocHeader && <SBHeader />}
+
+                    {/* Centered Document Title on Page 1 (matched to QuotationFormalDocument) */}
+                    {pageIdx === 0 && (
+                      <div className="text-center mt-2 mb-1 shrink-0">
+                        <h1 className="text-[20px] font-normal tracking-[0.14em] uppercase text-black leading-tight">
+                          PRODUCT CATALOG
+                        </h1>
+                      </div>
                     )}
 
                     {/* Category Header Banner if Group by Category is enabled */}
                     {groupByCategory && page.category && (
-                      <div className="flex items-center justify-between border-b-2 border-slate-900 pb-1.5 mb-2 mt-1 shrink-0 print-category-header">
-                        <div className="flex items-center gap-2">
-                          <span className="w-2.5 h-2.5 rounded-full bg-[#C7F33C] ring-2 ring-slate-900 shrink-0" />
-                          <h3 className="text-xs sm:text-sm font-black uppercase tracking-wider text-slate-900">
+                      <div className="flex items-center justify-between border-b-[1.5px] border-[#00756B] pb-1 mb-2 mt-1.5 shrink-0 print-category-header">
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-[#00756B] shrink-0" />
+                          <h3 className="text-[10px] font-bold uppercase tracking-wide text-[#00756B]">
                             {page.category}
                           </h3>
                         </div>
                         <div className="flex items-center gap-2">
-                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 uppercase tracking-wider">
+                          <span className="text-[8.5px] font-bold px-2 py-0.5 rounded-md bg-[#E6F9F7] text-[#005E56] uppercase tracking-wider">
                             {page.categoryTotalCount} {page.categoryTotalCount === 1 ? "Product" : "Products"}
                           </span>
                           {(page.categoryTotalPages || 0) > 1 && (
-                            <span className="text-[9.5px] font-semibold text-slate-400">
+                            <span className="text-[8.5px] font-medium text-slate-500">
                               (Part {(page.categoryPageIdx || 0) + 1} of {page.categoryTotalPages})
                             </span>
                           )}
@@ -2397,7 +2417,7 @@ export function ProductCatalogPrintModal({
                     )}
 
                     {/* 2x2 Grid Items */}
-                    <div className="print-grid-layout grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-7 flex-1 my-2">
+                    <div className="print-grid-layout grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-5 flex-1 my-2">
                       {page.items.map(({ sp, dp }) => {
                         const { primaryVariant, formulaCount, formulaNames } =
                           resolveCatalogPrintProductVariants(sp, dp);
@@ -2450,7 +2470,7 @@ export function ProductCatalogPrintModal({
                               {/* Square Image Box strictly 1:1 */}
                               {showImage && (
                                 <div
-                                  className="relative w-full aspect-square bg-[#F8F9FA] rounded-2xl overflow-hidden border border-slate-200/80 shrink-0 self-start"
+                                  className="relative w-full aspect-square bg-[#F5F7F7] rounded-xl overflow-hidden border border-slate-200/80 shrink-0 self-start"
                                   style={{ width: "100%", aspectRatio: "1 / 1", height: "auto" }}
                                 >
                                   <CatalogProductImage
@@ -2463,12 +2483,12 @@ export function ProductCatalogPrintModal({
 
                                   {/* Badges on Image */}
                                   {showType && sp.category && (
-                                    <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-white/95 text-[9px] font-bold text-slate-800 uppercase tracking-wider border border-slate-200 shadow-2xs">
+                                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-white/95 text-[8px] font-bold text-[#1F2937] uppercase tracking-wider border border-slate-200">
                                       {sp.category}
                                     </span>
                                   )}
                                   {showTopSell && isBestSelling && (
-                                    <span className="absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-full bg-[#C7F33C] text-[9px] font-bold border border-black text-black uppercase tracking-wider shadow-2xs flex items-center gap-1">
+                                    <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-[#C7F33C] text-[8px] font-bold border border-black text-black uppercase tracking-wider flex items-center gap-1">
                                       <Flame className="w-2.5 h-2.5 fill-black text-black" />
                                       Top Sell
                                     </span>
@@ -2476,9 +2496,9 @@ export function ProductCatalogPrintModal({
                                 </div>
                               )}
 
-                              {/* Product Title */}
+                              {/* Product Title (10.5px — matched to QuotationFormalDocument) */}
                               <h4
-                                className="text-xs font-bold uppercase tracking-wider text-slate-800 mt-2 line-clamp-2 leading-snug"
+                                className="text-[10.5px] font-bold text-black mt-2 line-clamp-2 leading-snug"
                                 title={sp.name}
                               >
                                 {sp.name}
@@ -2488,29 +2508,27 @@ export function ProductCatalogPrintModal({
                               <div className="border-b border-slate-300/80 w-full my-1.5" />
 
                               {/* Specifications & Price Row */}
-                              <div className="flex items-start justify-between gap-3">
-                                {/* Left: Metadata specifications */}
-                                <div className="flex-1 min-w-0 space-y-1 text-[10px] leading-snug">
+                              <div className="flex items-start justify-between gap-2.5">
+                                {/* Left: Metadata specifications (8.5px — matched to QuotationFormalDocument) */}
+                                <div className="flex-1 min-w-0 space-y-0.5 text-[8.5px] leading-[1.32] text-[#1F2937] print:text-black">
                                   {showFormulas && formulaNames && (
                                     <div
-                                      className="line-clamp-2 text-[10px] leading-snug break-words"
+                                      className="line-clamp-2 break-words"
                                       title={formulaNames}
                                     >
-                                      <span className="font-semibold text-slate-700">
+                                      <span className="font-semibold text-black">
                                         {formulaCount} {formulaCount === 1 ? "Formula:" : "Formulas:"}
                                       </span>{" "}
-                                      <span className="text-slate-600 font-normal">
-                                        {formulaNames}
-                                      </span>
+                                      <span>{formulaNames}</span>
                                     </div>
                                   )}
 
                                   {(showCartonQuantity || showCartonGrossWeight) && (
-                                    <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[10px] leading-snug">
+                                    <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5">
                                       {showCartonQuantity && (
                                         <span className="inline-flex items-center gap-1">
-                                          <Package className="w-3 h-3 text-slate-400 shrink-0" />
-                                          <span className="font-semibold text-slate-800">
+                                          <Package className="w-2.5 h-2.5 text-[#008C7F] shrink-0" />
+                                          <span className="font-medium text-black">
                                             {cartonQty ? `${cartonQty} pcs/ctn` : "—"}
                                           </span>
                                         </span>
@@ -2520,8 +2538,8 @@ export function ProductCatalogPrintModal({
                                       )}
                                       {showCartonGrossWeight && (
                                         <span className="inline-flex items-center gap-1">
-                                          <span className="text-slate-500 font-medium">GW:</span>
-                                          <span className="font-semibold text-slate-800">
+                                          <span className="font-medium text-black">GW:</span>
+                                          <span>
                                             {grossWeight ? `${Number(grossWeight.toFixed(2))} kg` : "—"}
                                           </span>
                                         </span>
@@ -2530,20 +2548,20 @@ export function ProductCatalogPrintModal({
                                   )}
 
                                   {(showCartonDimension || showHsCode) && (
-                                    <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[10px] leading-snug">
+                                    <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5">
                                       {showCartonDimension && (
                                         <span className="inline-flex items-center gap-1">
-                                          <span className="text-slate-500 font-medium">Dim:</span>
-                                          <span className="font-semibold text-slate-800">{formatDimension(dimension)}</span>
+                                          <span className="font-medium text-black">Dim:</span>
+                                          <span>{formatDimension(dimension)}</span>
                                         </span>
                                       )}
                                       {showCartonDimension && showHsCode && (
                                         <span className="text-slate-300 font-normal select-none">·</span>
                                       )}
                                       {showHsCode && (
-                                        <span className="inline-flex items-center gap-1">
-                                          <span className="text-slate-500 font-medium">HS:</span>
-                                          <span className="font-semibold text-slate-800">{sp.hsCode || dp?.hsCode || "—"}</span>
+                                        <span className="inline-flex items-center gap-1 tabular-nums">
+                                          <span className="font-medium text-black">HS:</span>
+                                          <span>{sp.hsCode || dp?.hsCode || "—"}</span>
                                         </span>
                                       )}
                                     </div>
@@ -2551,16 +2569,15 @@ export function ProductCatalogPrintModal({
 
                                   {/* Container 20ft / 40ft with units */}
                                   {showCbmContainer && numericCbm > 0 && (
-                                    <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[10px] leading-snug">
+                                    <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5 tabular-nums">
                                       <span className="inline-flex items-center gap-1">
-                                        <span className="text-slate-400">🚢</span>
-                                        <span className="text-slate-500 font-medium">20ft:</span>
-                                        <span className="font-semibold text-slate-800">{cartons20ft.toLocaleString()} ctn</span>
+                                        <span className="font-medium text-black">20ft:</span>
+                                        <span>{cartons20ft.toLocaleString()} ctn</span>
                                       </span>
                                       <span className="text-slate-300 font-normal select-none">·</span>
                                       <span className="inline-flex items-center gap-1">
-                                        <span className="text-slate-500 font-medium">40ft:</span>
-                                        <span className="font-semibold text-slate-800">{cartons40ft.toLocaleString()} ctn</span>
+                                        <span className="font-medium text-black">40ft:</span>
+                                        <span>{cartons40ft.toLocaleString()} ctn</span>
                                       </span>
                                     </div>
                                   )}
@@ -2568,8 +2585,8 @@ export function ProductCatalogPrintModal({
                                   {/* Exclusive Distributor: Show 5% Support Badge */}
                                   {showExclusiveDistributor && (
                                     <div className="pt-0.5 flex items-center">
-                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-sky-800 text-[9.5px] font-bold tracking-tight">
-                                        <span className="w-1.5 h-1.5 rounded-full bg-sky-800 shrink-0" />
+                                      <span className="inline-flex items-center gap-1 text-[#00756B] text-[8.5px] font-bold tracking-tight">
+                                        <span className="w-1.5 h-1.5 rounded-full bg-[#00756B] shrink-0" />
                                         5% Distribution Support
                                       </span>
                                     </div>
@@ -2580,7 +2597,7 @@ export function ProductCatalogPrintModal({
                                 {(showExportPrice || (showStepPrice && showOnlyStep !== null)) && (
                                   <div className="shrink-0 text-right flex flex-col items-end">
                                     <div className="flex flex-col items-end">
-                                      <div className="flex items-baseline gap-0.5">
+                                      <div className="flex items-baseline gap-0.5 tabular-nums">
                                         {pricingMode === "manual" ? (
                                           <input
                                             type="number"
@@ -2598,26 +2615,26 @@ export function ProductCatalogPrintModal({
                                               width: `${Math.max(String(finalExportPrice || "").length, 1.8)}ch`,
                                               fieldSizing: "content",
                                             }}
-                                            className="print-manual-input text-right text-lg sm:text-xl font-black text-slate-900 tracking-tight leading-none bg-transparent border-0 outline-none p-0 hover:bg-slate-100/80 focus:bg-slate-100/90 rounded transition-colors cursor-text"
+                                            className="print-manual-input text-right text-[14px] sm:text-[15px] font-black text-black tracking-tight leading-none bg-transparent border-0 outline-none p-0 hover:bg-[#00C4B4]/10 focus:bg-[#00C4B4]/12 rounded transition-colors cursor-text tabular-nums"
                                             title="Click to edit quotation price"
                                           />
                                         ) : (
-                                          <span className="text-lg sm:text-xl font-black text-slate-900 tracking-tight leading-none">
+                                          <span className="text-[14px] sm:text-[15px] font-black text-black tracking-tight leading-none">
                                             {fmt(finalExportPrice)}
                                           </span>
                                         )}
-                                        <span className="text-lg sm:text-xl font-black text-slate-900 tracking-tight leading-none">
+                                        <span className="text-[14px] sm:text-[15px] font-black text-black tracking-tight leading-none">
                                           ฿
                                         </span>
                                       </div>
-                                      <div className="text-[8px] text-slate-500 font-medium text-right mt-0.5 uppercase tracking-wide">
+                                      <div className="text-[7.5px] text-slate-500 print:text-black font-medium text-right mt-0.5 uppercase tracking-wide">
                                         Ex-Factory · THB
                                       </div>
                                     </div>
 
                                     {/* Dedicated Step Price Volume Tiers */}
                                     {showStepPrice && showOnlyStep === null && (
-                                      <div className="mt-0.5 flex flex-col items-end gap-1">
+                                      <div className="mt-1 flex flex-col items-end gap-0.5">
                                         {displayedTiers.length > 0 ? (
                                           displayedTiers.map((t, idx) => {
                                             const autoTierPrice = calculateTierPrice(
@@ -2637,9 +2654,9 @@ export function ProductCatalogPrintModal({
                                             return (
                                               <span
                                                 key={idx}
-                                                className="inline-flex items-center gap-1 px-1.5 rounded bg-sky-50/90 text-sky-900 text-[8.5px] font-medium border border-sky-200/80 whitespace-nowrap"
+                                                className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded bg-[#E6F9F7] text-[#005E56] text-[8px] font-medium border border-[#008C7F]/25 whitespace-nowrap tabular-nums"
                                               >
-                                                <span className="text-sky-600 font-normal">{rangeText}</span>
+                                                <span className="text-[#00756B] font-normal">{rangeText}</span>
                                                 {pricingMode === "manual" ? (
                                                   <input
                                                     type="number"
@@ -2657,20 +2674,20 @@ export function ProductCatalogPrintModal({
                                                       width: `${Math.max(String(tierPrice || "").length, 1.8)}ch`,
                                                       fieldSizing: "content",
                                                     }}
-                                                    className="print-manual-input text-right text-[8.5px] font-bold text-sky-950 bg-transparent border-0 outline-none p-0 hover:bg-sky-100/60 focus:bg-sky-100/80 rounded transition-colors cursor-text"
+                                                    className="print-manual-input text-right text-[8px] font-bold text-[#005E56] bg-transparent border-0 outline-none p-0 hover:bg-[#00C4B4]/15 focus:bg-[#00C4B4]/20 rounded transition-colors cursor-text tabular-nums"
                                                     title="Click to edit tier price"
                                                   />
                                                 ) : (
-                                                  <strong className="text-sky-950 font-bold">
+                                                  <strong className="text-[#005E56] font-bold">
                                                     {fmt(tierPrice)}
                                                   </strong>
                                                 )}
-                                                <span className="text-sky-950 font-bold">฿</span>
+                                                <span className="text-[#005E56] font-bold">฿</span>
                                               </span>
                                             );
                                           })
                                         ) : (
-                                          <span className="text-[8.5px] text-slate-400 italic">
+                                          <span className="text-[8px] text-slate-400 italic">
                                             Single Tier
                                           </span>
                                         )}
@@ -2685,39 +2702,44 @@ export function ProductCatalogPrintModal({
                       })}
                     </div>
 
-                    {/* Page Footer */}
+                    {/* Page Footer (8.5px — matched to QuotationFormalDocument) */}
                     {showDocFooter && (
-                      <div className="pt-2 mt-auto border-t border-slate-200/80 flex items-center justify-between text-[9px] text-slate-400">
-                        <span>* Preliminary quotation &amp; specifications for commercial discussion. Subject to final agreement.</span>
-                        <span className="shrink-0 text-right font-medium">
-                          Date: {new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })} · Valid: 30 days from document date · Page {pageIdx + 1} of {catalogPages.length}
+                      <div className="pt-1.5 mt-auto border-t border-slate-400 flex items-center justify-between text-[8.5px] text-[#1F2937] print:text-black gap-2">
+                        <span>* Preliminary catalog &amp; specifications for commercial discussion. Subject to final agreement.</span>
+                        <span className="shrink-0 text-right font-medium tabular-nums">
+                          Date: {new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })} · Valid: 30 days · Page {pageIdx + 1} of {catalogPages.length}
                         </span>
                       </div>
                     )}
                   </div>
                 ))
               ) : (
-                /* LIST ROWS VIEW */
-                <div className="catalog-list-sheet w-full max-w-4xl bg-white text-slate-900 rounded-2xl p-5 sm:p-7 space-y-4 border border-slate-200">
-                  {/* Document Header */}
-                  {showDocHeader && (
-                    <SBHeader documentTitle="Commercial Product Catalog" />
-                  )}
+                /* LIST ROWS VIEW (matched to QuotationFormalDocument A4 width, header, title & typography) */
+                <div className="catalog-list-sheet w-full max-w-[820px] bg-white text-black rounded-xl px-6 py-4 sm:px-7 sm:py-5 space-y-3 font-sans">
+                  {/* Section 1: Official Corporate Header (matched to QuotationFormalDocument) */}
+                  {showDocHeader && <SBHeader />}
+
+                  {/* Section 2: Centered Document Title (matched to QuotationFormalDocument) */}
+                  <div className="text-center">
+                    <h1 className="text-[20px] font-normal tracking-[0.14em] uppercase text-black leading-tight">
+                      PRODUCT CATALOG
+                    </h1>
+                  </div>
 
                   {/* List Rows */}
-                  <div className="space-y-6">
+                  <div className="space-y-4">
                     {listSections.map((section, sIdx) => (
-                      <div key={section.category || sIdx} className="print-category-group space-y-2.5">
+                      <div key={section.category || sIdx} className="print-category-group space-y-1.5">
                         {/* Category Section Header when groupByCategory is ON */}
                         {groupByCategory && section.category && (
-                          <div className="flex items-center justify-between pb-1.5 pt-3 first:pt-0 border-b-2 border-slate-900 print-category-header">
-                            <div className="flex items-center gap-2">
-                              <span className="w-2.5 h-2.5 rounded-full bg-[#C7F33C] ring-2 ring-slate-900 shrink-0" />
-                              <h3 className="text-xs sm:text-sm font-black uppercase tracking-wider text-slate-900">
+                          <div className="flex items-center justify-between pb-1 pt-2 first:pt-0 border-b-[1.5px] border-[#00756B] print-category-header">
+                            <div className="flex items-center gap-1.5">
+                              <span className="w-2 h-2 rounded-full bg-[#00756B] shrink-0" />
+                              <h3 className="text-[10px] font-bold uppercase tracking-wide text-[#00756B]">
                                 {section.category}
                               </h3>
                             </div>
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 uppercase tracking-wider">
+                            <span className="text-[8.5px] font-bold px-2 py-0.5 rounded-md bg-[#E6F9F7] text-[#005E56] uppercase tracking-wider">
                               {section.items.length} {section.items.length === 1 ? "Product" : "Products"}
                             </span>
                           </div>
@@ -2773,126 +2795,126 @@ export function ProductCatalogPrintModal({
                       return (
                         <div
                           key={sp.id}
-                          className="print-list-card print-product-card bg-white text-slate-900 border-b border-slate-200 overflow-hidden flex items-stretch"
+                          className="print-list-card print-product-card bg-white text-black border-b border-slate-300/90 overflow-hidden flex items-stretch"
                         >
                           {/* Left: Product Image filling full height */}
                           {showImage && (
-                            <div className="w-24 sm:w-28 self-stretch shrink-0 bg-[#F8F9FA] flex items-center justify-center border-r border-slate-100 overflow-hidden relative">
+                            <div className="w-20 sm:w-24 self-stretch shrink-0 bg-[#F5F7F7] flex items-center justify-center border-r border-slate-200/80 overflow-hidden relative">
                               <CatalogProductImage
                                 src={sp.primaryImageUrl}
                                 size={300}
                                 crop="fill"
                                 className="w-full h-full object-cover"
-                                iconSize="w-8 h-8"
+                                iconSize="w-7 h-7"
                               />
                               {showTopSell && isBestSelling && (
-                                <span className="absolute top-1.5 px-1.5 py-0.5 rounded-full bg-[#C7F33C] text-[8px] font-bold text-black uppercase tracking-wider shadow-2xs flex items-center gap-0.5 z-10">
-                                  <Flame className="w-2.5 h-2.5 fill-black text-black" />
+                                <span className="absolute top-1.5 px-1.5 py-0.5 rounded-full bg-[#C7F33C] text-[7.5px] font-bold text-black uppercase tracking-wider flex items-center gap-0.5 z-10">
+                                  <Flame className="w-2 h-2 fill-black text-black" />
                                   Top Sell
                                 </span>
                               )}
                             </div>
                           )}
 
-                          {/* Center: Information & Bullet List */}
-                          <div className="flex-1 min-w-0 p-2.5 sm:p-3 flex flex-col justify-center">
+                          {/* Center: Information & Bullet List (10.5px title + 8.5px specs — matched to Quotation) */}
+                          <div className="flex-1 min-w-0 px-2.5 py-2 sm:px-3 sm:py-2.5 flex flex-col justify-center">
                             {/* Product Name */}
                             <div className="flex items-center gap-1.5 mb-1 flex-wrap">
                               <h4
-                                className="text-xs font-bold text-slate-900 leading-snug"
+                                className="text-[10.5px] font-bold text-black leading-snug"
                                 title={sp.name}
                               >
                                 {sp.name}
                               </h4>
                               {!showImage && showTopSell && isBestSelling && (
-                                <span className="inline-flex items-center gap-1 px-1 rounded-full bg-[#C7F33C] border border-black text-[8.5px] font-bold text-black uppercase tracking-wider shadow-2xs">
-                                  <Flame className="w-2.5 h-2.5 fill-black text-black" />
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full bg-[#C7F33C] border border-black text-[7.5px] font-bold text-black uppercase tracking-wider">
+                                  <Flame className="w-2 h-2 fill-black text-black" />
                                   Top Sell
                                 </span>
                               )}
                             </div>
 
                             {/* Bullets List */}
-                            <div className="text-[11px] leading-tight text-slate-600">
-                              {/* 🔘 Type */}
+                            <div className="text-[8.5px] leading-[1.32] text-[#1F2937] print:text-black space-y-[1px]">
+                              {/* Type */}
                               {showType && (
                                 <div className="flex items-start">
                                   <BulletIcon />
                                   <span>
-                                    <span className="text-slate-600">Type: </span>
-                                    <span className="text-slate-700">{sp.category || "—"}</span>
+                                    <span className="font-medium text-black">Type: </span>
+                                    <span>{sp.category || "—"}</span>
                                   </span>
                                 </div>
                               )}
 
-                              {/* 🔘 Formula Count & List */}
+                              {/* Formula Count & List */}
                               {showFormulas && formulaNames && (
                                 <div className="flex items-start">
                                   <BulletIcon />
                                   <span>
-                                    <strong className="font-bold text-slate-800">
+                                    <strong className="font-semibold text-black">
                                       {formulaCount} {formulaCount === 1 ? "Formula:" : "Formulas:"}
                                     </strong>{" "}
-                                    <span className="text-slate-600">{formulaNames}</span>
+                                    <span>{formulaNames}</span>
                                   </span>
                                 </div>
                               )}
 
-                              {/* 🔘 HS-Code */}
+                              {/* HS-Code */}
                               {showHsCode && (
                                 <div className="flex items-start">
                                   <BulletIcon />
-                                  <span>
-                                    <span className="text-slate-600">HS-Code: </span>
-                                    <span className="text-slate-700">{sp.hsCode || dp?.hsCode || "—"}</span>
+                                  <span className="tabular-nums">
+                                    <span className="font-medium text-black">HS-Code: </span>
+                                    <span>{sp.hsCode || dp?.hsCode || "—"}</span>
                                   </span>
                                 </div>
                               )}
 
-                              {/* 🔘 Carton Gross Weight */}
+                              {/* Carton Gross Weight */}
                               {showCartonGrossWeight && (
                                 <div className="flex items-start">
                                   <BulletIcon />
-                                  <span>
-                                    <span className="text-slate-600">Carton Gross Weight: </span>
-                                    <span className="text-slate-700">
+                                  <span className="tabular-nums">
+                                    <span className="font-medium text-black">Carton Gross Weight: </span>
+                                    <span>
                                       {grossWeight ? `${Number(grossWeight.toFixed(2))} kg` : "—"}
                                     </span>
                                   </span>
                                 </div>
                               )}
 
-                              {/* 🔘 Carton Dimension with cm */}
+                              {/* Carton Dimension with cm */}
                               {showCartonDimension && (
                                 <div className="flex items-start">
                                   <BulletIcon />
-                                  <span>
-                                    <span className="text-slate-600">Carton Dimension: </span>
-                                    <span className="text-slate-700">{formatDimension(dimension)}</span>
+                                  <span className="tabular-nums">
+                                    <span className="font-medium text-black">Carton Dimension: </span>
+                                    <span>{formatDimension(dimension)}</span>
                                   </span>
                                 </div>
                               )}
 
-                              {/* 🔘 Carton Quantity */}
+                              {/* Carton Quantity */}
                               {showCartonQuantity && (
                                 <div className="flex items-start">
                                   <BulletIcon />
-                                  <span>
-                                    <span className="text-slate-600">Carton Quantity: </span>
-                                    <span className="text-slate-700">
+                                  <span className="tabular-nums">
+                                    <span className="font-medium text-black">Carton Quantity: </span>
+                                    <span>
                                       {cartonQty ? `${cartonQty} pcs` : "—"}
                                     </span>
                                   </span>
                                 </div>
                               )}
 
-                              {/* 🔘 Container Capacity (both 20ft & 40ft with units) */}
+                              {/* Container Capacity (both 20ft & 40ft with units) */}
                               {showCbmContainer && numericCbm > 0 && (
                                 <div className="flex items-start">
                                   <BulletIcon />
-                                  <span>
-                                    <span className="text-slate-600">Container Capacity: </span>
-                                    <span className="text-slate-700 font-medium">
+                                  <span className="tabular-nums">
+                                    <span className="font-medium text-black">Container Capacity: </span>
+                                    <span>
                                       20ft: {cartons20ft.toLocaleString()} ctn · 40ft: {cartons40ft.toLocaleString()} ctn
                                     </span>
                                   </span>
@@ -2902,15 +2924,15 @@ export function ProductCatalogPrintModal({
                           </div>
 
                           {/* Right: Quotation Price Column (Seamless Manual Inline Editing) */}
-                          <div className="print-price-panel w-44 sm:w-48 shrink-0 bg-[#F8FAFC] p-2.5 sm:p-3 flex flex-col justify-start">
+                          <div className="print-price-panel w-40 sm:w-44 shrink-0 bg-[#F7FAFA] border-l border-slate-200/80 px-2.5 py-2 sm:px-3 sm:py-2.5 flex flex-col justify-start">
                             {(showExportPrice || (showStepPrice && showOnlyStep !== null)) && (
                               <div className="flex flex-col items-end text-right">
-                                <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
+                                <span className="text-[8px] uppercase font-bold text-[#00756B] tracking-wider">
                                   Quotation Price
                                 </span>
 
                                 <div className="flex flex-col items-end">
-                                  <div className="flex items-baseline gap-0.5 mt-0.5">
+                                  <div className="flex items-baseline gap-0.5 mt-0.5 tabular-nums">
                                     {pricingMode === "manual" ? (
                                       <input
                                         type="number"
@@ -2928,20 +2950,20 @@ export function ProductCatalogPrintModal({
                                           width: `${Math.max(String(finalExportPrice || "").length, 1.8)}ch`,
                                           fieldSizing: "content",
                                         }}
-                                        className="print-manual-input text-right text-base sm:text-lg font-bold text-slate-900 tracking-tight bg-transparent border-0 outline-none p-0 hover:bg-slate-100/80 focus:bg-slate-100/90 rounded transition-colors cursor-text"
+                                        className="print-manual-input text-right text-[13px] sm:text-[14px] font-black text-black tracking-tight leading-tight bg-transparent border-0 outline-none p-0 hover:bg-[#00C4B4]/10 focus:bg-[#00C4B4]/12 rounded transition-colors cursor-text tabular-nums"
                                         title="Click to edit quotation price"
                                       />
                                     ) : (
-                                      <span className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
+                                      <span className="text-[13px] sm:text-[14px] font-black text-black tracking-tight leading-tight">
                                         {fmt(finalExportPrice)}
                                       </span>
                                     )}
-                                    <span className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
+                                    <span className="text-[13px] sm:text-[14px] font-black text-black tracking-tight leading-tight">
                                       ฿
                                     </span>
-                                    <span className="text-[10px] text-slate-500 font-medium">/pc</span>
+                                    <span className="text-[8.5px] text-[#1F2937] print:text-black font-medium">/pc</span>
                                   </div>
-                                  <div className="text-[8px] text-slate-400 font-medium uppercase tracking-wide">
+                                  <div className="text-[7.5px] text-slate-500 print:text-black font-medium uppercase tracking-wide">
                                     Ex-Factory · THB
                                   </div>
                                 </div>
@@ -2950,8 +2972,8 @@ export function ProductCatalogPrintModal({
 
                             {/* Step Price Schedule */}
                             {showStepPrice && showOnlyStep === null && displayedTiers.length > 0 && (
-                              <div className="mt-2 pt-2 border-t border-slate-200/90 w-full space-y-1">
-                                <div className="flex items-center justify-between text-[9px] uppercase font-bold text-sky-800 tracking-wider">
+                              <div className="mt-1.5 pt-1.5 border-t border-slate-200/90 w-full space-y-0.5">
+                                <div className="flex items-center justify-between text-[8px] uppercase font-bold text-[#00756B] tracking-wider">
                                   <span>Step Tier</span>
                                   <span>Rate / pc</span>
                                 </div>
@@ -2970,9 +2992,9 @@ export function ProductCatalogPrintModal({
                                     return (
                                       <div
                                         key={idx}
-                                        className="text-[10.5px] flex items-center justify-between w-full rounded px-1 -mx-1"
+                                        className="text-[8.5px] leading-[1.35] flex items-center justify-between w-full rounded px-1 -mx-1 tabular-nums"
                                       >
-                                        <span className="text-sky-800 font-medium">
+                                        <span className="text-[#1F2937] print:text-black font-medium">
                                           {tier.maxQuantity
                                             ? `${tier.minQuantity} - ${tier.maxQuantity}`
                                             : `${tier.minQuantity}+`}{" "}
@@ -2996,15 +3018,15 @@ export function ProductCatalogPrintModal({
                                                 width: `${Math.max(String(tierPrice || "").length, 1.8)}ch`,
                                                 fieldSizing: "content",
                                               }}
-                                              className="print-manual-input text-right text-[10.5px] font-semibold text-sky-700 bg-transparent border-0 outline-none p-0 hover:bg-sky-50 focus:bg-sky-50 rounded transition-colors cursor-text"
+                                              className="print-manual-input text-right text-[8.5px] font-bold text-[#00756B] bg-transparent border-0 outline-none p-0 hover:bg-[#00C4B4]/10 focus:bg-[#00C4B4]/12 rounded transition-colors cursor-text tabular-nums"
                                               title="Click to edit step price"
                                             />
                                           ) : (
-                                            <span className="font-semibold text-sky-700">
+                                            <span className="font-bold text-[#00756B]">
                                               {fmt(tierPrice)}
                                             </span>
                                           )}
-                                          <span className="text-[10.5px] font-semibold text-sky-700">฿</span>
+                                          <span className="text-[8.5px] font-bold text-[#00756B]">฿</span>
                                         </div>
                                       </div>
                                     );
@@ -3015,9 +3037,9 @@ export function ProductCatalogPrintModal({
 
                             {/* Exclusive Distributor: Show 5% Support Badge */}
                             {showExclusiveDistributor && (
-                              <div className="mt-2 pt-2 border-t border-slate-200/90 w-full flex items-end justify-end">
-                                <span className="inline-flex items-center gap-1 py-0.5 rounded text-sky-800 text-[10px] font-bold tracking-tight">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-sky-800 shrink-0" />
+                              <div className="mt-1.5 pt-1.5 border-t border-slate-200/90 w-full flex items-end justify-end">
+                                <span className="inline-flex items-center gap-1 py-0.5 rounded text-[#00756B] text-[8.5px] font-bold tracking-tight">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-[#00756B] shrink-0" />
                                   5% Distribution Support
                                 </span>
                               </div>
@@ -3031,14 +3053,14 @@ export function ProductCatalogPrintModal({
                     ))}
                   </div>
 
-                  {/* Document Footer */}
+                  {/* Document Footer (8.5px — matched to QuotationFormalDocument) */}
                   {showDocFooter && (
-                    <div className="pt-2.5 mt-4 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between text-[9.5px] text-slate-500 gap-1.5">
+                    <div className="pt-1.5 mt-3 border-t border-slate-400 flex flex-col sm:flex-row items-center justify-between text-[8.5px] text-[#1F2937] print:text-black gap-1.5">
                       <div>
                         * Preliminary price quotation &amp; commercial specifications for business discussion. Subject to final agreement.
                       </div>
-                      <div className="text-slate-400 font-medium shrink-0">
-                        Date: {new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })} · Valid: 30 days from document date · {sortedProducts.length} Items · SB Interlab Co., Ltd.
+                      <div className="font-medium shrink-0 tabular-nums">
+                        Date: {new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })} · Valid: 30 days · {sortedProducts.length} Items · SB Interlab Co., Ltd.
                       </div>
                     </div>
                   )}

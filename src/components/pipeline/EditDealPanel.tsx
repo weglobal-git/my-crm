@@ -28,19 +28,31 @@ import { EditDealSubBar, SubBarTab, SubBarActionItem } from "./EditDealSubBar";
 import { ActivityFeedTab } from "./ActivityFeedTab";
 
 import { CustomerTab } from "./CustomerTab";
-import { DealCardInfoTab } from "./DealCardInfoTab";
-import { DealProgressTab } from "./DealProgressTab";
-import { DealProgressSystemTab } from "./DealProgressSystemTab";
-import { DealTeamChatTab, applyTeamChatEvent } from "./DealTeamChatTab";
-import { NotesTab } from "./NotesTab";
-import { SharedMediaTab } from "./SharedMediaTab";
-import { DealSummaryTab } from "./DealSummaryTab";
-import { DealSystemLogsTab } from "./DealSystemLogsTab";
-import { DealManagerCallTab } from "./DealManagerCallTab";
-import { DealCollaborateTab } from "./DealCollaborateTab";
+import { applyTeamChatEvent } from "@/lib/deal-team-chat-sync";
 import { getDealTeamChatMessages, type DealTeamChatMessageDTO } from "@/lib/actions/team-chat";
 import { getDealProgressFlow, startDealProgressFlow } from "@/lib/actions/progress-flow";
 import type { StartFlowUserItem } from "./StartProductionFlowDrawer";
+
+const loadDealCardInfoTab = () => import("./DealCardInfoTab").then((m) => m.DealCardInfoTab);
+const DealCardInfoTab = dynamic(loadDealCardInfoTab, { ssr: false });
+const loadDealProgressTab = () => import("./DealProgressTab").then((m) => m.DealProgressTab);
+const DealProgressTab = dynamic(loadDealProgressTab, { ssr: false });
+const loadDealProgressSystemTab = () => import("./DealProgressSystemTab").then((m) => m.DealProgressSystemTab);
+const DealProgressSystemTab = dynamic(loadDealProgressSystemTab, { ssr: false });
+const loadDealTeamChatTab = () => import("./DealTeamChatTab").then((m) => m.DealTeamChatTab);
+const DealTeamChatTab = dynamic(loadDealTeamChatTab, { ssr: false });
+const loadNotesTab = () => import("./NotesTab").then((m) => m.NotesTab);
+const NotesTab = dynamic(loadNotesTab, { ssr: false });
+const loadSharedMediaTab = () => import("./SharedMediaTab").then((m) => m.SharedMediaTab);
+const SharedMediaTab = dynamic(loadSharedMediaTab, { ssr: false });
+const loadDealSummaryTab = () => import("./DealSummaryTab").then((m) => m.DealSummaryTab);
+const DealSummaryTab = dynamic(loadDealSummaryTab, { ssr: false });
+const loadDealSystemLogsTab = () => import("./DealSystemLogsTab").then((m) => m.DealSystemLogsTab);
+const DealSystemLogsTab = dynamic(loadDealSystemLogsTab, { ssr: false });
+const loadDealManagerCallTab = () => import("./DealManagerCallTab").then((m) => m.DealManagerCallTab);
+const DealManagerCallTab = dynamic(loadDealManagerCallTab, { ssr: false });
+const loadDealCollaborateTab = () => import("./DealCollaborateTab").then((m) => m.DealCollaborateTab);
+const DealCollaborateTab = dynamic(loadDealCollaborateTab, { ssr: false });
 
 const MemberSelectDrawer = dynamic(() => import("./MemberSelectDrawer").then((m) => m.MemberSelectDrawer), {
   ssr: false,
@@ -57,7 +69,8 @@ const RewriteCommentModal = dynamic(() => import("./RewriteCommentModal").then((
 const DealImageLightbox = dynamic(() => import("./DealImageLightbox").then((m) => m.DealImageLightbox), {
   ssr: false,
 });
-const DealQuotationTab = dynamic(() => import("./DealQuotationTab").then((m) => m.DealQuotationTab), {
+const loadDealQuotationTab = () => import("./DealQuotationTab").then((m) => m.DealQuotationTab);
+const DealQuotationTab = dynamic(loadDealQuotationTab, {
   ssr: false,
 });
 import { clearAllDraftsForDeal } from "@/lib/deal-draft-store";
@@ -345,22 +358,38 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   const preloadDealTab = useCallback((tabId: TabType) => {
     if (!deal?.id) return;
     if (tabId === 'notes') {
+      void loadNotesTab();
       void preload(['deal-notes', deal.id], () => getNotes(deal.id)).catch(() => {});
-    } else if ((tabId === 'information' || tabId === 'cardInfo') && deal.company?.id) {
-      const companyId = deal.company.id;
-      void preload(getAccountOverviewKey(companyId), () =>
-        getAccountOverview(companyId, { includeAddresses: true, includeLogs: false })
-      ).catch(() => {});
+    } else if (tabId === 'information' || tabId === 'cardInfo') {
+      if (tabId === 'cardInfo') void loadDealCardInfoTab();
+      if (deal.company?.id) {
+        const companyId = deal.company.id;
+        void preload(getAccountOverviewKey(companyId), () =>
+          getAccountOverview(companyId, { includeAddresses: true, includeLogs: false })
+        ).catch(() => {});
+      }
     } else if (tabId === 'sharedMedia') {
+      void loadSharedMediaTab();
       void preload(['opportunity-shared-media', deal.id], () => getOpportunitySharedMedia(deal.id)).catch(() => {});
     } else if (tabId === 'summary') {
+      void loadDealSummaryTab();
       void preload(['deal-summary-on-demand', deal.id], () => getLatestDealSummary(deal.id)).catch(() => {});
     } else if (tabId === 'collaborate') {
+      void loadDealCollaborateTab();
       void preload('all-users', () => getAllUsers()).catch(() => {});
     } else if (tabId === 'teamChat') {
+      void loadDealTeamChatTab();
       void preload(['deal-team-chat', deal.id], () => getDealTeamChatMessages(deal.id, 50)).catch(() => {});
     } else if (tabId === 'progress') {
+      void loadDealProgressTab();
+      void loadDealProgressSystemTab();
       void preload(['deal-progress-flow', deal.id], () => getDealProgressFlow(deal.id)).catch(() => {});
+    } else if (tabId === 'quotation') {
+      void loadDealQuotationTab();
+    } else if (tabId === 'system') {
+      void loadDealSystemLogsTab();
+    } else if (tabId === 'manager-call') {
+      void loadDealManagerCallTab();
     }
   }, [deal?.id, deal?.company?.id]);
 

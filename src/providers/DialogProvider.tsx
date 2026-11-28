@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useCallback, ReactNode } from "react";
+import React, { createContext, useContext, useState, useCallback, useMemo, ReactNode } from "react";
 import { CheckCircle2, XCircle, AlertCircle, Info, X } from "lucide-react";
 
 export type ToastType = "success" | "error" | "info" | "warning";
@@ -88,11 +88,14 @@ export function DialogProvider({ children }: { children: ReactNode }) {
     }, 300);
   };
 
+  const dialogContextValue = useMemo(() => ({ toast, confirm }), [toast, confirm]);
+
   return (
-    <DialogContext.Provider value={{ toast, confirm }}>
+    <DialogContext.Provider value={dialogContextValue}>
       {children}
 
       {/* TOAST CONTAINER */}
+      {toasts.length > 0 && (
       <div className="fixed top-4 right-4 z-[210] flex flex-col gap-3 pointer-events-none">
         {toasts.map((t) => (
           <div 
@@ -120,8 +123,10 @@ export function DialogProvider({ children }: { children: ReactNode }) {
           </div>
         ))}
       </div>
+      )}
 
-      {/* CONFIRM MODAL */}
+      {/* CONFIRM MODAL (mounted only while open or closing animation is active) */}
+      {(confirmState.isOpen || confirmState.options) && (
       <div 
         className={`fixed inset-0 z-[200] flex items-center justify-center p-4 transition-all duration-300 ${confirmState.isOpen ? 'opacity-100 visible' : 'opacity-0 invisible pointer-events-none'}`}
       >
@@ -176,6 +181,7 @@ export function DialogProvider({ children }: { children: ReactNode }) {
           </div>
         </div>
       </div>
+      )}
     </DialogContext.Provider>
   );
 }

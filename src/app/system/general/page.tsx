@@ -1,12 +1,11 @@
 import React from 'react';
 import SystemGeneralClient from '@/components/system/SystemGeneralClient';
 import { getUsers, getDepartments } from "@/lib/actions/user";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession } from "@/lib/auth";
 import { redirect } from "next/navigation";
 
 export default async function SystemGeneralPage() {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   
   if (!session?.user) {
     redirect("/login");

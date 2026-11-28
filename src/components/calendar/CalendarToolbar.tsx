@@ -1,7 +1,7 @@
 "use client";
 
 import React from 'react';
-import { ChevronLeft, ChevronRight, Filter, Plus, Search, Loader2, CalendarDays, PackageCheck, Truck, Coffee } from 'lucide-react';
+import { ChevronLeft, ChevronRight, SlidersHorizontal, Plus, Search, Loader2, CalendarDays, PackageCheck, Truck, Coffee } from 'lucide-react';
 import { useDroppable } from '@dnd-kit/core';
 import type { CalendarFilters } from '@/lib/calendar/calendar-filters';
 import type { CalendarItemType } from '@/lib/calendar/calendar-dto';
@@ -189,12 +189,17 @@ export const CalendarToolbar: React.FC<CalendarToolbarProps> = ({
           onClick={onOpenFilters}
           onPointerEnter={onOpenFiltersIntent}
           onFocus={onOpenFiltersIntent}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#4E4F50] bg-[#3A3B3C] text-xs font-medium text-slate-300 hover:bg-[#4E4F50] hover:text-white transition-colors cursor-pointer"
+          aria-label="Filters"
+          title="Filters"
+          className={`relative flex h-8 w-8 items-center justify-center rounded-full border transition-all cursor-pointer shrink-0 ${
+            activeFilterCount > 0
+              ? 'bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C] hover:bg-[#C7F33C]/20'
+              : 'bg-[#252728] border-[#3A3B3C] text-slate-300 hover:bg-[#3A3B3C] hover:text-white'
+          }`}
         >
-          <Filter className="w-3.5 h-3.5 text-slate-400" />
-          <span>Filters</span>
+          <SlidersHorizontal className="w-3.5 h-3.5" />
           {activeFilterCount > 0 && (
-            <span className="w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center">
+            <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center tabular-nums">
               {activeFilterCount}
             </span>
           )}
@@ -205,11 +210,11 @@ export const CalendarToolbar: React.FC<CalendarToolbarProps> = ({
           onClick={onNewEventClick}
           onPointerEnter={onNewEventIntent}
           onFocus={onNewEventIntent}
-          className="flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-[#C7F33C] text-black text-xs font-semibold hover:bg-[#b0d635] transition-colors cursor-pointer"
+          aria-label="Create a new event"
+          className="flex h-8 w-8 items-center justify-center rounded-full bg-[#C7F33C] text-black hover:bg-[#b5dc35] transition-colors cursor-pointer shrink-0"
           title="Create a new event"
         >
-          <Plus className="w-4 h-4" />
-          <span>New event</span>
+          <Plus className="w-4 h-4 stroke-[2.5]" />
         </button>
       </div>
     </div>

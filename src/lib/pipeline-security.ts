@@ -1,8 +1,7 @@
 import 'server-only';
 
-import { getServerSession } from 'next-auth';
 import type { Prisma, Role } from '@prisma/client';
-import { authOptions } from '@/lib/auth';
+import { getCachedServerSession } from '@/lib/auth';
 import prisma from '@/lib/prisma';
 import { pusherServer } from '@/lib/pusher-server';
 import { buildOpportunityAccessWhere } from '@/lib/access/pipeline-policy';
@@ -20,7 +19,7 @@ export type PipelineActor = {
 };
 
 async function getPipelineActorFromSession(): Promise<PipelineActor> {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user) throw new Error('Unauthorized');
 
   let userId = session.user.id;

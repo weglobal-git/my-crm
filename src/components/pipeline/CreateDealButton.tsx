@@ -217,15 +217,15 @@ export function CreateDealButton({ stages, companies, disabled = false }: Create
             void preload('all-users', getAllUsers);
           }
         }}
-        className={`flex items-center px-4 py-2 rounded-full font-semibold transition-all text-xs select-none ${
+        aria-label="Create New Card"
+        className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 select-none ${
           disabled
-            ? "bg-[#3A3B3C]/80 text-slate-500 cursor-not-allowed border border-[#4E4F50]/40 shadow-none opacity-60"
-            : "bg-[#C7F33C] text-black hover:bg-[#b0d932] cursor-pointer shadow-sm"
+            ? "bg-[#3A3B3C]/80 text-slate-500 cursor-not-allowed border border-[#4E4F50]/40 opacity-60"
+            : "bg-[#C7F33C] text-black hover:bg-[#b0d932] cursor-pointer"
         }`}
         title={disabled ? "Disabled in Completed view" : "Create New Card"}
       >
-        <Plus className={`w-4 h-4 mr-0.5 ${disabled ? "text-slate-500" : "text-black"}`} />
-        New
+        <Plus className={`w-4 h-4 stroke-[2.5] ${disabled ? "text-slate-500" : "text-black"}`} />
       </button>
 
       {isOpen && <>

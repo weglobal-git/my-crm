@@ -1,10 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession } from "@/lib/auth";
 import { authorizePusherRequest } from "@/lib/pusher-auth-authorizer";
 
 export async function POST(request: NextRequest) {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user?.id) {
     console.warn("[PUSHER-AUTH] 401 Unauthorized - No session user");
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

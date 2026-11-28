@@ -1,10 +1,10 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { QuoteStatus } from "@prisma/client";
 import {
   ChevronRight,
   CopyPlus,
+  Edit3,
   ExternalLink,
   FileText,
   Folder,
@@ -33,29 +33,14 @@ interface QuotationDrawerHistoryListProps {
   scopedCompanyName?: string | null;
   activeOpportunityId?: string | null;
   onOpenDocument: (doc: QuotationListItemDTO) => void;
-  onRequoteDocument?: (
+  onEditDocument?: (doc: QuotationListItemDTO) => void;
+  onDuplicateDocument?: (
     doc: QuotationListItemDTO,
     overrideDocType?: QuotationDocumentType
   ) => void;
   onRefresh?: () => void;
   onOpenBlankBuilder?: () => void;
 }
-
-const STATUS_DOT_CLASS: Record<QuoteStatus, string> = {
-  [QuoteStatus.DRAFT]: "bg-slate-500",
-  [QuoteStatus.SENT]: "bg-sky-400",
-  [QuoteStatus.APPROVED]: "bg-[#C7F33C]",
-  [QuoteStatus.REJECTED]: "bg-red-400",
-  [QuoteStatus.INVOICED]: "bg-emerald-400",
-};
-
-const STATUS_LABEL: Record<QuoteStatus, string> = {
-  [QuoteStatus.DRAFT]: "Draft",
-  [QuoteStatus.SENT]: "Sent",
-  [QuoteStatus.APPROVED]: "Approved",
-  [QuoteStatus.REJECTED]: "Rejected",
-  [QuoteStatus.INVOICED]: "Invoiced",
-};
 
 export function QuotationDrawerHistoryList({
   quotations,
@@ -65,7 +50,8 @@ export function QuotationDrawerHistoryList({
   scopedCompanyName = null,
   activeOpportunityId = null,
   onOpenDocument,
-  onRequoteDocument,
+  onEditDocument,
+  onDuplicateDocument,
   onRefresh,
   onOpenBlankBuilder,
 }: QuotationDrawerHistoryListProps) {
@@ -257,10 +243,7 @@ export function QuotationDrawerHistoryList({
                         >
                           <div className="min-w-0 flex-1 space-y-0.5">
                             <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                              <span
-                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${STATUS_DOT_CLASS[doc.status]}`}
-                                title={STATUS_LABEL[doc.status]}
-                              />
+                              <FileText className="w-3 h-3 text-slate-500 group-hover/row:text-[#C7F33C] transition-colors shrink-0" />
                               <span className="font-mono text-xs font-semibold text-slate-100 group-hover/row:text-[#C7F33C] transition-colors truncate">
                                 {doc.quoteNumber}
                               </span>
@@ -274,12 +257,9 @@ export function QuotationDrawerHistoryList({
                                   This Deal
                                 </span>
                               )}
-                              <span className="text-[10px] text-slate-500">
-                                {STATUS_LABEL[doc.status]}
-                              </span>
                             </div>
 
-                            <div className="flex items-center gap-2.5 pl-3.5 text-[11px] text-slate-500">
+                            <div className="flex items-center gap-2.5 pl-5 text-[11px] text-slate-500">
                               <span>{dateLabel}</span>
                               {doc.itemCount > 0 && (
                                 <span className="tabular-nums">
@@ -301,12 +281,22 @@ export function QuotationDrawerHistoryList({
                             className="flex items-center gap-1 opacity-70 group-hover/row:opacity-100 transition-opacity shrink-0"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            {onRequoteDocument && (
+                            {onEditDocument && (
                               <button
                                 type="button"
-                                onClick={() => onRequoteDocument(doc)}
+                                onClick={() => onEditDocument(doc)}
                                 className="p-1.5 rounded-lg text-slate-400 hover:text-[#C7F33C] hover:bg-white/[0.08] transition-colors cursor-pointer"
-                                title="Re-quote in Builder"
+                                title="Edit this document in place"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {onDuplicateDocument && (
+                              <button
+                                type="button"
+                                onClick={() => onDuplicateDocument(doc)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
+                                title="Duplicate as a new document"
                               >
                                 <CopyPlus className="w-3.5 h-3.5" />
                               </button>

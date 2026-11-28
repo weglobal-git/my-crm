@@ -1,11 +1,10 @@
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession } from "@/lib/auth";
 import { redirect } from "next/navigation";
 import { getUserVisibleMenuKeys } from "@/lib/actions/permission";
 import { WelcomeLogin } from "@/components/layout/WelcomeLogin";
 
 export default async function RootPage() {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
 
   if (!session?.user?.id) {
     return <WelcomeLogin />;

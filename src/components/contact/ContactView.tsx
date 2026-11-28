@@ -1209,7 +1209,7 @@ export function ContactView({
                     )}
                   </button>
 
-                  {/* Add Account Button (Matches ProductView primary CTA) */}
+                  {/* Add Account Button (Clean icon-only circular primary CTA) */}
                   <button
                     type="button"
                     onClick={() => {
@@ -1217,11 +1217,11 @@ export function ContactView({
                       setIsCreateAccountOpen(true);
                     }}
                     onPointerEnter={handleCreatePanelIntent}
-                    className="h-8 px-3.5 rounded-full text-xs font-bold bg-[#C7F33C] text-black hover:bg-[#b5dc35] transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    aria-label="Add Account"
+                    className="w-8 h-8 rounded-full bg-[#C7F33C] text-black hover:bg-[#b5dc35] transition-colors flex items-center justify-center shrink-0 cursor-pointer"
                     title="Add Account"
                   >
-                    <Plus className="w-3.5 h-3.5 text-black stroke-[2.5]" />
-                    <span>Add</span>
+                    <Plus className="w-4 h-4 text-black stroke-[2.5]" />
                   </button>
                 </div>
               }

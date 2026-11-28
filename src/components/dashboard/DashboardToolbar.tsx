@@ -137,22 +137,22 @@ export function DashboardToolbar({
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Standard Filters Button matching Pipeline */}
+          {/* Clean Compact Period & Filters Button (no redundant "Filters" text) */}
           <button
             type="button"
             onClick={() => {
               setHasOpenedFilters(true);
               setIsFiltersOpen(true);
             }}
-            className={`px-3.5 py-1.5 rounded-full text-xs font-semibold flex items-center gap-2 border transition-all cursor-pointer ${
+            aria-label="Period & Filters"
+            className={`relative h-8 px-2.5 rounded-full text-xs font-semibold flex items-center gap-1.5 border transition-all cursor-pointer ${
               isCustomPeriod || hasCustomFilters
                 ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C]"
                 : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-white hover:bg-[#3A3B3C]"
             }`}
             title="Period & Filters"
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>Filters</span>
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
             <span
               className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
                 isCustomPeriod || hasCustomFilters
@@ -163,7 +163,7 @@ export function DashboardToolbar({
               {MONTHS[month - 1].slice(0, 3)} {year}
             </span>
             {hasCustomFilters && (
-              <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-500 text-black">
+              <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full text-[10px] font-bold bg-amber-500 text-black flex items-center justify-center tabular-nums">
                 {(country ? 1 : 0) + (account ? 1 : 0)}
               </span>
             )}

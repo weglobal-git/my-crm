@@ -558,8 +558,11 @@ export interface QuotationHistoryStats {
 }
 
 export interface RequoteSeed {
-  revisionOfId: string;
-  revisionOfQuoteNumber: string;
+  editQuotationId?: string | null;
+  sourceQuoteNumber?: string | null;
+  sourceDocumentDate?: string | null;
+  revisionOfId: string | null;
+  revisionOfQuoteNumber: string | null;
   documentType: QuotationDocumentType;
   companyId: string;
   contactId: string | null;

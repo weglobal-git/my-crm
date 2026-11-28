@@ -1,6 +1,6 @@
 import 'server-only';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { cache } from 'react';
+import { getCachedServerSession } from '@/lib/auth';
 import prisma from '@/lib/prisma';
 import { getUserVisibleMenuKeys } from '@/lib/actions/permission';
 import type { Role } from '@prisma/client';
@@ -14,58 +14,88 @@ export interface CalendarActor {
   departments: string[];
   hasInformationPerm: boolean;
   hasCardInfoPerm?: boolean;
+  hasCalendarPerm?: boolean;
 }
 
 /**
  * Extracts the current authenticated user as a CalendarActor.
+ * Wrapped in React.cache() and uses the verified session fast path to avoid
+ * an unconditional DB query + duplicate permission lookup on every /calendar request.
  * Throws 'Unauthorized' if session is missing.
  */
-export async function getCalendarActorFromSession(): Promise<CalendarActor> {
-  const session = await getServerSession(authOptions);
+export const getCalendarActorFromSession = cache(async (): Promise<CalendarActor> => {
+  const session = await getCachedServerSession();
   if (!session?.user) {
     throw new Error('Unauthorized');
   }
 
-  const sessionUser = session.user as { id: string; name?: string | null; email?: string | null; role?: string; image?: string | null };
-  const dbUser = await prisma.user.findUnique({
-    where: { id: sessionUser.id },
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      image: true,
-      role: true,
-      departments: { select: { name: true } },
-    },
-  });
+  const sessionUser = session.user as {
+    id?: string;
+    name?: string | null;
+    email?: string | null;
+    role?: string;
+    image?: string | null;
+    departments?: string[];
+  };
 
-  if (!dbUser) {
-    throw new Error('Unauthorized');
+  let id = sessionUser.id;
+  let name = sessionUser.name ?? null;
+  let email = sessionUser.email ?? null;
+  let image = sessionUser.image ?? null;
+  let role = sessionUser.role as Role | undefined;
+  let departments = Array.isArray(sessionUser.departments)
+    ? sessionUser.departments.filter((d): d is string => typeof d === 'string')
+    : undefined;
+
+  // Fallback to DB only when session token lacks verified fields
+  if (!id || !role || !['ADMIN', 'MANAGEMENT', 'GENERAL'].includes(role) || !departments) {
+    const dbUser = await prisma.user.findUnique({
+      where: id ? { id } : { email: email || '' },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        image: true,
+        role: true,
+        departments: { select: { name: true } },
+      },
+    });
+
+    if (!dbUser) {
+      throw new Error('Unauthorized');
+    }
+
+    id = dbUser.id;
+    name = dbUser.name;
+    email = dbUser.email;
+    image = dbUser.image;
+    role = dbUser.role || 'GENERAL';
+    departments = dbUser.departments.map((d: { name: string }) => d.name);
   }
 
-  const role = dbUser.role || 'GENERAL';
-  const departments = dbUser.departments.map((d: { name: string }) => d.name);
-
-  // Check pipeline.information (editable + financials) and pipeline.cardInfo (read-only milestones)
+  // Check pipeline.information (editable + financials), pipeline.cardInfo, and calendar in ONE lookup
   let hasInformationPerm = role === 'ADMIN';
   let hasCardInfoPerm = role === 'ADMIN';
+  let hasCalendarPerm = role === 'ADMIN';
   if (role !== 'ADMIN') {
-    const visibleKeys = await getUserVisibleMenuKeys(dbUser.id);
+    const visibleKeys = await getUserVisibleMenuKeys(id);
     hasInformationPerm = visibleKeys.includes('pipeline.information');
     hasCardInfoPerm = visibleKeys.includes('pipeline.cardInfo');
+    hasCalendarPerm = visibleKeys.includes('calendar');
   }
 
   return {
-    id: dbUser.id,
-    name: dbUser.name,
-    email: dbUser.email,
-    image: dbUser.image,
+    id,
+    name,
+    email,
+    image,
     role,
     departments,
     hasInformationPerm,
     hasCardInfoPerm,
+    hasCalendarPerm,
   };
-}
+});
 
 /**
  * Validates that the current actor has access to the Calendar feature.
@@ -80,6 +110,13 @@ export async function requireCalendarActor(actorOverride?: CalendarActor): Promi
   }
 
   if (!['MANAGEMENT', 'GENERAL'].includes(actor.role)) throw new Error('Forbidden');
+
+  if (actor.hasCalendarPerm !== undefined) {
+    if (!actor.hasCalendarPerm) {
+      throw new Error('Forbidden');
+    }
+    return actor;
+  }
 
   const visibleKeys = await getUserVisibleMenuKeys(actor.id);
   if (!visibleKeys.includes('calendar')) {

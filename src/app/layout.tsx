@@ -7,8 +7,7 @@ export const metadata: Metadata = {
   description: "Internal CRM Platform",
 };
 
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession } from "@/lib/auth";
 import { getUserVisibleMenuKeys, getDbMenus } from "@/lib/actions/permission";
 import { MENU_REGISTRY, MenuDefinition } from "@/lib/menu-registry";
 import { SessionProvider } from "@/components/providers/SessionProvider";
@@ -17,10 +16,11 @@ import { ClientShell } from "@/components/layout/ClientShell";
 import { DialogProvider } from "@/providers/DialogProvider";
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
 
   let initialVisibleKeys: string[] = [];
   let initialDbMenus: MenuDefinition[] = MENU_REGISTRY;
+  let hasInitialServerPermissions = false;
 
   if (session?.user) {
     try {
@@ -43,6 +43,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         }));
       }
       initialVisibleKeys = visibleKeys || [];
+      hasInitialServerPermissions = true;
     } catch {
       initialVisibleKeys = [];
     }
@@ -53,6 +54,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       lang="en"
       className={`h-full antialiased`}
     >
+      <head>
+        <link rel="preconnect" href="https://res.cloudinary.com" crossOrigin="anonymous" />
+        <link rel="dns-prefetch" href="https://res.cloudinary.com" />
+      </head>
       <body className="min-h-full flex h-screen overflow-hidden text-slate-900 bg-[#252728]">
         <NextTopLoader
           color="#C7F33C"
@@ -71,6 +76,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             <ClientShell 
               initialVisibleKeys={initialVisibleKeys}
               initialDbMenus={initialDbMenus}
+              initialSessionUserId={hasInitialServerPermissions ? (session?.user?.id ?? null) : null}
             >
               {children}
             </ClientShell>

@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Search, X } from "lucide-react";
 
 export interface DocumentSelectOption {
   value: string;
@@ -21,6 +21,9 @@ interface QuotationDocumentSelectProps {
   showChevron?: boolean;
   align?: "left" | "center" | "right";
   minMenuWidth?: number;
+  searchable?: boolean;
+  searchPlaceholder?: string;
+  emptyText?: string;
   renderTriggerLabel?: (selected: DocumentSelectOption | undefined) => React.ReactNode;
 }
 
@@ -40,19 +43,37 @@ export function QuotationDocumentSelect({
   showChevron = true,
   align = "left",
   minMenuWidth = 180,
+  searchable = false,
+  searchPlaceholder = "Search...",
+  emptyText = "No matching options",
   renderTriggerLabel,
 }: QuotationDocumentSelectProps) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const [pos, setPos] = useState({ left: 0, top: 0, width: minMenuWidth });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const filteredOptions = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!searchable || !q) return options;
+    return options.filter(
+      (opt) =>
+        opt.label.toLowerCase().includes(q) ||
+        (opt.sublabel || "").toLowerCase().includes(q)
+    );
+  }, [options, query, searchable]);
 
   useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
       const rect = triggerRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const estimatedHeight = Math.min(options.length * 38 + 16, 260);
+      const estimatedHeight = Math.min(
+        (searchable ? 46 : 0) + options.length * 40 + 16,
+        300
+      );
       const spaceBelow = window.innerHeight - rect.bottom;
       const top =
         spaceBelow >= estimatedHeight + 8
@@ -78,7 +99,18 @@ export function QuotationDocumentSelect({
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [open, options.length, align, minMenuWidth]);
+  }, [open, options.length, align, minMenuWidth, searchable]);
+
+  useEffect(() => {
+    if (!open) {
+      setQuery("");
+      return;
+    }
+    if (searchable) {
+      const timer = setTimeout(() => searchInputRef.current?.focus(), 20);
+      return () => clearTimeout(timer);
+    }
+  }, [open, searchable]);
 
   useEffect(() => {
     if (!open) return;
@@ -111,40 +143,73 @@ export function QuotationDocumentSelect({
             ref={menuRef}
             role="listbox"
             style={{ left: pos.left, top: pos.top, width: pos.width }}
-            className="print-hidden fixed z-[430] max-h-[260px] overflow-y-auto custom-scrollbar bg-[#252728] border border-[#4E4F50] rounded-xl p-1.5"
+            className="print-hidden fixed z-[430] bg-[#252728] border border-[#4E4F50] rounded-xl overflow-hidden flex flex-col"
           >
-            {options.map((opt) => {
-              const isSelected = opt.value === value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  onClick={() => {
-                    onChange(opt.value);
-                    setOpen(false);
-                  }}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-colors text-left cursor-pointer ${
-                    isSelected
-                      ? "bg-[#3A3B3C] text-[#C7F33C]"
-                      : "text-slate-200 hover:bg-[#3A3B3C] hover:text-white"
-                  }`}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate">{opt.label}</div>
-                    {opt.sublabel && (
-                      <div className="text-[10px] text-slate-400 truncate mt-0.5">
-                        {opt.sublabel}
-                      </div>
-                    )}
-                  </div>
-                  {isSelected && (
-                    <Check className="w-3.5 h-3.5 text-[#C7F33C] shrink-0" />
+            {searchable && (
+              <div className="p-2 border-b border-[#3A3B3C]">
+                <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#18191A] border border-[#3E4042] focus-within:border-[#C7F33C]">
+                  <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder={searchPlaceholder}
+                    className="w-full bg-transparent border-0 outline-none text-xs text-slate-100 placeholder:text-slate-500"
+                  />
+                  {query && (
+                    <button
+                      type="button"
+                      onClick={() => setQuery("")}
+                      className="text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
                   )}
-                </button>
-              );
-            })}
+                </div>
+              </div>
+            )}
+
+            <div className="max-h-[250px] overflow-y-auto custom-scrollbar p-1.5 space-y-0.5">
+              {filteredOptions.length === 0 ? (
+                <div className="px-3 py-4 text-center text-xs text-slate-400">
+                  {emptyText}
+                </div>
+              ) : (
+                filteredOptions.map((opt) => {
+                  const isSelected = opt.value === value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      onClick={() => {
+                        onChange(opt.value);
+                        setOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium rounded-lg transition-colors text-left cursor-pointer ${
+                        isSelected
+                          ? "bg-[#3A3B3C] text-[#C7F33C]"
+                          : "text-slate-200 hover:bg-[#3A3B3C] hover:text-white"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate">{opt.label}</div>
+                        {opt.sublabel && (
+                          <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                            {opt.sublabel}
+                          </div>
+                        )}
+                      </div>
+                      {isSelected && (
+                        <Check className="w-3.5 h-3.5 text-[#C7F33C] shrink-0" />
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
           </div>,
           document.body
         )

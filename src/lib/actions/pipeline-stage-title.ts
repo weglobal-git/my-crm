@@ -2,6 +2,7 @@
 
 import prisma from '@/lib/prisma';
 import { requirePipelineActor } from '@/lib/pipeline-security';
+import { clearPipelineStageTitleContextCache } from '@/lib/pipeline-stage-titles';
 
 const MAX_STAGE_TITLE_LENGTH = 80;
 
@@ -37,6 +38,7 @@ export async function updatePipelineStageDepartmentTitle(
     await prisma.pipelineStageTitleOverride.deleteMany({
       where: { pipelineStageId, departmentId },
     });
+    clearPipelineStageTitleContextCache();
     return { pipelineStageId, departmentId, title: null };
   }
 
@@ -47,5 +49,6 @@ export async function updatePipelineStageDepartmentTitle(
     select: { pipelineStageId: true, departmentId: true, title: true },
   });
 
+  clearPipelineStageTitleContextCache();
   return override;
 }

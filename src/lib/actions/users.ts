@@ -1,11 +1,11 @@
 "use server";
 
 import prisma from "@/lib/prisma";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/lib/auth";
+import { getCachedServerSession } from "@/lib/auth";
+import { CRM_CACHE_TAGS, cachedQuery } from "@/lib/cache/crm-cache";
 
 export async function pingActiveStatus() {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user?.id) return;
 
   try {
@@ -19,7 +19,7 @@ export async function pingActiveStatus() {
 }
 
 export async function pingAndGetActiveUsers() {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user) return [];
 
   const activeThreshold = new Date(Date.now() - 90 * 1000);
@@ -67,7 +67,7 @@ export async function pingAndGetActiveUsers() {
 }
 
 export async function getActiveUsers() {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user) return [];
 
   // Consider users active if they pinged within the last 1.5 minutes
@@ -106,23 +106,28 @@ export async function getActiveUsers() {
 }
 
 export async function getAllUsers() {
-  const session = await getServerSession(authOptions);
+  const session = await getCachedServerSession();
   if (!session?.user) return [];
 
   try {
-    return await prisma.user.findMany({
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        image: true,
-        role: true,
-        departments: {
-          select: { name: true }
-        }
-      },
-      orderBy: { name: 'asc' }
-    });
+    return await cachedQuery(
+      () =>
+        prisma.user.findMany({
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            image: true,
+            role: true,
+            departments: {
+              select: { name: true }
+            }
+          },
+          orderBy: { name: 'asc' }
+        }),
+      ["crm-users-directory-v1"],
+      { revalidate: 300, tags: [CRM_CACHE_TAGS.usersDirectory] }
+    );
   } catch (error) {
     console.error("Failed to get all users:", error);
     return [];
