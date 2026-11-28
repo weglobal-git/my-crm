@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { filterAndRankBySmartSearch } from "@/lib/smart-search";
 
 interface User {
   id: string;
@@ -55,11 +56,15 @@ export function UserSearchDropdown({
 
   if (!isOpen) return null;
 
-  const filteredUsers = users.filter(u => 
-    !excludeUserIds.includes(u.id) &&
-    u.role !== 'ADMIN' &&
-    (u.name?.toLowerCase().includes(search.toLowerCase()) || u.email?.toLowerCase().includes(search.toLowerCase()))
+  const eligibleUsers = users.filter(
+    (u) => !excludeUserIds.includes(u.id) && u.role !== "ADMIN"
   );
+  const filteredUsers = search.trim()
+    ? filterAndRankBySmartSearch(eligibleUsers, search, (u) => ({
+        primary: [u.name],
+        secondary: [u.email, u.department?.name],
+      }))
+    : eligibleUsers;
 
   const alignmentClass = align === "left" ? "left-0" : "right-0";
 

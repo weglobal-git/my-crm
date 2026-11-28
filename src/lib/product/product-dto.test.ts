@@ -520,8 +520,23 @@ describe('Catalog Print Variant Filtering & Header Print Contract', () => {
       printModalSource,
       /useFormalQuotationComposer\(\{[\s\S]*?selectedProducts:\s*effectiveSelectedProducts/
     );
-    assert.match(printModalSource, /setDynamicCatalogProductsIfChanged/);
+    assert.match(printModalSource, /ensureMasterCatalogProducts/);
+    assert.match(printModalSource, /selectionScope="product"/);
+    assert.match(printModalSource, /handleRemoveCatalogProduct/);
     assert.match(composerSource, /selectedProductIdsKey/);
+  });
+
+  it('includes clickable product website URL links and Click Image Link toggle in Product Catalog modal', () => {
+    const printModalSource = readFileSync(
+      new URL('../../components/product/ProductCatalogPrintModal.tsx', import.meta.url),
+      'utf8'
+    );
+
+    assert.match(printModalSource, /const \[showClickImageLink, setShowClickImageLink\] = useState\(true\);/);
+    assert.match(printModalSource, /label="Click Image Link"/);
+    assert.match(printModalSource, /resolveCatalogProductUrl/);
+    assert.match(printModalSource, /Click Image/);
+    assert.match(printModalSource, /"Website URL"/);
   });
 });
 

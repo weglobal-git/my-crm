@@ -4,7 +4,10 @@ import crypto from "crypto";
 import { getCachedServerSession } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 import {
+  getLineAccessTokenError,
   getLineConfig,
+  getLineUserProfile,
+  getLineWebhookStatus,
   isLineMessagingConfigured,
   sendTestLineNotificationToUser,
 } from "@/lib/line/line-messaging";
@@ -17,6 +20,9 @@ export interface MyLineIntegrationStatus {
   lineNotifyEnabled: boolean;
   activeLinkCode: string | null;
   activeLinkCodeExpiresAt: string | null;
+  webhookActive?: boolean | null;
+  webhookEndpoint?: string | null;
+  tokenError?: string | null;
 }
 
 async function requireAuthenticatedUserId(): Promise<{
@@ -33,10 +39,13 @@ async function requireAuthenticatedUserId(): Promise<{
   };
 }
 
-export async function getMyLineIntegrationStatus(): Promise<MyLineIntegrationStatus> {
+export async function getMyLineIntegrationStatus(options?: {
+  skipExternalCheck?: boolean;
+}): Promise<MyLineIntegrationStatus> {
   const actor = await requireAuthenticatedUserId();
   const { botBasicId } = getLineConfig();
   const isConfigured = isLineMessagingConfigured();
+  const tokenError = isConfigured ? getLineAccessTokenError() : null;
 
   const user = await prisma.user.findUnique({
     where: { id: actor.id },
@@ -56,16 +65,46 @@ export async function getMyLineIntegrationStatus(): Promise<MyLineIntegrationSta
       user.lineLinkCodeExpiresAt.getTime() > now
   );
 
+  const isLinked = Boolean(user?.lineUserId);
+  let resolvedDisplayName = user?.lineDisplayName ?? null;
+  let webhookActive: boolean | null = null;
+  let webhookEndpoint: string | null = null;
+
+  if (isConfigured && !tokenError && !options?.skipExternalCheck) {
+    if (!isLinked) {
+      const webhookStatus = await getLineWebhookStatus();
+      if (webhookStatus.ok) {
+        webhookActive = webhookStatus.active ?? null;
+        webhookEndpoint = webhookStatus.endpoint ?? null;
+      }
+    } else if (!resolvedDisplayName && user?.lineUserId) {
+      // Auto-heal missing LINE display name (e.g. after fixing a previously misconfigured token)
+      const profile = await getLineUserProfile(user.lineUserId);
+      if (profile.displayName) {
+        resolvedDisplayName = profile.displayName;
+        await prisma.user
+          .update({
+            where: { id: actor.id },
+            data: { lineDisplayName: profile.displayName },
+          })
+          .catch(() => {});
+      }
+    }
+  }
+
   return {
     isConfigured,
     botBasicId,
-    isLinked: Boolean(user?.lineUserId),
-    lineDisplayName: user?.lineDisplayName ?? null,
+    isLinked,
+    lineDisplayName: resolvedDisplayName,
     lineNotifyEnabled: user?.lineNotifyEnabled ?? true,
     activeLinkCode: hasValidCode ? user!.lineLinkCode! : null,
     activeLinkCodeExpiresAt: hasValidCode
       ? user!.lineLinkCodeExpiresAt!.toISOString()
       : null,
+    webhookActive,
+    webhookEndpoint,
+    tokenError,
   };
 }
 

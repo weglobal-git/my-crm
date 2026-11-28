@@ -570,8 +570,15 @@ export async function updateOpportunity(id: string, data: SafeOpportunityUpdate,
       }
     }
 
+    const normalizedReserveId =
+      data.reserveId !== undefined ? (data.reserveId?.trim() || null) : undefined;
+    const normalizedInvoiceId =
+      data.invoiceId !== undefined ? (data.invoiceId?.trim() || null) : undefined;
+
     const updatePayload: Prisma.OpportunityUpdateInput = {
       ...data,
+      ...(normalizedReserveId !== undefined ? { reserveId: normalizedReserveId } : {}),
+      ...(normalizedInvoiceId !== undefined ? { invoiceId: normalizedInvoiceId } : {}),
       ...(data.goodsReadyDate !== undefined ? { factoryReadyDateAcknowledgedAt: new Date() } : {}),
     };
 
@@ -592,6 +599,98 @@ export async function updateOpportunity(id: string, data: SafeOpportunityUpdate,
         where: { id },
         select: pipelineOpportunitySelect,
       });
+    }
+
+    // Bidirectional sync: mirror Sale Deal edits (Reserve ID, Invoice Number, Goods Loading Date)
+    // onto the active Production Flow Stage 1 (RESERVE_BOOKING) step atomically.
+    const shouldSyncProgressBooking =
+      normalizedReserveId !== undefined ||
+      normalizedInvoiceId !== undefined ||
+      data.goodsLoadingDate !== undefined;
+    if (shouldSyncProgressBooking) {
+      const activeFlow = await tx.dealProgressFlow.findUnique({
+        where: { opportunityId: id },
+        select: {
+          id: true,
+          status: true,
+          steps: {
+            select: {
+              id: true,
+              code: true,
+              status: true,
+              configSnapshotJson: true,
+              dataJson: true,
+            },
+          },
+        },
+      });
+      if (activeFlow && activeFlow.status === 'ACTIVE') {
+        const bookingStep = activeFlow.steps.find((s) => {
+          if (s.code === 'RESERVE_BOOKING') return true;
+          const cfg = s.configSnapshotJson as { kind?: string } | null;
+          return cfg?.kind === 'RESERVE_BOOKING';
+        });
+        if (bookingStep) {
+          const prevData =
+            bookingStep.dataJson &&
+            typeof bookingStep.dataJson === 'object' &&
+            !Array.isArray(bookingStep.dataJson)
+              ? ({ ...(bookingStep.dataJson as Record<string, unknown>) } as Record<string, unknown>)
+              : {};
+          const nextData: Record<string, unknown> = { ...prevData };
+          const syncNotes: string[] = [];
+
+          if (normalizedReserveId !== undefined && (prevData.reserveId ?? null) !== normalizedReserveId) {
+            nextData.reserveId = normalizedReserveId;
+            syncNotes.push(`Reserve ID: ${normalizedReserveId || 'Cleared'}`);
+          }
+          if (normalizedInvoiceId !== undefined && (prevData.invoiceId ?? null) !== normalizedInvoiceId) {
+            nextData.invoiceId = normalizedInvoiceId;
+            syncNotes.push(`Invoice No: ${normalizedInvoiceId || 'Cleared'}`);
+          }
+          if (data.goodsLoadingDate !== undefined) {
+            const nextLoadDateStr = data.goodsLoadingDate
+              ? new Intl.DateTimeFormat('en-CA', {
+                  timeZone: 'Asia/Bangkok',
+                  year: 'numeric',
+                  month: '2-digit',
+                  day: '2-digit',
+                }).format(new Date(data.goodsLoadingDate))
+              : null;
+            const prevDesired =
+              typeof prevData.desiredLoadingMonth === 'string'
+                ? prevData.desiredLoadingMonth
+                : null;
+            if (
+              bookingStep.status !== 'COMPLETED' ||
+              !prevDesired ||
+              /^\d{4}-\d{2}-\d{2}$/.test(prevDesired)
+            ) {
+              nextData.desiredLoadingMonth = nextLoadDateStr;
+            }
+          }
+
+          await tx.dealProgressStep.update({
+            where: { id: bookingStep.id },
+            data: {
+              dataJson: nextData as Prisma.InputJsonValue,
+              updatedById: actor.id,
+            },
+          });
+
+          if (syncNotes.length > 0) {
+            await tx.dealProgressLog.create({
+              data: {
+                flowId: activeFlow.id,
+                userId: actor.id,
+                actorDeptGroup: actor.role === 'ADMIN' ? 'ADMIN' : 'SALE',
+                actionType: 'SALE_DEAL_SYNC',
+                content: `Updated from Sale Deal: ${syncNotes.join(' · ')}.`,
+              },
+            });
+          }
+        }
+      }
     }
 
     const createdRecords = [];

@@ -1,4 +1,5 @@
 import React from 'react';
+import { tokenizeSearchQuery } from '@/lib/smart-search';
 
 interface HighlightTextProps {
   text: string;
@@ -14,15 +15,19 @@ export function HighlightText({
   if (!text) return null;
   if (!highlight.trim()) return <>{text}</>;
   
-  // Escape regex special characters from the search query
-  const escapedHighlight = highlight.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const regex = new RegExp(`(${escapedHighlight})`, 'gi');
+  // Highlight every matched token in multi-token Smart Search queries (longest token first)
+  const tokens = tokenizeSearchQuery(highlight).sort((a, b) => b.length - a.length);
+  const terms = tokens.length > 0 ? tokens : [highlight.trim()];
+  const escapedPattern = terms
+    .map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|');
+  const regex = new RegExp(`(${escapedPattern})`, 'gi');
   const parts = text.split(regex);
   
   return (
     <>
       {parts.map((part, i) => 
-        regex.test(part) ? (
+        i % 2 === 1 ? (
           <span key={i} className={highlightClassName}>
             {part}
           </span>

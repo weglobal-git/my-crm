@@ -33,6 +33,7 @@ import {
   type DealTeamChatUserDTO,
 } from "@/lib/actions/team-chat";
 import { parseLogContent, teamChatKey } from "@/lib/pipeline-activity-cache";
+import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 import { useDealDraft } from "@/lib/deal-draft-store";
 import { isSameBangkokCalendarDay } from "@/lib/business-days";
 import { ChatAttachmentButton } from "./ChatAttachmentButton";
@@ -284,20 +285,22 @@ export function DealTeamChatTab({
   // Chronological oldest -> newest (LINE style: newest message sits at bottom!)
   const chronologicalMessages = useMemo(() => {
     const raw = chatData?.data || [];
-    const q = searchQuery.trim().toLowerCase();
-    const filtered = q
-      ? raw.filter(
-          (msg) =>
-            stripMentionMarkupForPreview(msg.content)
-              .toLowerCase()
-              .includes(q) ||
-            (msg.user.name || "").toLowerCase().includes(q) ||
-            (msg.replyTo &&
-              stripMentionMarkupForPreview(msg.replyTo.content)
-                .toLowerCase()
-                .includes(q))
-        )
-      : raw;
+    const prepared = prepareSmartSearchQuery(searchQuery);
+    const filtered =
+      prepared.tokens.length > 0
+        ? raw.filter((msg) =>
+            matchesSmartSearch(
+              [
+                stripMentionMarkupForPreview(msg.content),
+                msg.user.name,
+                msg.replyTo
+                  ? stripMentionMarkupForPreview(msg.replyTo.content)
+                  : null,
+              ],
+              prepared
+            )
+          )
+        : raw;
     return [...filtered].reverse();
   }, [chatData?.data, searchQuery]);
 

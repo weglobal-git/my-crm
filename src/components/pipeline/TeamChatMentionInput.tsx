@@ -10,6 +10,7 @@ import React, {
   forwardRef,
 } from "react";
 import { Users } from "lucide-react";
+import { filterAndRankBySmartSearch } from "@/lib/smart-search";
 import type { DealTeamChatUserDTO } from "@/lib/actions/team-chat";
 import {
   DEPT_MENTION_PREFIX,
@@ -257,22 +258,21 @@ export const TeamChatMentionInput = forwardRef<
         allCandidates: [] as MentionCandidate[],
       };
     }
-    const q = trigger.query.trim().toLowerCase();
+    const rawQuery = trigger.query.trim();
 
-    const filteredDepts = q
-      ? roomDepartments.filter((d) => d.name.toLowerCase().includes(q))
+    const filteredDepts = rawQuery
+      ? filterAndRankBySmartSearch(roomDepartments, rawQuery, (d) => ({
+          primary: [d.name],
+        }))
       : roomDepartments;
 
     const others = roomMembers.filter((m) => m.id !== currentUserId);
     const pool = others.length > 0 ? others : roomMembers;
-    const filteredMembers = q
-      ? pool.filter((m) => {
-          const nameMatch = (m.name || "").toLowerCase().includes(q);
-          const deptMatch = (m.departments || []).some((d) =>
-            d.name.toLowerCase().includes(q)
-          );
-          return nameMatch || deptMatch;
-        })
+    const filteredMembers = rawQuery
+      ? filterAndRankBySmartSearch(pool, rawQuery, (m) => ({
+          primary: [m.name],
+          secondary: (m.departments || []).map((d) => d.name),
+        }))
       : pool;
 
     const combined: MentionCandidate[] = [

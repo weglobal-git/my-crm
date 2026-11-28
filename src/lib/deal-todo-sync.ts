@@ -1,3 +1,5 @@
+import { matchesSmartSearch, prepareSmartSearchQuery } from './smart-search';
+
 export interface DealTodoNote {
   id: string;
   content: string;
@@ -24,7 +26,7 @@ export function filterDealNotes<T extends DealTodoNote>(
   subTab: 'todo' | 'completed' = 'todo',
   searchQuery?: string
 ): T[] {
-  const query = searchQuery?.trim().toLowerCase() || '';
+  const preparedQuery = prepareSmartSearchQuery(searchQuery);
 
   return notes
     .filter((note) => {
@@ -32,10 +34,8 @@ export function filterDealNotes<T extends DealTodoNote>(
       if (subTab === 'completed' && !isCompleted) return false;
       if (subTab !== 'completed' && isCompleted) return false;
 
-      if (query) {
-        const matchContent = note.content.toLowerCase().includes(query);
-        const matchAuthor = note.author.name?.toLowerCase().includes(query);
-        return matchContent || matchAuthor;
+      if (preparedQuery.tokens.length > 0) {
+        return matchesSmartSearch([note.content, note.author.name], preparedQuery);
       }
       return true;
     })

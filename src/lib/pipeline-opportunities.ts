@@ -15,6 +15,7 @@ import { hasAnyMenuPermission } from '@/lib/access/menu-guard';
 import { recordPipelineActionMetric } from './pipeline-action-telemetry';
 
 import { toBangkokDateParts, createBangkokDate, isDueDateFulfilled } from './business-days';
+import { buildPrismaTokenSearchWhere } from './smart-search';
 
 export { isDueDateFulfilled };
 export const pipelineOpportunitySelect = pipelineCardSelect;
@@ -23,21 +24,22 @@ export type { KanbanCardDTO, PipelineCardDTO, OperationsCardDTO };
 
 /**
  * Builds the authoritative server SQL search where clause for Pipeline.
+ * Single token -> flat OR (100% SQL parity); Multi-token -> AND of per-token OR across all fields.
  * Matches: topic, company legal name, company displayName, deal owner name, invoiceId, and reserveId.
  */
 export function buildPipelineSearchWhere(searchQuery?: string): Prisma.OpportunityWhereInput {
-  const trimmed = searchQuery?.trim();
-  if (!trimmed) return {};
-  return {
-    OR: [
-      { topic: { contains: trimmed, mode: 'insensitive' } },
-      { company: { name: { contains: trimmed, mode: 'insensitive' } } },
-      { company: { displayName: { contains: trimmed, mode: 'insensitive' } } },
-      { owner: { name: { contains: trimmed, mode: 'insensitive' } } },
-      { invoiceId: { contains: trimmed, mode: 'insensitive' } },
-      { reserveId: { contains: trimmed, mode: 'insensitive' } },
-    ],
-  };
+  const clause = buildPrismaTokenSearchWhere<Prisma.OpportunityWhereInput>(
+    searchQuery,
+    (token) => [
+      { topic: { contains: token, mode: 'insensitive' } },
+      { company: { name: { contains: token, mode: 'insensitive' } } },
+      { company: { displayName: { contains: token, mode: 'insensitive' } } },
+      { owner: { name: { contains: token, mode: 'insensitive' } } },
+      { invoiceId: { contains: token, mode: 'insensitive' } },
+      { reserveId: { contains: token, mode: 'insensitive' } },
+    ]
+  );
+  return clause ?? {};
 }
 
 export async function getPipelineOpportunitiesListForActor(
@@ -73,8 +75,8 @@ export async function getPipelineOpportunitiesListForActor(
 
   if (searchQuery) {
     const searchWhere = buildPipelineSearchWhere(searchQuery);
-    if (searchWhere.OR) {
-      where.AND = [{ OR: searchWhere.OR }];
+    if (searchWhere.OR || searchWhere.AND) {
+      where.AND = [searchWhere];
     }
   }
 

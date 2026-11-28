@@ -6,6 +6,7 @@ import prisma from "@/lib/prisma";
 import { Prisma, ProductStatus, QuoteStatus } from "@prisma/client";
 import { requireAnyMenuPermission } from "@/lib/access/menu-guard";
 import { notifyPrivatePipelineUpdate } from "@/lib/pipeline-security";
+import { buildPrismaTokenSearchWhere } from "@/lib/smart-search";
 import {
   CustomerLastQuotedPriceDTO,
   DEFAULT_BANK_ACCOUNT,
@@ -1742,28 +1743,33 @@ export async function getQuotations(params?: {
     where.creatorId = params.creatorId;
   }
   if (params?.search && params.search.trim()) {
-    const q = params.search.trim();
-    where.OR = [
-      { quoteNumber: { contains: q, mode: "insensitive" } },
-      { title: { contains: q, mode: "insensitive" } },
-      { preparedBy: { contains: q, mode: "insensitive" } },
-      { company: { name: { contains: q, mode: "insensitive" } } },
-      { company: { displayName: { contains: q, mode: "insensitive" } } },
-      { creator: { name: { contains: q, mode: "insensitive" } } },
-      { salesOwner: { name: { contains: q, mode: "insensitive" } } },
-      {
-        items: {
-          some: {
-            OR: [
-              { productNameSnapshot: { contains: q, mode: "insensitive" } },
-              { thaiDescriptionSnapshot: { contains: q, mode: "insensitive" } },
-              { brandSnapshot: { contains: q, mode: "insensitive" } },
-              { categorySnapshot: { contains: q, mode: "insensitive" } },
-            ],
+    const searchClause = buildPrismaTokenSearchWhere<Prisma.QuotationWhereInput>(
+      params.search,
+      (token) => [
+        { quoteNumber: { contains: token, mode: "insensitive" } },
+        { title: { contains: token, mode: "insensitive" } },
+        { preparedBy: { contains: token, mode: "insensitive" } },
+        { company: { name: { contains: token, mode: "insensitive" } } },
+        { company: { displayName: { contains: token, mode: "insensitive" } } },
+        { creator: { name: { contains: token, mode: "insensitive" } } },
+        { salesOwner: { name: { contains: token, mode: "insensitive" } } },
+        {
+          items: {
+            some: {
+              OR: [
+                { productNameSnapshot: { contains: token, mode: "insensitive" } },
+                { thaiDescriptionSnapshot: { contains: token, mode: "insensitive" } },
+                { brandSnapshot: { contains: token, mode: "insensitive" } },
+                { categorySnapshot: { contains: token, mode: "insensitive" } },
+              ],
+            },
           },
         },
-      },
-    ];
+      ]
+    );
+    if (searchClause) {
+      Object.assign(where, searchClause);
+    }
   }
 
   const take = Math.min(Math.max(params?.limit ?? 150, 1), 300);

@@ -21,6 +21,7 @@ import { PendingTodosContext, type OpportunityWithRelations } from '@/components
 import type { DealAcceleratorsState, AcceleratorQuestion } from '@/lib/actions/ai-accelerator';
 import { createManagerCallQuestion } from '@/lib/actions/ai-accelerator';
 import type { DealSummaryResponse } from '@/lib/actions/deal-summary';
+import { matchesSmartSearch, prepareSmartSearchQuery } from '@/lib/smart-search';
 import { addActivityLog, updateDueDateWithLog } from '@/lib/actions/opportunity';
 import {
   type ActivityLogPage,
@@ -834,10 +835,10 @@ export function ActivityFeedTab({
       }
     }
 
-    if (activitySearchQuery.trim()) {
-      const query = activitySearchQuery.toLowerCase();
-      list = list.filter(
-        (log) => log.content?.toLowerCase().includes(query) || log.user?.name?.toLowerCase().includes(query)
+    const preparedSearch = prepareSmartSearchQuery(activitySearchQuery);
+    if (preparedSearch.tokens.length > 0) {
+      list = list.filter((log) =>
+        matchesSmartSearch([log.content, log.user?.name], preparedSearch)
       );
     }
 

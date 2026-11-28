@@ -8,7 +8,9 @@ import {
   Layers,
   ListChecks,
   Loader2,
+  Minus,
   Package,
+  Plus,
   Search,
   X,
 } from "lucide-react";
@@ -18,10 +20,13 @@ import {
   resolveCatalogPrintProductVariants,
 } from "@/lib/product/product-dto";
 import { getOptimizedCloudinaryUrl } from "@/lib/utils";
+import { filterAndRankBySmartSearch } from "@/lib/smart-search";
 
 interface QuotationFgProductPickerProps {
   isOpen: boolean;
   mode: "add" | "replace";
+  /** "variant" (default, Quotation Builder) selects exact formulation; "product" (Product Catalog) adds/removes master FG products */
+  selectionScope?: "variant" | "product";
   initialProductId?: string | null;
   initialVariantId?: string | null;
   products: ProductListItemDTO[];
@@ -31,13 +36,17 @@ interface QuotationFgProductPickerProps {
   ) => void | Promise<ProductOverviewDTO | null>;
   isLoading?: boolean;
   existingProductIds: Set<string>;
-  onSelectProductFormula: (
+  onSelectProductFormula?: (
     product: ProductListItemDTO,
     variantId: string
   ) => void;
   onSelectMultipleProductFormulas?: (
     selections: Array<{ product: ProductListItemDTO; variantId: string }>
   ) => void;
+  /** Product-level toggle/bulk callbacks used when selectionScope === "product" (Catalog mode) */
+  onToggleCatalogProduct?: (product: ProductListItemDTO) => void;
+  onAddCatalogProducts?: (products: ProductListItemDTO[]) => void;
+  onClearCatalogProducts?: () => void;
   onClose: () => void;
 }
 
@@ -73,6 +82,7 @@ function PickerThumb({ src }: { src: string | null | undefined }) {
 export function QuotationFgProductPicker({
   isOpen,
   mode,
+  selectionScope = "variant",
   initialProductId = null,
   initialVariantId = null,
   products,
@@ -82,8 +92,12 @@ export function QuotationFgProductPicker({
   existingProductIds,
   onSelectProductFormula,
   onSelectMultipleProductFormulas,
+  onToggleCatalogProduct,
+  onAddCatalogProducts,
+  onClearCatalogProducts,
   onClose,
 }: QuotationFgProductPickerProps) {
+  const isProductScope = selectionScope === "product";
   const [search, setSearch] = useState("");
   const [focusedProductId, setFocusedProductId] = useState<string | null>(null);
   const [isMultiSelectMode, setIsMultiSelectMode] = useState(false);
@@ -136,21 +150,21 @@ export function QuotationFgProductPicker({
   }, [isOpen, mode, initialProductId, availableProducts, onClose]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return availableProducts.slice(0, 120);
-    return availableProducts
-      .filter((p) => {
-        const inName = p.name.toLowerCase().includes(q);
-        const inBrand = (p.brand || "").toLowerCase().includes(q);
-        const inCategory = (p.category || "").toLowerCase().includes(q);
-        const inHs = (p.hsCode || "").toLowerCase().includes(q);
-        const inDesc = (p.description || "").toLowerCase().includes(q);
-        const inFormula = (p.availableFormulas || p.formulas || []).some((f) =>
-          f.toLowerCase().includes(q)
-        );
-        return inName || inBrand || inCategory || inHs || inDesc || inFormula;
-      })
-      .slice(0, 120);
+    return filterAndRankBySmartSearch(
+      availableProducts,
+      search,
+      (p) => ({
+        primary: [p.name],
+        secondary: [
+          p.brand,
+          p.category,
+          p.hsCode,
+          p.description,
+          ...(p.availableFormulas || p.formulas || []),
+        ],
+      }),
+      { limit: 120 }
+    );
   }, [availableProducts, search]);
 
   // Keep focused product valid while searching
@@ -247,7 +261,7 @@ export function QuotationFgProductPicker({
       if (onSelectMultipleProductFormulas) {
         onSelectMultipleProductFormulas(selections);
       } else {
-        selections.forEach((s) => onSelectProductFormula(s.product, s.variantId));
+        selections.forEach((s) => onSelectProductFormula?.(s.product, s.variantId));
       }
       onClose();
     } finally {
@@ -260,7 +274,7 @@ export function QuotationFgProductPicker({
     if (onSelectMultipleProductFormulas) {
       onSelectMultipleProductFormulas(selectedList);
     } else {
-      selectedList.forEach((s) => onSelectProductFormula(s.product, s.variantId));
+      selectedList.forEach((s) => onSelectProductFormula?.(s.product, s.variantId));
     }
     onClose();
   };
@@ -292,12 +306,16 @@ export function QuotationFgProductPicker({
             </span>
             <div className="min-w-0">
               <h3 className="text-xs font-bold text-slate-100 leading-tight">
-                {mode === "replace"
+                {isProductScope
+                  ? "Add / Manage Catalog FG Products"
+                  : mode === "replace"
                   ? "Select FG Product & Formulation"
                   : "Add FG Product & Formulation"}
               </h3>
               <p className="text-[10.5px] text-slate-400 leading-tight mt-0.5">
-                Pick a master product on the left, then select a formulation on the right.
+                {isProductScope
+                  ? "Add or remove master products for your catalog. Preview formulations on the right."
+                  : "Pick a master product on the left, then select a formulation on the right."}
               </p>
             </div>
           </div>
@@ -398,13 +416,46 @@ export function QuotationFgProductPicker({
                         {alreadyAdded && (
                           <span className="shrink-0 inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full bg-[#C7F33C]/12 text-[#C7F33C] text-[9px] font-semibold">
                             <Check className="w-2.5 h-2.5" />
-                            In doc
+                            {isProductScope ? "In catalog" : "In doc"}
                           </span>
                         )}
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {mode === "add" ? (
+                        {isProductScope ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setFocusedProductId(product.id);
+                              onToggleCatalogProduct?.(product);
+                            }}
+                            title={
+                              alreadyAdded
+                                ? "Remove this product from the catalog"
+                                : "Add this product to the catalog"
+                            }
+                            className={`px-2 py-1 rounded-md border text-[10.5px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                              alreadyAdded
+                                ? "bg-red-950/40 border-red-800/60 text-red-300 hover:bg-red-600 hover:border-red-600 hover:text-white"
+                                : isFocused
+                                ? "bg-[#343638] border-[#4E4F50] text-slate-100 hover:bg-[#C7F33C] hover:border-[#C7F33C] hover:text-black"
+                                : "bg-[#26282A] border-[#3A3B3C] text-slate-300 hover:bg-[#C7F33C] hover:border-[#C7F33C] hover:text-black"
+                            }`}
+                          >
+                            {alreadyAdded ? (
+                              <>
+                                <Minus className="w-2.5 h-2.5 stroke-[2.5]" />
+                                <span>Remove</span>
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="w-2.5 h-2.5 stroke-[2.5]" />
+                                <span>Add</span>
+                              </>
+                            )}
+                          </button>
+                        ) : mode === "add" ? (
                           <button
                             type="button"
                             disabled={Boolean(selectingAllProductId)}
@@ -458,14 +509,40 @@ export function QuotationFgProductPicker({
                       </div>
                       <div className="text-[10px] text-slate-400 truncate">
                         Formulations ({inStockVariants.length}) ·{" "}
-                        {isMultiSelectMode
+                        {isProductScope
+                          ? existingProductIds.has(focusedProduct.id)
+                            ? "Included in catalog"
+                            : "Preview before adding"
+                          : isMultiSelectMode
                           ? "Check items to add together"
                           : "Click to select"}
                       </div>
                     </div>
                   </div>
 
-                  {mode === "add" && (
+                  {isProductScope ? (
+                    <button
+                      type="button"
+                      onClick={() => onToggleCatalogProduct?.(focusedProduct)}
+                      className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                        existingProductIds.has(focusedProduct.id)
+                          ? "bg-red-950/40 border-red-800/60 text-red-300 hover:bg-red-600 hover:border-red-600 hover:text-white"
+                          : "bg-[#C7F33C] border-[#C7F33C] text-black hover:bg-[#b0d635]"
+                      }`}
+                    >
+                      {existingProductIds.has(focusedProduct.id) ? (
+                        <>
+                          <Minus className="w-3 h-3 stroke-[2.5]" />
+                          <span>Remove</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-3 h-3 stroke-[2.5]" />
+                          <span>Add Product</span>
+                        </>
+                      )}
+                    </button>
+                  ) : mode === "add" && (
                     <button
                       type="button"
                       onClick={() => {
@@ -513,10 +590,14 @@ export function QuotationFgProductPicker({
                           key={variant.id}
                           type="button"
                           onClick={() => {
-                            if (isMultiSelectMode && mode === "add") {
+                            if (isProductScope) {
+                              if (!existingProductIds.has(focusedProduct.id)) {
+                                onToggleCatalogProduct?.(focusedProduct);
+                              }
+                            } else if (isMultiSelectMode && mode === "add") {
                               handleToggleVariantSelection(focusedProduct, variant.id);
                             } else {
-                              onSelectProductFormula(focusedProduct, variant.id);
+                              onSelectProductFormula?.(focusedProduct, variant.id);
                               onClose();
                             }
                           }}
@@ -570,8 +651,42 @@ export function QuotationFgProductPicker({
                   )}
                 </div>
 
-                {/* Sticky Multi-Select Action Footer */}
-                {isMultiSelectMode && mode === "add" && (
+                {/* Sticky Action Footer (Product Scope for Catalog OR Multi-Select for Quotation) */}
+                {isProductScope ? (
+                  <div className="px-3.5 py-2.5 border-t border-[#343537] bg-[#1F2022] shrink-0 flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 text-[11px] text-slate-300">
+                      <span className="font-semibold tabular-nums text-[#C7F33C]">
+                        {existingProductIds.size} in catalog
+                      </span>
+                      {onAddCatalogProducts && filtered.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onAddCatalogProducts(filtered)}
+                          className="text-slate-300 hover:text-white underline cursor-pointer"
+                          title={`Add all ${filtered.length} shown products to catalog`}
+                        >
+                          Add All ({filtered.length})
+                        </button>
+                      )}
+                      {onClearCatalogProducts && existingProductIds.size > 0 && (
+                        <button
+                          type="button"
+                          onClick={onClearCatalogProducts}
+                          className="text-red-400 hover:text-red-300 underline cursor-pointer"
+                        >
+                          Clear All
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#C7F33C] hover:bg-[#b0d635] text-black text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  </div>
+                ) : isMultiSelectMode && mode === "add" && (
                   <div className="px-3.5 py-2.5 border-t border-[#343537] bg-[#1F2022] shrink-0 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-[11px] text-slate-300">
                       <span className="font-semibold tabular-nums">

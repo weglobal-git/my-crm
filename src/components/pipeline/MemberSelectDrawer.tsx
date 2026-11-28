@@ -4,6 +4,7 @@ import { useState, useMemo, useEffect, useRef } from "react";
 import { X, Search, Check, Minus, UserPlus, ArrowRightLeft, Loader2, ChevronDown, ChevronRight } from "lucide-react";
 import useSWR from "swr";
 import { getAllUsers } from "@/lib/actions/users";
+import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 
 export interface UserItem {
   id: string;
@@ -91,7 +92,7 @@ export function MemberSelectDrawer({
 
   // Group users by department
   const { departmentGroups, totalEligibleCount } = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const preparedQuery = prepareSmartSearchQuery(search);
     const groups: Record<string, { users: UserItem[]; eligibleUsers: UserItem[] }> = {};
     let eligibleCount = 0;
 
@@ -99,10 +100,15 @@ export function MemberSelectDrawer({
       if (u.role === "ADMIN") continue; // Admins already have global access
 
       const matchesSearch =
-        !q ||
-        (u.name?.toLowerCase().includes(q) ?? false) ||
-        (u.email?.toLowerCase().includes(q) ?? false) ||
-        (u.departments?.some(d => d.name.toLowerCase().includes(q)) ?? false);
+        preparedQuery.tokens.length === 0 ||
+        matchesSmartSearch(
+          [
+            u.name,
+            u.email,
+            ...(u.departments?.map((d) => d.name) ?? []),
+          ],
+          preparedQuery
+        );
 
       if (!matchesSearch) continue;
 

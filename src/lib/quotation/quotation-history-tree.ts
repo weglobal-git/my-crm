@@ -10,6 +10,7 @@ import type {
   FormalDocumentData,
   FormalDocumentRowView,
 } from "@/components/quotation/QuotationFormalDocument";
+import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 
 export interface QuotationAccountFolder {
   companyId: string;
@@ -47,32 +48,24 @@ export function groupQuotationsByAccount(
   quotations: QuotationListItemDTO[],
   searchQuery: string = ""
 ): QuotationAccountFolder[] {
-  const q = searchQuery.trim().toLowerCase();
+  const preparedQuery = prepareSmartSearchQuery(searchQuery);
   const folderMap = new Map<string, QuotationAccountFolder>();
 
   for (const item of quotations) {
-    if (q) {
-      const matchesAccount = item.companyName.toLowerCase().includes(q);
-      const matchesDocNo = item.quoteNumber.toLowerCase().includes(q);
-      const matchesContact = (item.contactName || "").toLowerCase().includes(q);
-      const matchesCreator =
-        item.creatorName.toLowerCase().includes(q) ||
-        (item.salesOwnerName || "").toLowerCase().includes(q);
-      const matchesProduct = item.previewProductNames.some((p) =>
-        p.toLowerCase().includes(q)
+    if (preparedQuery.tokens.length > 0) {
+      const matched = matchesSmartSearch(
+        [
+          item.companyName,
+          item.quoteNumber,
+          item.contactName,
+          item.creatorName,
+          item.salesOwnerName,
+          formatHistoryShortDate(item.documentDate || item.createdAt),
+          ...item.previewProductNames,
+        ],
+        preparedQuery
       );
-      const matchesDate = formatHistoryShortDate(item.documentDate || item.createdAt)
-        .toLowerCase()
-        .includes(q);
-
-      if (
-        !matchesAccount &&
-        !matchesDocNo &&
-        !matchesContact &&
-        !matchesCreator &&
-        !matchesProduct &&
-        !matchesDate
-      ) {
+      if (!matched) {
         continue;
       }
     }

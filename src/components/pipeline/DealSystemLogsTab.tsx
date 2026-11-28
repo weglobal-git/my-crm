@@ -5,6 +5,7 @@ import type { Session } from 'next-auth';
 import { Trash2 } from 'lucide-react';
 import type { ActivityLogWithRelations, ActivityLogPage } from '@/lib/pipeline-activity-cache';
 import { renderCommentText } from '@/components/ui/HighlightText';
+import { matchesSmartSearch, prepareSmartSearchQuery } from '@/lib/smart-search';
 
 export interface DealSystemLogsTabProps {
   localActivityLogs: ActivityLogWithRelations[];
@@ -52,12 +53,10 @@ export function DealSystemLogsTab({
 
   let sysLogs = localActivityLogs.filter((log) => log.type === 'SYSTEM_UPDATE');
 
-  if (activitySearchQuery.trim()) {
-    const query = activitySearchQuery.toLowerCase();
-    sysLogs = sysLogs.filter(
-      (log) =>
-        log.content?.toLowerCase().includes(query) ||
-        log.user?.name?.toLowerCase().includes(query)
+  const preparedSearch = prepareSmartSearchQuery(activitySearchQuery);
+  if (preparedSearch.tokens.length > 0) {
+    sysLogs = sysLogs.filter((log) =>
+      matchesSmartSearch([log.content, log.user?.name], preparedSearch)
     );
   }
 

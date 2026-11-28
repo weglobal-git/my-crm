@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect, useMemo, useCallback } from "react"
 import { Search, ChevronDown, Check, X, ShieldAlert } from "lucide-react";
 import { parsePhoneNumberFromString, AsYouType, CountryCode } from "libphonenumber-js/max";
 import { COUNTRIES, CountryData, DEFAULT_COUNTRY } from "@/lib/data/countries";
+import { filterAndRankBySmartSearch } from "@/lib/smart-search";
 
 export interface OfficePhoneInputProps {
   value?: string;
@@ -100,13 +101,10 @@ export function OfficePhoneInput({
 
   const filteredCountries = useMemo(() => {
     if (!search.trim()) return COUNTRIES;
-    const q = search.trim().toLowerCase();
-    return COUNTRIES.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        c.dialCode.toLowerCase().includes(q) ||
-        c.code.toLowerCase().includes(q)
-    );
+    return filterAndRankBySmartSearch(COUNTRIES, search, (c) => ({
+      primary: [c.name, c.code],
+      secondary: [c.dialCode],
+    }));
   }, [search]);
 
   const closeDialDropdown = useCallback(() => {

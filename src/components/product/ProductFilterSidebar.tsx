@@ -2,6 +2,7 @@
 
 import React, { useState, useMemo } from "react";
 import { Search, X, Check, Star, Compass, Layers } from "lucide-react";
+import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 
 interface ProductFilterSidebarProps {
   selectedCategories: string[];
@@ -56,14 +57,16 @@ export const ProductFilterSidebar = React.memo(function ProductFilterSidebar({
 
   // Filtered categories by search
   const filteredCategories = useMemo(() => {
-    if (!catQ) return availableCategories;
-    return availableCategories.filter((c) => c.category.toLowerCase().includes(catQ));
+    const prepared = prepareSmartSearchQuery(catQ);
+    if (prepared.tokens.length === 0) return availableCategories;
+    return availableCategories.filter((c) => matchesSmartSearch([c.category], prepared));
   }, [availableCategories, catQ]);
 
   // Filtered brands by search
   const filteredBrands = useMemo(() => {
-    if (!brandQ) return availableBrands;
-    return availableBrands.filter((b) => b.brand.toLowerCase().includes(brandQ));
+    const prepared = prepareSmartSearchQuery(brandQ);
+    if (prepared.tokens.length === 0) return availableBrands;
+    return availableBrands.filter((b) => matchesSmartSearch([b.brand], prepared));
   }, [availableBrands, brandQ]);
 
   // CATEGORY SELECTION STATE & HELPERS (Matching CRM Table Multi-Select standard)

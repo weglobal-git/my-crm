@@ -10,6 +10,7 @@ import {
   invalidateCrmProductListTags,
   invalidateCrmProductTaxonomyTags,
 } from "@/lib/cache/crm-cache";
+import { buildPrismaTokenSearchWhere } from "@/lib/smart-search";
 import {
   ProductListItemDTO,
   ProductOverviewDTO,
@@ -266,27 +267,32 @@ async function fetchProductsWithFiltersUnlocked({
   }
 
   if (search && search.trim()) {
-    hasExtraFilters = true;
-    const q = search.trim();
-    where.OR = [
-      { name: { contains: q, mode: "insensitive" } },
-      { brand: { contains: q, mode: "insensitive" } },
-      { category: { contains: q, mode: "insensitive" } },
-      { description: { contains: q, mode: "insensitive" } },
-      { hsCode: { contains: q, mode: "insensitive" } },
-      {
-        variants: {
-          some: {
-            OR: [
-              { fullName: { contains: q, mode: "insensitive" } },
-              { thaiName: { contains: q, mode: "insensitive" } },
-              { formula: { contains: q, mode: "insensitive" } },
-              { sku: { contains: q, mode: "insensitive" } },
-            ],
+    const searchClause = buildPrismaTokenSearchWhere<Prisma.ProductWhereInput>(
+      search,
+      (token) => [
+        { name: { contains: token, mode: "insensitive" } },
+        { brand: { contains: token, mode: "insensitive" } },
+        { category: { contains: token, mode: "insensitive" } },
+        { description: { contains: token, mode: "insensitive" } },
+        { hsCode: { contains: token, mode: "insensitive" } },
+        {
+          variants: {
+            some: {
+              OR: [
+                { fullName: { contains: token, mode: "insensitive" } },
+                { thaiName: { contains: token, mode: "insensitive" } },
+                { formula: { contains: token, mode: "insensitive" } },
+                { sku: { contains: token, mode: "insensitive" } },
+              ],
+            },
           },
         },
-      },
-    ];
+      ]
+    );
+    if (searchClause) {
+      hasExtraFilters = true;
+      Object.assign(where, searchClause);
+    }
   }
 
   const skip = Math.max(0, (page - 1) * pageSize);

@@ -8,6 +8,7 @@ import { getUserVisibleMenuKeys } from "@/lib/actions/permission";
 import { aiGateway } from "@/lib/ai/gateway";
 import { GoogleGeminiAdapter } from "@/lib/ai/adapters/gemini";
 import { normalizeFreeKeyCategory } from "@/lib/quotation/quotation-dto";
+import { buildPrismaTokenSearchWhere } from "@/lib/smart-search";
 import {
   AiAliasMemoryEntry,
   AiCatalogProductSummary,
@@ -505,11 +506,16 @@ export async function getQuotationProductAliases(params?: {
     where.scopeKey = { in: [params.companyId, "GLOBAL"] };
   }
   if (params?.search && params.search.trim()) {
-    const q = params.search.trim();
-    where.OR = [
-      { normalizedPhrase: { contains: q, mode: "insensitive" } },
-      { product: { name: { contains: q, mode: "insensitive" } } },
-    ];
+    const searchClause = buildPrismaTokenSearchWhere<Prisma.QuotationProductAliasWhereInput>(
+      params.search,
+      (token) => [
+        { normalizedPhrase: { contains: token, mode: "insensitive" } },
+        { product: { name: { contains: token, mode: "insensitive" } } },
+      ]
+    );
+    if (searchClause) {
+      Object.assign(where, searchClause);
+    }
   }
 
   const rows = await prisma.quotationProductAlias.findMany({

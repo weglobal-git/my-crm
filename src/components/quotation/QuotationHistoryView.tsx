@@ -41,6 +41,7 @@ import {
   updateQuotationStatus,
 } from "@/lib/actions/quotation";
 import { QuotationPreviewModal } from "./QuotationPreviewModal";
+import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 
 const ProductCatalogPrintModal = dynamic(
   () =>
@@ -155,33 +156,25 @@ export function QuotationHistoryView({
 
   // Fast client-side filtering across loaded quotations
   const filteredQuotations = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const preparedQuery = prepareSmartSearchQuery(search);
     return quotations.filter((item) => {
       if (statusFilter !== "ALL" && item.status !== statusFilter) return false;
       if (docTypeFilter !== "ALL" && item.documentType !== docTypeFilter) return false;
       if (companyFilter !== "ALL" && item.companyId !== companyFilter) return false;
       if (onlyMine && item.creatorId !== actorId && item.salesOwnerId !== actorId) return false;
-      if (q) {
-        const matchNum = item.quoteNumber.toLowerCase().includes(q);
-        const matchCompany = item.companyName.toLowerCase().includes(q);
-        const matchContact = (item.contactName || "").toLowerCase().includes(q);
-        const matchCreator =
-          item.creatorName.toLowerCase().includes(q) ||
-          (item.salesOwnerName || "").toLowerCase().includes(q);
-        const matchProducts = item.previewProductNames.some((p) =>
-          p.toLowerCase().includes(q)
+      if (preparedQuery.tokens.length > 0) {
+        return matchesSmartSearch(
+          [
+            item.quoteNumber,
+            item.companyName,
+            item.contactName,
+            item.creatorName,
+            item.salesOwnerName,
+            item.opportunityTopic,
+            ...item.previewProductNames,
+          ],
+          preparedQuery
         );
-        const matchDeal = (item.opportunityTopic || "").toLowerCase().includes(q);
-        if (
-          !matchNum &&
-          !matchCompany &&
-          !matchContact &&
-          !matchCreator &&
-          !matchProducts &&
-          !matchDeal
-        ) {
-          return false;
-        }
       }
       return true;
     });

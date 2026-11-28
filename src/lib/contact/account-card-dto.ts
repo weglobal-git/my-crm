@@ -1,5 +1,6 @@
 import { ContactStatus, ContactType } from "@prisma/client";
 import { normalizeCountryName } from "@/lib/data/countries";
+import { matchesSmartSearch } from "@/lib/smart-search";
 
 export interface AccountCardDTO {
   id: string;
@@ -79,12 +80,12 @@ export function accountMatchesFilters(
   }
 
   if (filters.search && filters.search.trim()) {
-    const q = filters.search.trim().toLowerCase();
-    const nameMatch = (account.name || "").toLowerCase().includes(q);
-    const displayMatch = (account.displayName || "").toLowerCase().includes(q);
-    const countryMatch = (account.country || "").toLowerCase().includes(q);
-    const typeMatch = (account.type || "").toLowerCase().includes(q);
-    if (!nameMatch && !displayMatch && !countryMatch && !typeMatch) {
+    if (
+      !matchesSmartSearch(
+        [account.displayName, account.name, account.country, account.type],
+        filters.search
+      )
+    ) {
       return false;
     }
   }

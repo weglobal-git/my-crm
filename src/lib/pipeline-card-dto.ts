@@ -1,4 +1,6 @@
 import { Prisma } from '@prisma/client';
+import { matchesSmartSearch } from '@/lib/smart-search';
+import { extractWarehouseCodeName } from '@/lib/progress/flow-types';
 
 /**
  * Authoritative Prisma select config for Kanban Board Cards.
@@ -19,6 +21,7 @@ const progressFlowBoardSelect = {
         isOptional: true,
         slaDueAt: true,
         completedAt: true,
+        dataJson: true,
         ownerDepartment: { select: { id: true, name: true } },
       },
     },
@@ -161,7 +164,7 @@ export type OperationsCardDTO = Prisma.OpportunityGetPayload<{ select: typeof op
 
 /**
  * Shared client search predicate matching the product search contract.
- * Covers deal topic, legal company name, trade displayName, sales owner name, invoiceId, and reserveId.
+ * Covers deal topic, legal company name, trade displayName, sales owner name, invoiceId, reserveId, and Warehouse Code Name.
  */
 export function matchesPipelineCardSearch(
   deal: {
@@ -170,18 +173,28 @@ export function matchesPipelineCardSearch(
     owner?: { name?: string | null } | null;
     invoiceId?: string | null;
     reserveId?: string | null;
+    progressFlow?: {
+      steps?: Array<{
+        code: string;
+        data?: { codeName?: string | null } | null;
+        dataJson?: unknown;
+      }> | null;
+    } | null;
   },
   searchQuery: string
 ): boolean {
-  const q = searchQuery.toLowerCase().trim();
-  if (!q) return true;
-  return Boolean(
-    (deal.topic && deal.topic.toLowerCase().includes(q)) ||
-    (deal.company?.name && deal.company.name.toLowerCase().includes(q)) ||
-    (deal.company?.displayName && deal.company.displayName.toLowerCase().includes(q)) ||
-    (deal.owner?.name && deal.owner.name.toLowerCase().includes(q)) ||
-    (deal.invoiceId && deal.invoiceId.toLowerCase().includes(q)) ||
-    (deal.reserveId && deal.reserveId.toLowerCase().includes(q))
+  if (!searchQuery.trim()) return true;
+  return matchesSmartSearch(
+    [
+      deal.topic,
+      deal.company?.displayName,
+      deal.company?.name,
+      deal.owner?.name,
+      deal.invoiceId,
+      deal.reserveId,
+      extractWarehouseCodeName(deal.progressFlow),
+    ],
+    searchQuery
   );
 }
 

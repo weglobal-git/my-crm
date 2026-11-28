@@ -1,4 +1,5 @@
 import { ProductStatus } from "@prisma/client";
+import { matchesSmartSearch } from "@/lib/smart-search";
 
 export interface ProductListItemDTO {
   id: string;
@@ -151,13 +152,15 @@ export function productMatchesFilters(
     }
   }
   if (filters.search && filters.search.trim()) {
-    const q = filters.search.trim().toLowerCase();
-    const nameMatch = (product.name || "").toLowerCase().includes(q);
-    const brandMatch = (product.brand || "").toLowerCase().includes(q);
-    const catMatch = (product.category || "").toLowerCase().includes(q);
-    const hsMatch = (product.hsCode || "").toLowerCase().includes(q);
-    const formulaMatch = product.formulas.some((f) => f.toLowerCase().includes(q));
-    if (!nameMatch && !brandMatch && !catMatch && !hsMatch && !formulaMatch) {
+    const searchableFields = [
+      product.name,
+      product.brand,
+      product.category,
+      product.description,
+      product.hsCode,
+      ...product.formulas,
+    ];
+    if (!matchesSmartSearch(searchableFields, filters.search)) {
       return false;
     }
   }

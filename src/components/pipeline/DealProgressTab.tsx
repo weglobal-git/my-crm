@@ -19,6 +19,8 @@ import {
   ArrowDownRight,
   XCircle,
   Hash,
+  FileText,
+  Tag,
   CalendarDays,
   CalendarCheck2,
   CalendarClock,
@@ -43,13 +45,18 @@ import {
 import { dealProgressKey } from "@/lib/pipeline-activity-cache";
 import {
   evaluateBusinessDaySla,
+  formatDateToDateKey,
   isSameBangkokCalendarDay,
 } from "@/lib/business-days";
 import {
+  canActorEditProgressStep,
   canActorEditStepOwner,
+  canActorManageDealSaleFlow,
   actorMatchesDepartment,
   arePriorMandatoryStepsComplete,
   isDownstreamMandatoryCompleted,
+  isSaleFlowStep,
+  type DealOwnershipContext,
   type EngineStepLike,
   type FlowActor,
 } from "@/lib/progress/flow-engine";
@@ -208,6 +215,12 @@ export function DealProgressTab({
   const [reserveByStep, setReserveByStep] = useState<Record<string, string>>(
     {}
   );
+  const [invoiceByStep, setInvoiceByStep] = useState<Record<string, string>>(
+    {}
+  );
+  const [codeNameByStep, setCodeNameByStep] = useState<Record<string, string>>(
+    {}
+  );
   const [desiredLoadByStep, setDesiredLoadByStep] = useState<
     Record<string, string>
   >({});
@@ -257,12 +270,40 @@ export function DealProgressTab({
 
   const flowActor: FlowActor = useMemo(
     () => ({
-      id: "current",
-      role: data?.isAdmin ? "ADMIN" : "GENERAL",
+      id: data?.actorId || "current",
+      role: data?.actorRole || (data?.isAdmin ? "ADMIN" : "GENERAL"),
       departmentIds: data?.actorDepartmentIds || [],
       departments: data?.actorDepartments || [],
     }),
-    [data?.isAdmin, data?.actorDepartmentIds, data?.actorDepartments]
+    [
+      data?.actorId,
+      data?.actorRole,
+      data?.isAdmin,
+      data?.actorDepartmentIds,
+      data?.actorDepartments,
+    ]
+  );
+
+  const dealOwnerContext: DealOwnershipContext = useMemo(
+    () => ({
+      ownerId: data?.dealOwnerId ?? deal.ownerId ?? deal.owner?.id ?? null,
+      ownerDepartmentIds: data?.dealOwnerDepartmentIds || [],
+      ownerDepartmentNames: data?.dealOwnerDepartmentNames || [],
+    }),
+    [
+      data?.dealOwnerId,
+      data?.dealOwnerDepartmentIds,
+      data?.dealOwnerDepartmentNames,
+      deal.ownerId,
+      deal.owner?.id,
+    ]
+  );
+
+  const canManageSaleFlow = useMemo(
+    () =>
+      data?.canManageSaleFlow ??
+      canActorManageDealSaleFlow(flowActor, dealOwnerContext),
+    [data?.canManageSaleFlow, flowActor, dealOwnerContext]
   );
 
   const engineSteps: EngineStepLike[] = useMemo(() => {
@@ -333,6 +374,10 @@ export function DealProgressTab({
                           completedAt: s.completedAt
                             ? new Date(s.completedAt)
                             : null,
+                          dataJson:
+                            s.code === "WAREHOUSE_PLAN"
+                              ? { codeName: s.data.codeName ?? null }
+                              : null,
                           ownerDepartment: s.ownerDepartmentId
                             ? {
                                 id: s.ownerDepartmentId,
@@ -410,11 +455,51 @@ export function DealProgressTab({
     try {
       const res = await saveDealProgressStep(payload);
       void mutate(
-        (prev) => (prev ? { ...prev, flow: res.flow } : prev),
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                flow: res.flow,
+                opportunityReserveId: res.flow.opportunityReserveId,
+                opportunityInvoiceId: res.flow.opportunityInvoiceId,
+              }
+            : prev,
         { revalidate: false }
       );
+      // Clear local step draft overrides so subsequent Sale Deal edits reflect immediately
+      setReserveByStep((prev) => {
+        if (!(payload.stepId in prev)) return prev;
+        const next = { ...prev };
+        delete next[payload.stepId];
+        return next;
+      });
+      setInvoiceByStep((prev) => {
+        if (!(payload.stepId in prev)) return prev;
+        const next = { ...prev };
+        delete next[payload.stepId];
+        return next;
+      });
+      setCodeNameByStep((prev) => {
+        if (!(payload.stepId in prev)) return prev;
+        const next = { ...prev };
+        delete next[payload.stepId];
+        return next;
+      });
+      setDesiredLoadByStep((prev) => {
+        if (!(payload.stepId in prev)) return prev;
+        const next = { ...prev };
+        delete next[payload.stepId];
+        return next;
+      });
+      setNoteByStep((prev) => {
+        if (!(payload.stepId in prev)) return prev;
+        const next = { ...prev };
+        delete next[payload.stepId];
+        return next;
+      });
       syncBoardCache(res.summary, res.flow.steps, res.flow.id, {
         reserveId: res.flow.opportunityReserveId,
+        invoiceId: res.flow.opportunityInvoiceId,
         goodsLoadingDate: res.flow.goodsLoadingDate
           ? new Date(res.flow.goodsLoadingDate)
           : null,
@@ -462,7 +547,7 @@ export function DealProgressTab({
           <p className="text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
             {data?.canStartFlow
               ? "เลือกสมาชิก Factory และ Warehouse อย่างน้อยแผนกละ 1 คนเพื่อเริ่มขั้นตอน"
-              : "รอฝ่ายขายเริ่ม Production Flow"}
+              : "รอเจ้าของ Deal หรือหัวหน้าแผนกเริ่ม Production Flow"}
           </p>
         </div>
 
@@ -959,15 +1044,24 @@ export function DealProgressTab({
               const isBusy = busyStepId === step.id;
               const isCompleted = step.status === "COMPLETED";
               const isPending = step.status === "PENDING";
-              const canEditOwner = canActorEditStepOwner(flowActor, {
-                ownerDepartmentId: step.ownerDepartmentId,
-                ownerDepartmentName: step.ownerDepartmentName,
-              });
-              const isMyDeptStep = actorMatchesDepartment(
+              const canEditOwner = canActorEditProgressStep(
+                flowActor,
+                {
+                  code: step.code,
+                  ownerDepartmentId: step.ownerDepartmentId,
+                  ownerDepartmentName: step.ownerDepartmentName,
+                  config: step.config,
+                },
+                dealOwnerContext
+              );
+              const isRawMyDeptStep = actorMatchesDepartment(
                 deptOnlyActor,
                 step.ownerDepartmentId,
                 step.ownerDepartmentName
               );
+              const isSaleStep = isSaleFlowStep(step);
+              const isMyDeptStep =
+                isRawMyDeptStep && (!isSaleStep || canManageSaleFlow);
               const displayTitle =
                 THAI_STEP_TITLES_BY_CODE[step.code] || step.title;
               const deptKind = resolveProgressDeptKind({
@@ -1092,7 +1186,8 @@ export function DealProgressTab({
                     deptOnlyActor,
                     prevEntry.step.ownerDepartmentId,
                     prevEntry.step.ownerDepartmentName
-                  )
+                  ) &&
+                  (!isSaleFlowStep(prevEntry.step) || canManageSaleFlow)
                 : false;
               const topSpineCls = prevCompleted
                 ? prevIsMyDept
@@ -1193,11 +1288,19 @@ export function DealProgressTab({
 
                       {isCompleted &&
                         step.config.kind === "RESERVE_BOOKING" &&
-                        (step.data.reserveId ||
-                          flow.opportunityReserveId) && (
+                        (flow.opportunityReserveId || step.data.reserveId) && (
                           <span className="inline-flex items-center gap-0.5 text-[11px] font-mono text-slate-300">
                             <Hash className="w-3 h-3 text-slate-500" />
-                            {step.data.reserveId || flow.opportunityReserveId}
+                            {flow.opportunityReserveId || step.data.reserveId}
+                          </span>
+                        )}
+
+                      {isCompleted &&
+                        step.config.kind === "RESERVE_BOOKING" &&
+                        (flow.opportunityInvoiceId || step.data.invoiceId) && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-300">
+                            <FileText className="w-3 h-3 text-slate-500" />
+                            {flow.opportunityInvoiceId || step.data.invoiceId}
                           </span>
                         )}
 
@@ -1207,6 +1310,15 @@ export function DealProgressTab({
                           <span className="inline-flex items-center gap-1 text-[11px] text-slate-300 tabular-nums">
                             <CalendarDays className="w-3 h-3 text-slate-400" />
                             {formatDateOrMonth(step.data.desiredLoadingMonth)}
+                          </span>
+                        )}
+
+                      {isCompleted &&
+                        step.code === "WAREHOUSE_PLAN" &&
+                        step.data.codeName && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-300">
+                            <Tag className="w-3 h-3 text-slate-400" />
+                            {step.data.codeName}
                           </span>
                         )}
 
@@ -1666,31 +1778,61 @@ export function DealProgressTab({
                                 {!isFlowEnded && !canEditOwner && (
                                   <div className="inline-flex items-center gap-1.5 text-xs text-slate-400">
                                     <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                                    <span>
-                                      รอแผนก{" "}
-                                      <strong className="text-white">
-                                        {step.ownerDepartmentName ||
-                                          "ที่รับผิดชอบ"}
-                                      </strong>
-                                    </span>
+                                    {isRawMyDeptStep && isSaleStep ? (
+                                      <span>
+                                        โหมดดูอย่างเดียว — เฉพาะเจ้าของ Deal{" "}
+                                        {deal.owner?.name ? (
+                                          <strong className="text-white">
+                                            ({deal.owner.name})
+                                          </strong>
+                                        ) : null}{" "}
+                                        หรือหัวหน้าแผนกเท่านั้นที่แก้ไขขั้นตอนนี้ได้
+                                      </span>
+                                    ) : (
+                                      <span>
+                                        รอแผนก{" "}
+                                        <strong className="text-white">
+                                          {step.ownerDepartmentName ||
+                                            "ที่รับผิดชอบ"}
+                                        </strong>
+                                      </span>
+                                    )}
                                   </div>
                                 )}
 
-                                {/* 1) RESERVE_BOOKING (Stage 1: เปิดใบจอง — Mandatory Date / Month Picker) */}
+                                {/* 1) RESERVE_BOOKING (Stage 1: เปิดใบจอง — Bidirectional Sync with Sale Deal) */}
                                 {!isFlowEnded &&
                                   step.config.kind === "RESERVE_BOOKING" &&
                                   canEditOwner &&
                                   (() => {
+                                    const canonicalReserve =
+                                      flow.opportunityReserveId ??
+                                      step.data.reserveId ??
+                                      deal.reserveId ??
+                                      "";
+                                    const canonicalInvoice =
+                                      flow.opportunityInvoiceId ??
+                                      step.data.invoiceId ??
+                                      deal.invoiceId ??
+                                      "";
+                                    const fallbackLoadDate = flow.goodsLoadingDate
+                                      ? formatDateToDateKey(
+                                          new Date(flow.goodsLoadingDate)
+                                        )
+                                      : "";
                                     const reserveVal =
                                       reserveByStep[step.id] !== undefined
                                         ? reserveByStep[step.id]
-                                        : step.data.reserveId ??
-                                          flow.opportunityReserveId ??
-                                          "";
+                                        : canonicalReserve;
+                                    const invoiceVal =
+                                      invoiceByStep[step.id] !== undefined
+                                        ? invoiceByStep[step.id]
+                                        : canonicalInvoice;
                                     const desiredLoadVal =
                                       desiredLoadByStep[step.id] !== undefined
                                         ? desiredLoadByStep[step.id]
-                                        : step.data.desiredLoadingMonth || "";
+                                        : step.data.desiredLoadingMonth ||
+                                          fallbackLoadDate;
 
                                     return (
                                       <div className="mt-1 space-y-2.5">
@@ -1718,26 +1860,43 @@ export function DealProgressTab({
                                           </div>
                                           <div className="space-y-1">
                                             <label className="flex items-center gap-1 text-[11px] font-medium text-slate-300">
-                                              <CalendarDays className="w-3 h-3 text-slate-400" />
-                                              วัน/เดือนโหลด{" "}
-                                              <span className="text-rose-500">
-                                                *
-                                              </span>
+                                              <FileText className="w-3 h-3 text-slate-400" />
+                                              Invoice Number
                                             </label>
-                                            <DateOrMonthPicker
-                                              ariaLabel="Customer Desired Loading Date or Month"
-                                              placeholder="เลือกวัน / เดือน"
-                                              value={desiredLoadVal}
-                                              onChange={(val) =>
-                                                setDesiredLoadByStep(
-                                                  (prev) => ({
-                                                    ...prev,
-                                                    [step.id]: val,
-                                                  })
-                                                )
+                                            <input
+                                              type="text"
+                                              value={invoiceVal}
+                                              onChange={(e) =>
+                                                setInvoiceByStep((prev) => ({
+                                                  ...prev,
+                                                  [step.id]: e.target.value,
+                                                }))
                                               }
+                                              placeholder="e.g. INV-2026-001"
+                                              className={FLAT_INPUT_CLASS}
                                             />
                                           </div>
+                                        </div>
+
+                                        <div className="space-y-1">
+                                          <label className="flex items-center gap-1 text-[11px] font-medium text-slate-300">
+                                            <CalendarDays className="w-3 h-3 text-slate-400" />
+                                            วัน/เดือนที่ลูกค้าต้องการโหลด{" "}
+                                            <span className="text-rose-500">
+                                              *
+                                            </span>
+                                          </label>
+                                          <DateOrMonthPicker
+                                            ariaLabel="Customer Desired Loading Date or Month"
+                                            placeholder="เลือกวัน / เดือน"
+                                            value={desiredLoadVal}
+                                            onChange={(val) =>
+                                              setDesiredLoadByStep((prev) => ({
+                                                ...prev,
+                                                [step.id]: val,
+                                              }))
+                                            }
+                                          />
                                         </div>
 
                                         <textarea
@@ -1767,6 +1926,7 @@ export function DealProgressTab({
                                                   stepId: step.id,
                                                   action: "COMPLETE",
                                                   reserveId: reserveVal,
+                                                  invoiceId: invoiceVal,
                                                   desiredLoadingMonth:
                                                     desiredLoadVal,
                                                   note: noteVal,
@@ -1792,6 +1952,7 @@ export function DealProgressTab({
                                                   stepId: step.id,
                                                   action: "SAVE_DRAFT",
                                                   reserveId: reserveVal,
+                                                  invoiceId: invoiceVal,
                                                   desiredLoadingMonth:
                                                     desiredLoadVal || null,
                                                   note: noteVal,
@@ -1813,8 +1974,14 @@ export function DealProgressTab({
                                   step.config.kind === "SIMPLE_CHECK" &&
                                   canEditOwner &&
                                   (() => {
+                                    const isStage2Warehouse =
+                                      step.code === "WAREHOUSE_PLAN";
                                     const isStage4Confirm =
                                       step.code === "SALE_CONFIRM_LOADING";
+                                    const codeNameVal =
+                                      codeNameByStep[step.id] !== undefined
+                                        ? codeNameByStep[step.id]
+                                        : step.data.codeName || "";
                                     const stage4LoadVal =
                                       stage4LoadDateByStep[step.id] !==
                                       undefined
@@ -1823,6 +1990,26 @@ export function DealProgressTab({
 
                                     return (
                                       <div className="mt-1 space-y-2.5">
+                                        {isStage2Warehouse && (
+                                          <div className="space-y-1">
+                                            <label className="flex items-center gap-1 text-[11px] font-medium text-slate-300">
+                                              <Tag className="w-3 h-3 text-slate-400" />
+                                              Code Name
+                                            </label>
+                                            <input
+                                              type="text"
+                                              value={codeNameVal}
+                                              onChange={(e) =>
+                                                setCodeNameByStep((prev) => ({
+                                                  ...prev,
+                                                  [step.id]: e.target.value,
+                                                }))
+                                              }
+                                              placeholder="รหัส / ชื่ออ้างอิงสำหรับโรงงาน..."
+                                              className={FLAT_INPUT_CLASS}
+                                            />
+                                          </div>
+                                        )}
                                         {isStage4Confirm && (
                                           <div className="space-y-1">
                                             <label className="flex items-center gap-1 text-[11px] font-medium text-slate-300">
@@ -1866,6 +2053,11 @@ export function DealProgressTab({
                                                   stepId: step.id,
                                                   action: "COMPLETE",
                                                   note: noteVal,
+                                                  ...(isStage2Warehouse
+                                                    ? {
+                                                        codeName: codeNameVal,
+                                                      }
+                                                    : {}),
                                                   ...(isStage4Confirm
                                                     ? {
                                                         confirmedLoadingDate:
@@ -1896,6 +2088,11 @@ export function DealProgressTab({
                                                   stepId: step.id,
                                                   action: "SAVE_DRAFT",
                                                   note: noteVal,
+                                                  ...(isStage2Warehouse
+                                                    ? {
+                                                        codeName: codeNameVal,
+                                                      }
+                                                    : {}),
                                                   ...(isStage4Confirm
                                                     ? {
                                                         confirmedLoadingDate:
@@ -2231,12 +2428,14 @@ export function DealProgressTab({
             const isPostponeLocked =
               postponeStep.status === "LOCKED" || !isPostponeUnlocked;
 
-            const canSaleAct =
-              data.canStartFlow ||
-              canActorEditStepOwner(flowActor, {
-                ownerDepartmentId: postponeStep.ownerDepartmentId,
-                ownerDepartmentName: postponeStep.ownerDepartmentName,
-              });
+            const canSaleAct = Boolean(
+              canManageSaleFlow &&
+                (data.canStartFlow ||
+                  canActorEditStepOwner(flowActor, {
+                    ownerDepartmentId: postponeStep.ownerDepartmentId,
+                    ownerDepartmentName: postponeStep.ownerDepartmentName,
+                  }))
+            );
             const isFactoryActor = actorMatchesDepartment(
               flowActor,
               postponeStep.config.factoryDepartmentId ??
@@ -2257,7 +2456,7 @@ export function DealProgressTab({
                 "Warehouse"
             );
             const step4Ref = linearSteps[linearSteps.length - 1];
-            const ownsSaleDept = ownsExportDept;
+            const ownsSaleDept = ownsExportDept && canSaleAct;
             const ownsOpsDept = ownsFactoryDept || ownsWarehouseDept;
 
             const isOpsActor = isFactoryActor || isWarehouseActor;

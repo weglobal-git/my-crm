@@ -9,6 +9,7 @@ import {
   cachedQuery,
   invalidateCrmContactFacetTags,
 } from "@/lib/cache/crm-cache";
+import { buildPrismaTokenSearchWhere } from "@/lib/smart-search";
 import { maskEmail, maskPhone } from "@/lib/contact-utils";
 import { safePusherTrigger } from "@/lib/pusher-server";
 import { normalizeCountryName } from "@/lib/data/countries";
@@ -173,14 +174,19 @@ export async function getContacts({
   }
 
   if (search && search.trim()) {
-    const q = search.trim();
-    where.OR = [
-      { name: { contains: q, mode: "insensitive" } },
-      { email: { contains: q, mode: "insensitive" } },
-      { phone: { contains: q, mode: "insensitive" } },
-      { company: { name: { contains: q, mode: "insensitive" } } },
-      { company: { country: { contains: q, mode: "insensitive" } } },
-    ];
+    const searchClause = buildPrismaTokenSearchWhere<Prisma.ContactWhereInput>(
+      search,
+      (token) => [
+        { name: { contains: token, mode: "insensitive" } },
+        { email: { contains: token, mode: "insensitive" } },
+        { phone: { contains: token, mode: "insensitive" } },
+        { company: { name: { contains: token, mode: "insensitive" } } },
+        { company: { country: { contains: token, mode: "insensitive" } } },
+      ]
+    );
+    if (searchClause) {
+      Object.assign(where, searchClause);
+    }
   }
 
   const [total, contacts] = await Promise.all([
@@ -474,24 +480,29 @@ export async function getCompaniesWithContacts({
   }
 
   if (search && search.trim()) {
-    const q = search.trim();
-    where.OR = [
-      { displayName: { contains: q, mode: "insensitive" } },
-      { name: { contains: q, mode: "insensitive" } },
-      { country: { contains: q, mode: "insensitive" } },
-      { address: { contains: q, mode: "insensitive" } },
-      {
-        contacts: {
-          some: {
-            OR: [
-              { name: { contains: q, mode: "insensitive" } },
-              { email: { contains: q, mode: "insensitive" } },
-              { phone: { contains: q, mode: "insensitive" } },
-            ],
+    const searchClause = buildPrismaTokenSearchWhere<Prisma.CompanyWhereInput>(
+      search,
+      (token) => [
+        { displayName: { contains: token, mode: "insensitive" } },
+        { name: { contains: token, mode: "insensitive" } },
+        { country: { contains: token, mode: "insensitive" } },
+        { address: { contains: token, mode: "insensitive" } },
+        {
+          contacts: {
+            some: {
+              OR: [
+                { name: { contains: token, mode: "insensitive" } },
+                { email: { contains: token, mode: "insensitive" } },
+                { phone: { contains: token, mode: "insensitive" } },
+              ],
+            },
           },
         },
-      },
-    ];
+      ]
+    );
+    if (searchClause) {
+      Object.assign(where, searchClause);
+    }
   }
 
   const isFirstPage = page === 1;

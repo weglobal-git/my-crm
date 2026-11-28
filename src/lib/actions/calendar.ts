@@ -24,6 +24,7 @@ import { updateOpportunity } from '@/lib/actions/opportunity';
 import { getOpportunityAccessWhere, getPipelineRecipientUserIds, requireOpportunityDateEdit } from '@/lib/pipeline-security';
 import type { CalendarItemType } from '@/lib/calendar/calendar-dto';
 import { getDealDateAffectedRange, parseCalendarDealDateMutation } from '@/lib/calendar/calendar-deal-date';
+import { buildPrismaTokenSearchWhere } from '@/lib/smart-search';
 
 type EventReferenceInput = Pick<CreateCalendarEventInput, 'departmentId' | 'tagIds' | 'recipients'>;
 
@@ -318,19 +319,31 @@ export async function searchCalendarAction(input: {
       : { OR: [{ ownerId: actor.id }, { recipients: { some: { userId: actor.id } } }] };
 
     const canSeeMilestones = Boolean(actor.hasInformationPerm || actor.hasCardInfoPerm);
+    const oppSearchWhere = buildPrismaTokenSearchWhere<Prisma.OpportunityWhereInput>(
+      query,
+      (token) => [
+        { topic: { contains: token, mode: 'insensitive' } },
+        { company: { is: { OR: [
+          { name: { contains: token, mode: 'insensitive' } },
+          { displayName: { contains: token, mode: 'insensitive' } },
+        ] } } },
+      ]
+    );
+    const eventSearchWhere = buildPrismaTokenSearchWhere<Prisma.CalendarEventWhereInput>(
+      query,
+      (token) => [
+        { name: { contains: token, mode: 'insensitive' } },
+        { detail: { contains: token, mode: 'insensitive' } },
+        { tags: { some: { tag: { name: { contains: token, mode: 'insensitive' } } } } },
+      ]
+    );
     const opportunityPromise = canSeeMilestones
       ? prisma.opportunity.findMany({
           where: {
             AND: [
               getOpportunityAccessWhere({ id: actor.id, name: actor.name, role: actor.role, departments: actor.departments }),
               { type: 'SALES_DEAL' },
-              { OR: [
-                { topic: { contains: query, mode: 'insensitive' } },
-                { company: { is: { OR: [
-                  { name: { contains: query, mode: 'insensitive' } },
-                  { displayName: { contains: query, mode: 'insensitive' } },
-                ] } } },
-              ] },
+              ...(oppSearchWhere ? [oppSearchWhere] : []),
               { OR: [{ goodsReadyDate: { not: null } }, { goodsLoadingDate: { not: null } }] },
             ],
           },
@@ -346,11 +359,7 @@ export async function searchCalendarAction(input: {
     const [opportunities, events] = await Promise.all([
       opportunityPromise,
       prisma.calendarEvent.findMany({
-        where: { AND: [eventAccess, { OR: [
-          { name: { contains: query, mode: 'insensitive' } },
-          { detail: { contains: query, mode: 'insensitive' } },
-          { tags: { some: { tag: { name: { contains: query, mode: 'insensitive' } } } } },
-        ] }] },
+        where: { AND: [eventAccess, ...(eventSearchWhere ? [eventSearchWhere] : [])] },
         take: 200,
         select: {
           id: true, name: true, detail: true, startAt: true, endAt: true, allDay: true, revision: true,

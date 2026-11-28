@@ -7,6 +7,7 @@ import Image from "next/image";
 import { Bell, Check, ChevronDown, Loader2, Search, UserPlus, Users, X } from "lucide-react";
 import { getCalendarRecipientsAction } from "@/lib/actions/calendar";
 import { calendarRecipientsKey } from "@/lib/calendar/calendar-cache";
+import { filterAndRankBySmartSearch } from "@/lib/smart-search";
 
 export interface RecipientState {
   userId: string;
@@ -82,9 +83,11 @@ export function CalendarRecipientPicker({ departmentId, departmentName, recipien
   }, [availableUsers, recipients]);
 
   const filteredUsers = useMemo(() => {
-    const query = search.trim().toLocaleLowerCase();
-    if (!query) return availableUsers;
-    return availableUsers.filter((user) => user.name?.toLocaleLowerCase().includes(query) || user.email?.toLocaleLowerCase().includes(query) || departmentName?.toLocaleLowerCase().includes(query));
+    if (!search.trim()) return availableUsers;
+    return filterAndRankBySmartSearch(availableUsers, search, (user) => ({
+      primary: [user.name],
+      secondary: [user.email, departmentName],
+    }));
   }, [availableUsers, departmentName, search]);
 
   const removeRecipient = (userId: string) => onChange(recipients.filter((recipient) => recipient.userId !== userId));

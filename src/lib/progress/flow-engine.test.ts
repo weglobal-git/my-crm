@@ -3,17 +3,20 @@ import assert from 'node:assert/strict';
 import {
   actorMatchesDepartment,
   arePriorMandatoryStepsComplete,
+  canActorEditProgressStep,
   canActorEditStepOwner,
+  canActorManageDealSaleFlow,
   computeStepRelockTransitions,
   computeStepUnlockTransitions,
   countFactoryRevisions,
   isDealWaitingForDepartments,
   isDownstreamMandatoryCompleted,
   summarizeFlowProgress,
+  type DealOwnershipContext,
   type EngineStepLike,
   type FlowActor,
 } from './flow-engine';
-import { getStepColorTheme } from './flow-types';
+import { extractWarehouseCodeName, getStepColorTheme } from './flow-types';
 
 function makeSteps(): EngineStepLike[] {
   return [
@@ -445,4 +448,205 @@ test('isDealWaitingForDepartments highlights ONLY rows waiting on the viewer dep
     progressFlow: { status: 'WON', steps: baseSteps },
   };
   assert.equal(isDealWaitingForDepartments(dealWon, ['dept-warehouse'], ['Warehouse']), false);
+});
+
+test('Stage 1 RESERVE_BOOKING supports Invoice Number and bidirectional sync with Sale Deal', async () => {
+  const { readFileSync } = await import('node:fs');
+  const progressActionSrc = readFileSync(
+    new URL('../actions/progress-flow.ts', import.meta.url),
+    'utf8'
+  );
+  const opportunityActionSrc = readFileSync(
+    new URL('../actions/opportunity.ts', import.meta.url),
+    'utf8'
+  );
+  const progressTabSrc = readFileSync(
+    new URL('../../components/pipeline/DealProgressTab.tsx', import.meta.url),
+    'utf8'
+  );
+  const customerTabSrc = readFileSync(
+    new URL('../../components/pipeline/CustomerTab.tsx', import.meta.url),
+    'utf8'
+  );
+  const editPanelSrc = readFileSync(
+    new URL('../../components/pipeline/EditDealPanel.tsx', import.meta.url),
+    'utf8'
+  );
+
+  // Progress -> Sale Deal: Stage 1 writes invoiceId & reserveId to Opportunity and broadcasts them
+  assert.match(progressActionSrc, /opportunityInvoiceId:\s*oppMeta\.invoiceId/);
+  assert.match(progressActionSrc, /oppPatch\.invoiceId\s*=\s*cleanInvoice/);
+  assert.match(progressActionSrc, /invoiceId:\s*updatedOpp\.invoiceId/);
+  assert.match(progressTabSrc, /Invoice Number/);
+  assert.match(progressTabSrc, /invoiceId:\s*res\.flow\.opportunityInvoiceId/);
+
+  // Sale Deal -> Progress: updateOpportunity mirrors reserveId & invoiceId to active RESERVE_BOOKING step
+  assert.match(opportunityActionSrc, /actionType:\s*'SALE_DEAL_SYNC'/);
+  assert.match(opportunityActionSrc, /nextData\.reserveId\s*=\s*normalizedReserveId/);
+  assert.match(opportunityActionSrc, /nextData\.invoiceId\s*=\s*normalizedInvoiceId/);
+
+  // 0ms client cache & Pusher realtime sync
+  assert.match(customerTabSrc, /\["deal-progress-flow",\s*deal\.id\]/);
+  assert.match(editPanelSrc, /opportunityInvoiceId:\s*nextInvoiceId/);
+});
+
+test('REOPEN relocks downstream active steps and Stage 2 Warehouse Code Name extracts cleanly', async () => {
+  const { readFileSync } = await import('node:fs');
+  const progressActionSrc = readFileSync(
+    new URL('../actions/progress-flow.ts', import.meta.url),
+    'utf8'
+  );
+  const opsBoardSrc = readFileSync(
+    new URL('../../components/pipeline/OperationsBoard.tsx', import.meta.url),
+    'utf8'
+  );
+
+  // REOPEN must relock downstream active steps so Step 1 and Step 2 are never Active together
+  assert.match(
+    progressActionSrc,
+    /case "REOPEN":[\s\S]*?relockStepIds\s*=\s*computeStepRelockTransitions\(/
+  );
+
+  // Pure engine check: reopening Step 1 while Step 2 is ACTIVE relocks Step 2
+  const steps = makeSteps();
+  steps[0].status = 'COMPLETED';
+  steps[1].status = 'ACTIVE';
+  assert.deepEqual(computeStepRelockTransitions(steps, 1), ['s2']);
+
+  // Warehouse Code Name extraction works from both DTO `data` and board `dataJson`
+  assert.equal(
+    extractWarehouseCodeName({
+      steps: [{ code: 'WAREHOUSE_PLAN', dataJson: { codeName: 'WH-AUD-99' } }],
+    }),
+    'WH-AUD-99'
+  );
+  assert.equal(
+    extractWarehouseCodeName({
+      steps: [{ code: 'WAREHOUSE_PLAN', data: { codeName: '  CODE-2026  ' } }],
+    }),
+    'CODE-2026'
+  );
+  assert.equal(extractWarehouseCodeName({ steps: [{ code: 'WAREHOUSE_PLAN', dataJson: {} }] }), null);
+  assert.match(opsBoardSrc, /extractWarehouseCodeName/);
+});
+
+test('Hybrid Ownership Policy restricts Sale steps to Card Owner, same-dept MANAGEMENT, or ADMIN while keeping Ops department-scoped', async () => {
+  const steps = makeSteps();
+  const stage1Sale = steps[0]; // RESERVE_BOOKING (Export)
+  const stage2Warehouse = steps[1]; // WAREHOUSE_PLAN (Warehouse)
+  const stage3Factory = steps[2]; // FACTORY_CONFIRM (Factory)
+  const stage4Sale = steps[3]; // SALE_CONFIRM_LOADING (Export)
+
+  const dealOwner: DealOwnershipContext = {
+    ownerId: 'sale-owner',
+    ownerDepartmentIds: ['dept-export'],
+    ownerDepartmentNames: ['Export'],
+  };
+
+  const cardOwner: FlowActor = {
+    id: 'sale-owner',
+    role: 'GENERAL',
+    departmentIds: ['dept-export'],
+    departments: ['Export'],
+  };
+  const saleTeammate: FlowActor = {
+    id: 'sale-teammate',
+    role: 'GENERAL',
+    departmentIds: ['dept-export'],
+    departments: ['Export'],
+  };
+  const exportManager: FlowActor = {
+    id: 'mgr-export',
+    role: 'MANAGEMENT',
+    departmentIds: ['dept-export'],
+    departments: ['Export'],
+  };
+  const warehouseManager: FlowActor = {
+    id: 'mgr-warehouse',
+    role: 'MANAGEMENT',
+    departmentIds: ['dept-warehouse'],
+    departments: ['Warehouse'],
+  };
+  const warehouseTeammate: FlowActor = {
+    id: 'wh-teammate',
+    role: 'GENERAL',
+    departmentIds: ['dept-warehouse'],
+    departments: ['Warehouse'],
+  };
+  const factoryTeammate: FlowActor = {
+    id: 'fac-teammate',
+    role: 'GENERAL',
+    departmentIds: ['dept-factory'],
+    departments: ['Factory'],
+  };
+  const admin: FlowActor = {
+    id: 'admin-1',
+    role: 'ADMIN',
+    departmentIds: [],
+    departments: [],
+  };
+
+  // Flow-level Sale authority
+  assert.equal(canActorManageDealSaleFlow(cardOwner, dealOwner), true);
+  assert.equal(canActorManageDealSaleFlow(saleTeammate, dealOwner), false);
+  assert.equal(canActorManageDealSaleFlow(exportManager, dealOwner), true);
+  assert.equal(canActorManageDealSaleFlow(warehouseManager, dealOwner), false);
+  assert.equal(canActorManageDealSaleFlow(warehouseTeammate, dealOwner), false);
+  assert.equal(canActorManageDealSaleFlow(admin, dealOwner), true);
+
+  // Stage 1 & Stage 4 (Sale steps): Card Owner + Export Manager + Admin ONLY; non-owner Sale teammate blocked
+  assert.equal(canActorEditProgressStep(cardOwner, stage1Sale, dealOwner), true);
+  assert.equal(canActorEditProgressStep(cardOwner, stage4Sale, dealOwner), true);
+  assert.equal(canActorEditProgressStep(saleTeammate, stage1Sale, dealOwner), false);
+  assert.equal(canActorEditProgressStep(saleTeammate, stage4Sale, dealOwner), false);
+  assert.equal(canActorEditProgressStep(exportManager, stage1Sale, dealOwner), true);
+  assert.equal(canActorEditProgressStep(exportManager, stage4Sale, dealOwner), true);
+  assert.equal(canActorEditProgressStep(warehouseManager, stage1Sale, dealOwner), false);
+  assert.equal(canActorEditProgressStep(admin, stage1Sale, dealOwner), true);
+
+  // Stage 2 (Warehouse) & Stage 3 (Factory): remain department-scoped for teammates
+  assert.equal(canActorEditProgressStep(warehouseTeammate, stage2Warehouse, dealOwner), true);
+  assert.equal(canActorEditProgressStep(warehouseManager, stage2Warehouse, dealOwner), true);
+  assert.equal(canActorEditProgressStep(factoryTeammate, stage3Factory, dealOwner), true);
+  assert.equal(canActorEditProgressStep(cardOwner, stage2Warehouse, dealOwner), false);
+  assert.equal(canActorEditProgressStep(warehouseTeammate, stage3Factory, dealOwner), false);
+
+  // OperationsBoard turn highlighting: non-owner Sale teammate is NOT highlighted on Stage 1
+  const dealAtStage1 = {
+    ownerId: 'sale-owner',
+    owner: { id: 'sale-owner', departments: [{ id: 'dept-export', name: 'Export' }] },
+    progressBoardBucket: 'WAITING_PLAN',
+    progressCurrentStepTitle: 'เปิดใบจอง',
+    progressFlow: {
+      status: 'ACTIVE',
+      steps: [
+        { order: 1, code: 'RESERVE_BOOKING', status: 'ACTIVE', isOptional: false, ownerDepartment: { id: 'dept-export', name: 'Export' } },
+        { order: 2, code: 'WAREHOUSE_PLAN', status: 'LOCKED', isOptional: false, ownerDepartment: { id: 'dept-warehouse', name: 'Warehouse' } },
+      ],
+    },
+  };
+  assert.equal(
+    isDealWaitingForDepartments(dealAtStage1, ['dept-export'], ['Export'], { id: 'sale-owner', role: 'GENERAL' }),
+    true
+  );
+  assert.equal(
+    isDealWaitingForDepartments(dealAtStage1, ['dept-export'], ['Export'], { id: 'sale-teammate', role: 'GENERAL' }),
+    false
+  );
+  assert.equal(
+    isDealWaitingForDepartments(dealAtStage1, ['dept-export'], ['Export'], { id: 'mgr-export', role: 'MANAGEMENT' }),
+    true
+  );
+
+  // Source wiring check across server actions and UI
+  const { readFileSync } = await import('node:fs');
+  const progressActionSrc = readFileSync(new URL('../actions/progress-flow.ts', import.meta.url), 'utf8');
+  const editPanelSrc = readFileSync(new URL('../../components/pipeline/EditDealPanel.tsx', import.meta.url), 'utf8');
+  const progressTabSrc = readFileSync(new URL('../../components/pipeline/DealProgressTab.tsx', import.meta.url), 'utf8');
+
+  assert.match(progressActionSrc, /canActorManageDealSaleFlow\(/);
+  assert.match(progressActionSrc, /canActorEditProgressStep\(/);
+  assert.match(editPanelSrc, /canManageProductionFlow[\s\S]*?\(isOwner \|\| isAdmin \|\| isManagerOfOwner\)/);
+  assert.match(progressTabSrc, /canActorEditProgressStep\(/);
+  assert.match(progressTabSrc, /โหมดดูอย่างเดียว/);
 });

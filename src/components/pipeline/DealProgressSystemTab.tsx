@@ -10,6 +10,7 @@ import {
 import { dealProgressKey } from "@/lib/pipeline-activity-cache";
 import { renderCommentText } from "@/components/ui/HighlightText";
 import type { ProgressLogDTO } from "@/lib/progress/flow-types";
+import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 
 export interface DealProgressSystemTabProps {
   dealId: string;
@@ -94,12 +95,10 @@ export function DealProgressSystemTab({
       );
     }
 
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter(
-      (log) =>
-        log.content.toLowerCase().includes(q) ||
-        (log.userName || "").toLowerCase().includes(q)
+    const prepared = prepareSmartSearchQuery(searchQuery);
+    if (prepared.tokens.length === 0) return items;
+    return items.filter((log) =>
+      matchesSmartSearch([log.content, log.userName], prepared)
     );
   }, [data?.flow, searchQuery]);
 

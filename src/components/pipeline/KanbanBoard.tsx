@@ -96,10 +96,13 @@ type PipelineUpdateEvent = {
       isOptional: boolean;
       slaDueAt: string | null;
       completedAt: string | null;
+      dataJson?: unknown;
       ownerDepartment: { id: string; name: string } | null;
     }>;
   };
   reserveId?: string | null;
+  invoiceId?: string | null;
+  goodsLoadingDate?: string | null;
   factoryConfirmedReadyDate?: string | null;
   factoryReadyDateAcknowledgedAt?: string | null;
 };
@@ -968,11 +971,20 @@ export function KanbanBoard({
                             status: s.status as 'LOCKED' | 'ACTIVE' | 'PENDING' | 'COMPLETED' | 'SKIPPED',
                             slaDueAt: s.slaDueAt ? new Date(s.slaDueAt) : null,
                             completedAt: s.completedAt ? new Date(s.completedAt) : null,
+                            dataJson: (s.dataJson ?? null) as never,
                           })),
                         },
                       }
                     : {}),
                   ...(data.reserveId !== undefined ? { reserveId: data.reserveId } : {}),
+                  ...(data.invoiceId !== undefined ? { invoiceId: data.invoiceId } : {}),
+                  ...(data.goodsLoadingDate !== undefined
+                    ? {
+                        goodsLoadingDate: data.goodsLoadingDate
+                          ? new Date(data.goodsLoadingDate)
+                          : null,
+                      }
+                    : {}),
                   ...(data.factoryConfirmedReadyDate !== undefined
                     ? {
                         factoryConfirmedReadyDate: data.factoryConfirmedReadyDate

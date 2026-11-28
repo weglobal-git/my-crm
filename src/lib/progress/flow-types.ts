@@ -114,6 +114,8 @@ export interface PostponeRoundItem {
 export interface ProgressStepData {
   note?: string;
   reserveId?: string | null;
+  invoiceId?: string | null;
+  codeName?: string | null; // Stage 2 (Warehouse -> Factory reference code name)
   desiredLoadingMonth?: string | null; // YYYY-MM or YYYY-MM-DD (Stage 1 customer target loading window)
   confirmedLoadingDate?: string | null; // YYYY-MM-DD (Stage 4 customer confirmed loading date)
   customValues?: Record<string, string>;
@@ -204,6 +206,7 @@ export interface DealProgressFlowDTO {
   closeReason: string | null;
   closedHistory: ClosedProgressFlowArchive[];
   opportunityReserveId: string | null;
+  opportunityInvoiceId: string | null;
   goodsReadyDate: string | null;
   goodsLoadingDate: string | null;
   factoryConfirmedReadyDate: string | null;
@@ -281,4 +284,39 @@ export function getStepColorTheme(step: {
 
 export function getRoundBranch(round: Pick<PostponeRoundItem, 'branch'>): PostponeBranch {
   return round.branch === 'FACTORY' ? 'FACTORY' : 'CUSTOMER';
+}
+
+/**
+ * Extracts Warehouse Stage 2 (`WAREHOUSE_PLAN`) Code Name from either a full flow DTO
+ * or a lightweight board `progressFlow` snapshot (`steps[].dataJson`).
+ */
+export function extractWarehouseCodeName(
+  progressFlow?: {
+    steps?: ReadonlyArray<{
+      code?: string | null;
+      data?: { codeName?: string | null } | null;
+      dataJson?: unknown;
+    }> | null;
+  } | null
+): string | null {
+  const steps = progressFlow?.steps;
+  if (!Array.isArray(steps) || steps.length === 0) return null;
+  const warehouseStep = steps.find((s) => s.code === 'WAREHOUSE_PLAN');
+  if (!warehouseStep) return null;
+  const fromData =
+    typeof warehouseStep.data?.codeName === 'string'
+      ? warehouseStep.data.codeName.trim()
+      : '';
+  if (fromData) return fromData;
+  if (
+    warehouseStep.dataJson &&
+    typeof warehouseStep.dataJson === 'object' &&
+    !Array.isArray(warehouseStep.dataJson)
+  ) {
+    const raw = (warehouseStep.dataJson as { codeName?: unknown }).codeName;
+    if (typeof raw === 'string' && raw.trim()) {
+      return raw.trim();
+    }
+  }
+  return null;
 }

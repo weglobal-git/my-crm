@@ -18,6 +18,7 @@ import { usePermissions } from "@/providers/PermissionProvider";
 import { IconMap } from "@/lib/menu-registry";
 import { useSidebar } from "./SidebarContext";
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 
 interface FlattenedMenuItem {
   key: string;
@@ -199,34 +200,28 @@ export function Sidebar() {
 
   // Filtered direct items for desktop sidebar
   const filteredDirectItems = useMemo(() => {
-    if (!desktopFilterQuery.trim()) return directMenuItems;
-    const q = desktopFilterQuery.toLowerCase();
-    return directMenuItems.filter(
-      (item) =>
-        item.label.toLowerCase().includes(q) ||
-        item.parentLabel?.toLowerCase().includes(q)
+    const prepared = prepareSmartSearchQuery(desktopFilterQuery);
+    if (prepared.tokens.length === 0) return directMenuItems;
+    return directMenuItems.filter((item) =>
+      matchesSmartSearch([item.label, item.parentLabel, item.href], prepared)
     );
   }, [directMenuItems, desktopFilterQuery]);
 
   // Filtered system items for desktop sidebar
   const filteredSystemItems = useMemo(() => {
-    if (!desktopFilterQuery.trim()) return systemMenuItems;
-    const q = desktopFilterQuery.toLowerCase();
-    return systemMenuItems.filter(
-      (item) =>
-        item.label.toLowerCase().includes(q) ||
-        item.parentLabel?.toLowerCase().includes(q)
+    const prepared = prepareSmartSearchQuery(desktopFilterQuery);
+    if (prepared.tokens.length === 0) return systemMenuItems;
+    return systemMenuItems.filter((item) =>
+      matchesSmartSearch([item.label, item.parentLabel, item.href], prepared)
     );
   }, [systemMenuItems, desktopFilterQuery]);
 
   // Filtered search modal results
   const filteredSearchResults = useMemo(() => {
-    if (!modalSearchQuery.trim()) return allSearchableItems;
-    const q = modalSearchQuery.toLowerCase();
-    return allSearchableItems.filter(
-      (item) =>
-        item.label.toLowerCase().includes(q) ||
-        item.parentLabel?.toLowerCase().includes(q)
+    const prepared = prepareSmartSearchQuery(modalSearchQuery);
+    if (prepared.tokens.length === 0) return allSearchableItems;
+    return allSearchableItems.filter((item) =>
+      matchesSmartSearch([item.label, item.parentLabel, item.href], prepared)
     );
   }, [allSearchableItems, modalSearchQuery]);
 

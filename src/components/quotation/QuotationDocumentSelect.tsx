@@ -3,6 +3,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Search, X } from "lucide-react";
+import { filterAndRankBySmartSearch } from "@/lib/smart-search";
 
 export interface DocumentSelectOption {
   value: string;
@@ -56,13 +57,11 @@ export function QuotationDocumentSelect({
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const filteredOptions = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!searchable || !q) return options;
-    return options.filter(
-      (opt) =>
-        opt.label.toLowerCase().includes(q) ||
-        (opt.sublabel || "").toLowerCase().includes(q)
-    );
+    if (!searchable || !query.trim()) return options;
+    return filterAndRankBySmartSearch(options, query, (opt) => ({
+      primary: [opt.label],
+      secondary: [opt.sublabel],
+    }));
   }, [options, query, searchable]);
 
   useLayoutEffect(() => {

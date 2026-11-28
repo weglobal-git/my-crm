@@ -28,17 +28,22 @@ import {
 import {
   actorMatchesDepartment,
   arePriorMandatoryStepsComplete,
+  canActorEditProgressStep,
   canActorEditStepOwner,
+  canActorManageDealSaleFlow,
   computeStepRelockTransitions,
   computeStepUnlockTransitions,
   countFactoryRevisions,
   isDownstreamMandatoryCompleted,
+  isSaleFlowStep,
   summarizeFlowProgress,
+  type DealOwnershipContext,
   type EngineStepLike,
   type FlowActor,
   type FlowSummarySnapshot,
 } from "@/lib/progress/flow-engine";
 import {
+  extractWarehouseCodeName,
   getRoundBranch,
   isFactoryDepartmentName,
   isWarehouseDepartmentName,
@@ -154,6 +159,13 @@ function parseStepData(val: unknown): ProgressStepData {
   return {
     note: typeof raw.note === "string" ? raw.note : undefined,
     reserveId: raw.reserveId !== undefined ? raw.reserveId : undefined,
+    invoiceId: raw.invoiceId !== undefined ? raw.invoiceId : undefined,
+    codeName:
+      typeof raw.codeName === "string"
+        ? raw.codeName
+        : raw.codeName === null
+        ? null
+        : undefined,
     desiredLoadingMonth:
       typeof raw.desiredLoadingMonth === "string"
         ? raw.desiredLoadingMonth
@@ -268,6 +280,10 @@ function buildBoardFlowSnapshot(flow: DealProgressFlowDTO) {
       isOptional: s.isOptional,
       slaDueAt: s.slaDueAt,
       completedAt: s.completedAt,
+      dataJson:
+        s.code === "WAREHOUSE_PLAN"
+          ? { codeName: s.data.codeName ?? null }
+          : null,
       ownerDepartment: s.ownerDepartmentId
         ? { id: s.ownerDepartmentId, name: s.ownerDepartmentName || "" }
         : null,
@@ -335,6 +351,7 @@ function serializeDealProgressFlow(
   flow: RawFlowWithSteps,
   oppMeta: {
     reserveId: string | null;
+    invoiceId: string | null;
     goodsReadyDate: Date | null;
     goodsLoadingDate: Date | null;
     factoryConfirmedReadyDate: Date | null;
@@ -342,6 +359,7 @@ function serializeDealProgressFlow(
   }
 ): DealProgressFlowDTO {
   const engineSteps = flow.steps.map(toEngineStep);
+  const isActiveFlow = flow.status === "ACTIVE";
   const logs: ProgressLogDTO[] = (flow.logs || []).map((l) => ({
     id: l.id,
     flowId: l.flowId,
@@ -376,6 +394,7 @@ function serializeDealProgressFlow(
     closeReason: flow.closeReason ?? null,
     closedHistory: parseClosedHistory(flow.closedHistoryJson),
     opportunityReserveId: oppMeta.reserveId,
+    opportunityInvoiceId: oppMeta.invoiceId,
     goodsReadyDate: oppMeta.goodsReadyDate?.toISOString() ?? null,
     goodsLoadingDate: oppMeta.goodsLoadingDate?.toISOString() ?? null,
     factoryConfirmedReadyDate:
@@ -383,8 +402,24 @@ function serializeDealProgressFlow(
     factoryReadyDateAcknowledgedAt:
       oppMeta.factoryReadyDateAcknowledgedAt?.toISOString() ?? null,
     factoryRevisionCount: countFactoryRevisions(engineSteps),
-    steps: flow.steps.map(
-      (s): ProgressStepDTO => ({
+    steps: flow.steps.map((s): ProgressStepDTO => {
+      const config = parseStepConfig(s.configSnapshotJson);
+      const parsedData = parseStepData(s.dataJson);
+      // Keep active Stage 1 (RESERVE_BOOKING) synced with Opportunity.reserveId & Opportunity.invoiceId as single source of truth
+      const syncedData: ProgressStepData =
+        config.kind === "RESERVE_BOOKING"
+          ? {
+              ...parsedData,
+              reserveId: isActiveFlow
+                ? oppMeta.reserveId
+                : parsedData.reserveId ?? oppMeta.reserveId,
+              invoiceId: isActiveFlow
+                ? oppMeta.invoiceId
+                : parsedData.invoiceId ?? oppMeta.invoiceId,
+            }
+          : parsedData;
+
+      return {
         id: s.id,
         flowId: s.flowId,
         order: s.order,
@@ -400,16 +435,27 @@ function serializeDealProgressFlow(
         slaStartedAt: s.slaStartedAt?.toISOString() ?? null,
         slaDueAt: s.slaDueAt?.toISOString() ?? null,
         status: s.status,
-        config: parseStepConfig(s.configSnapshotJson),
-        data: parseStepData(s.dataJson),
+        config,
+        data: syncedData,
         completedById: s.completedById,
         completedByName: s.completedBy?.name ?? null,
         completedAt: s.completedAt?.toISOString() ?? null,
         updatedByName: s.updatedBy?.name ?? null,
         updatedAt: s.updatedAt.toISOString(),
-      })
-    ),
+      };
+    }),
     logs,
+  };
+}
+
+function buildDealOwnershipContext(
+  ownerId: string | null | undefined,
+  ownerDepartments?: ReadonlyArray<{ id: string; name: string }> | null
+): DealOwnershipContext {
+  return {
+    ownerId: ownerId ?? null,
+    ownerDepartmentIds: (ownerDepartments || []).map((d) => d.id),
+    ownerDepartmentNames: (ownerDepartments || []).map((d) => d.name),
   };
 }
 
@@ -423,12 +469,19 @@ export interface DealProgressResponse {
     groupCount: number;
   }>;
   canStartFlow: boolean;
+  canManageSaleFlow: boolean;
   companyHolidays: string[];
+  actorId: string;
+  actorRole: string;
   actorDepartments: string[];
   actorDepartmentIds: string[];
+  dealOwnerId: string | null;
+  dealOwnerDepartmentIds: string[];
+  dealOwnerDepartmentNames: string[];
   isAdmin: boolean;
   opportunityStatus: string;
   opportunityReserveId: string | null;
+  opportunityInvoiceId: string | null;
 }
 
 export async function getDealProgressFlow(
@@ -439,14 +492,22 @@ export async function getDealProgressFlow(
   });
   await requireAnyMenuPermission(actor.id, actor.role, ["pipeline.progress"]);
 
-  const [opp, templates, companyHolidays, canStartFlow, freshDepts] =
+  const [opp, templates, companyHolidays, hasSaleInfoMenu, freshDepts] =
     await Promise.all([
       prisma.opportunity.findUnique({
         where: { id: opportunityId },
         select: {
           id: true,
+          ownerId: true,
+          owner: {
+            select: {
+              id: true,
+              departments: { select: { id: true, name: true } },
+            },
+          },
           status: true,
           reserveId: true,
+          invoiceId: true,
           goodsReadyDate: true,
           goodsLoadingDate: true,
           factoryConfirmedReadyDate: true,
@@ -478,6 +539,19 @@ export async function getDealProgressFlow(
 
   if (!opp) throw new Error("Opportunity not found");
 
+  const flowActor: FlowActor = {
+    id: actor.id,
+    role: actor.role,
+    departmentIds: freshDepts.departmentIds,
+    departments: freshDepts.departments,
+  };
+  const dealOwner = buildDealOwnershipContext(
+    opp.ownerId,
+    opp.owner?.departments
+  );
+  const canManageSaleFlow = canActorManageDealSaleFlow(flowActor, dealOwner);
+  const canStartFlow = Boolean(hasSaleInfoMenu && canManageSaleFlow);
+
   return {
     flow: opp.progressFlow
       ? serializeDealProgressFlow(opp.progressFlow, opp)
@@ -490,12 +564,19 @@ export async function getDealProgressFlow(
       groupCount: t._count.groups,
     })),
     canStartFlow,
+    canManageSaleFlow,
     companyHolidays,
+    actorId: actor.id,
+    actorRole: actor.role,
     actorDepartments: freshDepts.departments,
     actorDepartmentIds: freshDepts.departmentIds,
+    dealOwnerId: dealOwner.ownerId,
+    dealOwnerDepartmentIds: [...(dealOwner.ownerDepartmentIds || [])],
+    dealOwnerDepartmentNames: [...(dealOwner.ownerDepartmentNames || [])],
     isAdmin: actor.role === "ADMIN",
     opportunityStatus: opp.status,
     opportunityReserveId: opp.reserveId,
+    opportunityInvoiceId: opp.invoiceId,
   };
 }
 
@@ -529,8 +610,17 @@ async function notifyDealMembersForProgress(params: {
       select: {
         ownerId: true,
         reserveId: true,
+        invoiceId: true,
         company: {
           select: { name: true, displayName: true },
+        },
+        progressFlow: {
+          select: {
+            steps: {
+              where: { code: "WAREHOUSE_PLAN" },
+              select: { code: true, dataJson: true },
+            },
+          },
         },
         owner: {
           select: {
@@ -613,11 +703,14 @@ async function notifyDealMembersForProgress(params: {
         if (params.sentLineUserIds) {
           for (const uid of lineRecipients) params.sentLineUserIds.add(uid);
         }
+        const codeName = extractWarehouseCodeName(opp.progressFlow);
         await sendProductionFlowLineNotifications({
           opportunityId: params.opportunityId,
           dealTopic: params.topic,
           companyName: opp.company?.displayName || opp.company?.name || null,
+          codeName,
           reserveId: opp.reserveId ?? null,
+          invoiceId: opp.invoiceId ?? null,
           actorName: created[0]?.sender?.name ?? null,
           type: params.type,
           title: params.title,
@@ -682,7 +775,14 @@ export async function startDealProgressFlow(
         type: true,
         status: true,
         ownerId: true,
+        owner: {
+          select: {
+            id: true,
+            departments: { select: { id: true, name: true } },
+          },
+        },
         reserveId: true,
+        invoiceId: true,
         goodsReadyDate: true,
         goodsLoadingDate: true,
         factoryConfirmedReadyDate: true,
@@ -710,6 +810,22 @@ export async function startDealProgressFlow(
   ]);
 
   if (!opp) throw new Error("Opportunity not found");
+  const startFlowActor: FlowActor = {
+    id: actor.id,
+    role: actor.role,
+    departmentIds: freshDepts.departmentIds,
+    departments: freshDepts.departments,
+  };
+  if (
+    !canActorManageDealSaleFlow(
+      startFlowActor,
+      buildDealOwnershipContext(opp.ownerId, opp.owner?.departments)
+    )
+  ) {
+    throw new Error(
+      "เฉพาะเจ้าของ Deal, หัวหน้าแผนก หรือ Admin เท่านั้นที่สามารถเริ่ม Production Flow ได้"
+    );
+  }
   if (opp.type !== "SALES_DEAL") {
     throw new Error("Production Flow is only available for Sales Deal cards");
   }
@@ -806,8 +922,20 @@ export async function startDealProgressFlow(
       const isFirst = index === 0;
       const cfg = parseStepConfig(g.configJson);
       const initialData: ProgressStepData = {};
-      if (cfg.kind === "RESERVE_BOOKING" && opp.reserveId) {
-        initialData.reserveId = opp.reserveId;
+      if (cfg.kind === "RESERVE_BOOKING") {
+        if (opp.reserveId) initialData.reserveId = opp.reserveId;
+        if (opp.invoiceId) initialData.invoiceId = opp.invoiceId;
+        if (opp.goodsLoadingDate) {
+          const bkkDate = new Intl.DateTimeFormat("en-CA", {
+            timeZone: "Asia/Bangkok",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+          }).format(new Date(opp.goodsLoadingDate));
+          if (/^\d{4}-\d{2}-\d{2}$/.test(bkkDate)) {
+            initialData.desiredLoadingMonth = bkkDate;
+          }
+        }
       }
       const slaStartedAt = isFirst && g.slaWorkingDays ? now : null;
       const slaDueAt =
@@ -1012,8 +1140,8 @@ export async function startDealProgressFlow(
         topic: opp.topic,
         senderId: actor.id,
         type: "PROGRESS_HANDOFF",
-        title: `Production Flow Started: ${opp.topic}`,
-        message: `You were assigned to the Production Flow on "${opp.topic}".`,
+        title: `เริ่มแผนผลิตใหม่: ${opp.topic}`,
+        message: `คุณได้รับมอบหมายเข้าร่วมแผนผลิตของงาน "${opp.topic}" เรียบร้อยแล้ว`,
         recipientUserIds: newlySelectedUsers.map((u) => u.id),
         sentLineUserIds,
       });
@@ -1026,8 +1154,8 @@ export async function startDealProgressFlow(
         topic: opp.topic,
         senderId: actor.id,
         type: "PROGRESS_HANDOFF",
-        title: `Production Flow Started: ${opp.topic}`,
-        message: `Step 1: ${firstStep.title}`,
+        title: `เริ่มแผนผลิตใหม่: ${opp.topic}`,
+        message: `ถึงขั้นตอนที่ 1: ${firstStep.title} กรุณาตรวจสอบและดำเนินการต่อ`,
         targetDepartmentIds: [firstStep.ownerDepartmentId],
         sentLineUserIds,
       });
@@ -1072,7 +1200,15 @@ export async function closeDealProgressFlow(
       select: {
         id: true,
         topic: true,
+        ownerId: true,
+        owner: {
+          select: {
+            id: true,
+            departments: { select: { id: true, name: true } },
+          },
+        },
         reserveId: true,
+        invoiceId: true,
         goodsReadyDate: true,
         goodsLoadingDate: true,
         factoryConfirmedReadyDate: true,
@@ -1088,6 +1224,22 @@ export async function closeDealProgressFlow(
   ]);
 
   if (!opp) throw new Error("Opportunity not found");
+  const closeFlowActor: FlowActor = {
+    id: actor.id,
+    role: actor.role,
+    departmentIds: freshDepts.departmentIds,
+    departments: freshDepts.departments,
+  };
+  if (
+    !canActorManageDealSaleFlow(
+      closeFlowActor,
+      buildDealOwnershipContext(opp.ownerId, opp.owner?.departments)
+    )
+  ) {
+    throw new Error(
+      "เฉพาะเจ้าของ Deal, หัวหน้าแผนก หรือ Admin เท่านั้นที่สามารถปิด Production Flow ได้"
+    );
+  }
   if (!opp.progressFlow || opp.progressFlow.status !== "ACTIVE") {
     throw new Error("No active Production Flow found on this card");
   }
@@ -1155,8 +1307,8 @@ export async function closeDealProgressFlow(
       topic: opp.topic,
       senderId: actor.id,
       type: "PROGRESS_HANDOFF",
-      title: `Production Flow Closed: ${opp.topic}`,
-      message: `Closed by ${actor.name || "Sale"} — Reason: ${cleanReason}`,
+      title: `ปิดแผนผลิตแล้ว: ${opp.topic}`,
+      message: `ปิดแผนผลิตโดย ${actor.name || "ฝ่ายขาย"} — เหตุผล: ${cleanReason}`,
     });
   });
 
@@ -1182,6 +1334,8 @@ export interface SaveProgressStepInput {
     | "EXPORT_CONFIRM_FACTORY_DELAY";
   note?: string;
   reserveId?: string | null;
+  invoiceId?: string | null;
+  codeName?: string | null; // Stage 2 (Warehouse -> Factory reference code name)
   desiredLoadingMonth?: string | null; // YYYY-MM or YYYY-MM-DD (Stage 1 customer target loading)
   confirmedLoadingDate?: string | null; // YYYY-MM-DD (Stage 4 customer confirmed loading date)
   customValues?: Record<string, string>;
@@ -1234,8 +1388,15 @@ export async function saveDealProgressStep(
               id: true,
               topic: true,
               ownerId: true,
+              owner: {
+                select: {
+                  id: true,
+                  departments: { select: { id: true, name: true } },
+                },
+              },
               status: true,
               reserveId: true,
+              invoiceId: true,
               goodsReadyDate: true,
               goodsLoadingDate: true,
               factoryConfirmedReadyDate: true,
@@ -1326,7 +1487,12 @@ export async function saveDealProgressStep(
     warehouseStepRef?.ownerDepartmentName ||
     "Warehouse";
 
-  // 3. Action-level permission checks (ID-first, rename-safe)
+  const dealOwner = buildDealOwnershipContext(
+    opp.ownerId,
+    opp.owner?.departments
+  );
+
+  // 3. Action-level permission checks (ID-first, rename-safe + Hybrid Ownership Policy)
   if (
     [
       "SAVE_DRAFT",
@@ -1344,6 +1510,11 @@ export async function saveDealProgressStep(
         } department`
       );
     }
+    if (!canActorEditProgressStep(flowActor, currentEngineStep, dealOwner)) {
+      throw new Error(
+        "เฉพาะเจ้าของ Deal, หัวหน้าแผนก หรือ Admin เท่านั้นที่สามารถแก้ไขขั้นตอนฝ่ายขายนี้ได้"
+      );
+    }
   } else if (
     input.action === "ADD_POSTPONE_ROUND" ||
     input.action === "EXPORT_CONFIRM_FACTORY_DELAY"
@@ -1353,6 +1524,11 @@ export async function saveDealProgressStep(
     ]);
     if (!canSale && !canActorEditStepOwner(flowActor, currentEngineStep)) {
       throw new Error("Only Sale / Export can perform this action");
+    }
+    if (!canActorManageDealSaleFlow(flowActor, dealOwner)) {
+      throw new Error(
+        "เฉพาะเจ้าของ Deal, หัวหน้าแผนก หรือ Admin เท่านั้นที่สามารถดำเนินการฝั่งฝ่ายขายได้"
+      );
     }
   } else if (
     input.action === "FACTORY_POSTPONE_DECISION" ||
@@ -1377,9 +1553,17 @@ export async function saveDealProgressStep(
       );
     }
   } else if (input.action === "RECORD_MEETING_SUMMARY") {
+    const canSale = await hasAnyMenuPermission(actor.id, actor.role, [
+      "pipeline.information",
+    ]);
+    const hasSaleAuthority =
+      canActorManageDealSaleFlow(flowActor, dealOwner) &&
+      (canSale || canActorEditStepOwner(flowActor, currentEngineStep));
     const allowed =
       actor.role === "ADMIN" ||
-      canActorEditStepOwner(flowActor, currentEngineStep) ||
+      hasSaleAuthority ||
+      (!isSaleFlowStep(currentEngineStep) &&
+        canActorEditStepOwner(flowActor, currentEngineStep)) ||
       actorMatchesDepartment(flowActor, factoryDeptId, factoryDeptName) ||
       actorMatchesDepartment(flowActor, warehouseDeptId, warehouseDeptName);
     if (!allowed) {
@@ -1425,6 +1609,11 @@ export async function saveDealProgressStep(
           currentData.reserveId = cleanReserve;
           oppPatch.reserveId = cleanReserve;
         }
+        if (input.invoiceId !== undefined) {
+          const cleanInvoice = input.invoiceId?.trim() || null;
+          currentData.invoiceId = cleanInvoice;
+          oppPatch.invoiceId = cleanInvoice;
+        }
         if (input.desiredLoadingMonth !== undefined) {
           const cleanTarget = input.desiredLoadingMonth?.trim() || null;
           if (
@@ -1443,6 +1632,9 @@ export async function saveDealProgressStep(
           }
         }
       }
+      if (targetRecord.code === "WAREHOUSE_PLAN" && input.codeName !== undefined) {
+        currentData.codeName = input.codeName?.trim() || null;
+      }
       if (targetRecord.code === "SALE_CONFIRM_LOADING" && input.confirmedLoadingDate !== undefined) {
         const cleanConfirmed = input.confirmedLoadingDate?.trim() || null;
         if (cleanConfirmed) {
@@ -1455,6 +1647,9 @@ export async function saveDealProgressStep(
     }
 
     case "COMPLETE": {
+      if (targetRecord.code === "WAREHOUSE_PLAN" && input.codeName !== undefined) {
+        currentData.codeName = input.codeName?.trim() || null;
+      }
       if (targetRecord.code === "SALE_CONFIRM_LOADING" && input.confirmedLoadingDate !== undefined) {
         const cleanConfirmed = input.confirmedLoadingDate?.trim() || null;
         if (cleanConfirmed) {
@@ -1476,6 +1671,14 @@ export async function saveDealProgressStep(
         }
         currentData.reserveId = cleanReserve;
         oppPatch.reserveId = cleanReserve;
+
+        if (input.invoiceId !== undefined) {
+          const cleanInvoice = input.invoiceId?.trim() || null;
+          currentData.invoiceId = cleanInvoice;
+          oppPatch.invoiceId = cleanInvoice;
+        } else if (opp.invoiceId !== undefined) {
+          currentData.invoiceId = opp.invoiceId;
+        }
 
         const cleanTarget = (
           input.desiredLoadingMonth ??
@@ -1506,6 +1709,12 @@ export async function saveDealProgressStep(
       const detailParts: string[] = [];
       if (stepConfig.kind === "RESERVE_BOOKING" && currentData.reserveId) {
         detailParts.push(`Reserve ID: ${currentData.reserveId}`);
+      }
+      if (stepConfig.kind === "RESERVE_BOOKING" && currentData.invoiceId) {
+        detailParts.push(`Invoice No: ${currentData.invoiceId}`);
+      }
+      if (targetRecord.code === "WAREHOUSE_PLAN" && currentData.codeName) {
+        detailParts.push(`Code Name: ${currentData.codeName}`);
       }
       if (
         stepConfig.kind === "RESERVE_BOOKING" &&
@@ -1544,6 +1753,11 @@ export async function saveDealProgressStep(
       nextStatus = "ACTIVE";
       nextCompletedById = null;
       nextCompletedAt = null;
+      // Re-lock any downstream ACTIVE step (e.g. Step 2 Warehouse) so two stages are never Active simultaneously
+      relockStepIds = computeStepRelockTransitions(
+        allEngineSteps,
+        currentEngineStep.order
+      );
       logEntries.push({
         actionType: "STEP_REOPENED",
         content: `Reopened Step ${currentEngineStep.order}: ${currentEngineStep.title}.`,
@@ -1577,7 +1791,7 @@ export async function saveDealProgressStep(
 
       const itemsSummary =
         sanitizedItems.length > 0
-          ? `Waiting on ${sanitizedItems.length} item(s): ${sanitizedItems
+          ? `รอวัตถุดิบ/อุปกรณ์ ${sanitizedItems.length} รายการ: ${sanitizedItems
               .map((i) => i.itemName)
               .slice(0, 3)
               .join(", ")}`
@@ -1585,8 +1799,8 @@ export async function saveDealProgressStep(
 
       notificationJobs.push({
         type: "PROGRESS_HANDOFF",
-        title: `Factory Estimate Ready Date: ${opp.topic}`,
-        message: `Est. Ready: ${formatLogDate(
+        title: `โรงงานแจ้งวันคาดการณ์พร้อมส่ง: ${opp.topic}`,
+        message: `คาดว่าสินค้าพร้อมเข้าคลังวันที่ ${formatLogDate(
           input.estimatedReadyDate
         )} — ${itemsSummary}`,
         recipientUserIds: [opp.ownerId],
@@ -1635,10 +1849,10 @@ export async function saveDealProgressStep(
 
       notificationJobs.push({
         type: "PROGRESS_DATE_CONFIRMED",
-        title: `Factory Confirmed Ready Date: ${opp.topic}`,
-        message: `Goods ready for warehouse on ${formatLogDate(
+        title: `โรงงานยืนยันวันสินค้าพร้อมเข้าคลังแล้ว: ${opp.topic}`,
+        message: `สินค้าพร้อมเข้าคลังวันที่ ${formatLogDate(
           input.confirmedReadyDate
-        )} — open Sale Deal tab to accept the date.`,
+        )} — กรุณาเปิดแท็บ Sale Deal เพื่อยืนยันวันรับทราบและแจ้งลูกค้า`,
         recipientUserIds: [opp.ownerId],
       });
 
@@ -1732,19 +1946,19 @@ export async function saveDealProgressStep(
 
         notificationJobs.push({
           type: "PROGRESS_HANDOFF",
-          title: `Factory Ready Date Delayed (Rev.${nextRevNo}): ${opp.topic}`,
-          message: `Reverted to Estimate (${formatLogDate(
+          title: `โรงงานแจ้งปรับวันพร้อมเข้าคลัง (ครั้งที่ ${nextRevNo}): ${opp.topic}`,
+          message: `ปรับเป็นวันคาดการณ์ใหม่ ${formatLogDate(
             newEstDate
-          )})${prevDate ? ` from ${formatLogDate(prevDate)}` : ""} — Step 4 locked until new confirmation. Reason: ${cleanReason}`,
+          )}${prevDate ? ` (จากเดิม ${formatLogDate(prevDate)})` : ""} — ล็อกขั้นตอนที่ 4 ชั่วคราวจนกว่าโรงงานจะยืนยันวันใหม่ เหตุผล: ${cleanReason}`,
           recipientUserIds: [opp.ownerId],
         });
         if (warehouseDeptId || warehouseDeptName) {
           notificationJobs.push({
             type: "PROGRESS_HANDOFF",
-            title: `Factory Plan Revised (Rev.${nextRevNo}): ${opp.topic}`,
-            message: `Factory reverted ready date to Estimate (${formatLogDate(
+            title: `โรงงานปรับแผนผลิต (ครั้งที่ ${nextRevNo}): ${opp.topic}`,
+            message: `โรงงานปรับวันพร้อมเข้าคลังเป็นวันคาดการณ์ ${formatLogDate(
               newEstDate
-            )}). Reason: ${cleanReason}`,
+            )} เหตุผล: ${cleanReason}`,
             ...(warehouseDeptId
               ? { targetDepartmentIds: [warehouseDeptId] }
               : { targetDepartmentNames: [warehouseDeptName] }),
@@ -1799,19 +2013,19 @@ export async function saveDealProgressStep(
 
         notificationJobs.push({
           type: "PROGRESS_DATE_CONFIRMED",
-          title: `Factory Revised Ready Date (Rev.${nextRevNo}): ${opp.topic}`,
-          message: `Ready date updated ${
-            prevDate ? `from ${formatLogDate(prevDate)} ` : ""
-          }to ${formatLogDate(newConfirmedStr)} — please review and accept in Sale Deal. Reason: ${cleanReason}`,
+          title: `โรงงานยืนยันวันพร้อมเข้าคลังใหม่ (ครั้งที่ ${nextRevNo}): ${opp.topic}`,
+          message: `เปลี่ยนวันพร้อมเข้าคลัง${
+            prevDate ? `จาก ${formatLogDate(prevDate)} ` : " "
+          }เป็น ${formatLogDate(newConfirmedStr)} — กรุณาตรวจสอบและกดรับทราบในแท็บ Sale Deal เหตุผล: ${cleanReason}`,
           recipientUserIds: [opp.ownerId],
         });
         if (warehouseDeptId || warehouseDeptName) {
           notificationJobs.push({
             type: "PROGRESS_HANDOFF",
-            title: `Factory Ready Date Updated (Rev.${nextRevNo}): ${opp.topic}`,
-            message: `New confirmed ready date: ${formatLogDate(
+            title: `โรงงานอัปเดตวันพร้อมเข้าคลัง (ครั้งที่ ${nextRevNo}): ${opp.topic}`,
+            message: `วันพร้อมเข้าคลังใหม่ที่ยืนยัน: ${formatLogDate(
               newConfirmedStr
-            )}. Reason: ${cleanReason}`,
+            )} เหตุผล: ${cleanReason}`,
             ...(warehouseDeptId
               ? { targetDepartmentIds: [warehouseDeptId] }
               : { targetDepartmentNames: [warehouseDeptName] }),
@@ -2010,8 +2224,8 @@ export async function saveDealProgressStep(
 
       notificationJobs.push({
         type: "PROGRESS_HANDOFF",
-        title: `Warehouse Stock-In Recorded: ${opp.topic}`,
-        message: `Round ${rounds[idx].roundNumber} — Stock-in date: ${formatLogDate(
+        title: `คลังบันทึกวันรับสินค้าเข้าคลังแล้ว: ${opp.topic}`,
+        message: `รอบที่ ${rounds[idx].roundNumber} — วันสินค้าเข้าคลัง: ${formatLogDate(
           input.warehouseStockInDate
         )}`,
         recipientUserIds: [opp.ownerId],
@@ -2061,8 +2275,8 @@ export async function saveDealProgressStep(
       ].filter((id): id is string => Boolean(id));
       notificationJobs.push({
         type: "PROGRESS_HANDOFF",
-        title: `Postponement Meeting Summary Recorded: ${opp.topic}`,
-        message: `Round ${rounds[idx].roundNumber}: ${summaryText.slice(0, 100)}`,
+        title: `บันทึกสรุปการประชุมเลื่อนแผนแล้ว: ${opp.topic}`,
+        message: `รอบที่ ${rounds[idx].roundNumber}: ${summaryText.slice(0, 100)}`,
         ...(meetingDeptIds.length > 0
           ? { targetDepartmentIds: meetingDeptIds }
           : {
@@ -2160,19 +2374,19 @@ export async function saveDealProgressStep(
 
         notificationJobs.push({
           type: "PROGRESS_HANDOFF",
-          title: `Factory Postponement (Round ${roundNo}): ${opp.topic}`,
-          message: `Factory reported delay — Est. Ready: ${formatLogDate(
+          title: `โรงงานแจ้งเลื่อนแผนผลิต (รอบที่ ${roundNo}): ${opp.topic}`,
+          message: `โรงงานแจ้งความล่าช้า — คาดว่าพร้อมวันที่ ${formatLogDate(
             estDate
-          )}. Reason: ${newRound.reason}`,
+          )} เหตุผล: ${newRound.reason}`,
           recipientUserIds: [opp.ownerId],
         });
         if (warehouseDeptId || warehouseDeptName) {
           notificationJobs.push({
             type: "PROGRESS_HANDOFF",
-            title: `Factory Postponement (Round ${roundNo}): ${opp.topic}`,
-            message: `Factory reported delay — Est. Ready: ${formatLogDate(
+            title: `โรงงานแจ้งเลื่อนแผนผลิต (รอบที่ ${roundNo}): ${opp.topic}`,
+            message: `โรงงานแจ้งความล่าช้า — คาดว่าพร้อมวันที่ ${formatLogDate(
               estDate
-            )}. Reason: ${newRound.reason}`,
+            )} เหตุผล: ${newRound.reason}`,
             ...(warehouseDeptId
               ? { targetDepartmentIds: [warehouseDeptId] }
               : { targetDepartmentNames: [warehouseDeptName] }),
@@ -2230,19 +2444,19 @@ export async function saveDealProgressStep(
 
         notificationJobs.push({
           type: "PROGRESS_DATE_CONFIRMED",
-          title: `Factory Postponement — New Ready Date (Round ${roundNo}): ${opp.topic}`,
-          message: `Ready date moved to ${formatLogDate(
+          title: `โรงงานยืนยันวันพร้อมเข้าคลังใหม่ (รอบที่ ${roundNo}): ${opp.topic}`,
+          message: `เลื่อนวันสินค้าพร้อมเป็น ${formatLogDate(
             confirmedStr
-          )} — please notify customer and confirm revised loading date. Reason: ${reason}`,
+          )} — กรุณาแจ้งลูกค้าและยืนยันวันโหลดใหม่ เหตุผล: ${reason}`,
           recipientUserIds: [opp.ownerId],
         });
         if (warehouseDeptId || warehouseDeptName) {
           notificationJobs.push({
             type: "PROGRESS_HANDOFF",
-            title: `Factory Ready Date Shifted (Round ${roundNo}): ${opp.topic}`,
-            message: `New confirmed ready date: ${formatLogDate(
+            title: `โรงงานปรับวันพร้อมเข้าคลัง (รอบที่ ${roundNo}): ${opp.topic}`,
+            message: `วันพร้อมเข้าคลังใหม่ที่ยืนยัน: ${formatLogDate(
               confirmedStr
-            )}. Reason: ${reason}`,
+            )} เหตุผล: ${reason}`,
             ...(warehouseDeptId
               ? { targetDepartmentIds: [warehouseDeptId] }
               : { targetDepartmentNames: [warehouseDeptName] }),
@@ -2360,17 +2574,17 @@ export async function saveDealProgressStep(
 
       notificationJobs.push({
         type: "PROGRESS_DATE_CONFIRMED",
-        title: `Factory Confirmed New Ready Date (Round ${rounds[idx].roundNumber}): ${opp.topic}`,
-        message: `Goods ready on ${formatLogDate(
+        title: `โรงงานยืนยันวันพร้อมเข้าคลังใหม่ (รอบที่ ${rounds[idx].roundNumber}): ${opp.topic}`,
+        message: `สินค้าพร้อมเข้าคลังวันที่ ${formatLogDate(
           confirmedStr
-        )} — open Sale Deal to accept and re-confirm loading date with customer.`,
+        )} — กรุณาเปิดแท็บ Sale Deal เพื่อรับทราบและยืนยันวันโหลดใหม่กับลูกค้า`,
         recipientUserIds: [opp.ownerId],
       });
       if (warehouseDeptId || warehouseDeptName) {
         notificationJobs.push({
           type: "PROGRESS_HANDOFF",
-          title: `Factory Confirmed New Ready Date (Round ${rounds[idx].roundNumber}): ${opp.topic}`,
-          message: `New confirmed ready date: ${formatLogDate(confirmedStr)}.`,
+          title: `โรงงานยืนยันวันพร้อมเข้าคลังใหม่ (รอบที่ ${rounds[idx].roundNumber}): ${opp.topic}`,
+          message: `วันพร้อมเข้าคลังใหม่ที่ยืนยัน: ${formatLogDate(confirmedStr)}`,
           ...(warehouseDeptId
             ? { targetDepartmentIds: [warehouseDeptId] }
             : { targetDepartmentNames: [warehouseDeptName] }),
@@ -2491,6 +2705,10 @@ export async function saveDealProgressStep(
   for (const tr of unlockTransitions) {
     const unlockedStep = finalSimulatedSteps.find((s) => s.id === tr.stepId);
     if (unlockedStep?.ownerDepartmentId && !unlockedStep.isOptional) {
+      const codeNameSuffix =
+        targetRecord.code === "WAREHOUSE_PLAN" && currentData.codeName
+          ? ` · Code Name: ${currentData.codeName}`
+          : "";
       notificationJobs.push({
         type: "PROGRESS_HANDOFF",
         title: `ถึงคิวงานของคุณ: ${opp.topic}`,
@@ -2498,7 +2716,7 @@ export async function saveDealProgressStep(
           unlockedStep.slaWorkingDays
             ? ` (กำหนด ${unlockedStep.slaWorkingDays} วันทำการ)`
             : ""
-        }`,
+        }${codeNameSuffix}`,
         targetDepartmentIds: [unlockedStep.ownerDepartmentId],
       });
     }
@@ -2558,6 +2776,7 @@ export async function saveDealProgressStep(
       },
       select: {
         reserveId: true,
+        invoiceId: true,
         goodsReadyDate: true,
         goodsLoadingDate: true,
         factoryConfirmedReadyDate: true,
@@ -2585,6 +2804,8 @@ export async function saveDealProgressStep(
       },
       progressFlow: buildBoardFlowSnapshot(dto),
       reserveId: updatedOpp.reserveId,
+      invoiceId: updatedOpp.invoiceId,
+      goodsLoadingDate: updatedOpp.goodsLoadingDate?.toISOString() ?? null,
       factoryConfirmedReadyDate:
         updatedOpp.factoryConfirmedReadyDate?.toISOString() ?? null,
       factoryReadyDateAcknowledgedAt:

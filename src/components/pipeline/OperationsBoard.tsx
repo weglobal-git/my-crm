@@ -25,6 +25,7 @@ import {
 } from "@/lib/pusher-connection-manager";
 import { evaluateBusinessDaySla } from "@/lib/business-days";
 import { isDealWaitingForDepartments } from "@/lib/progress/flow-engine";
+import { extractWarehouseCodeName } from "@/lib/progress/flow-types";
 import {
   DepartmentGlyph,
   resolveProgressDeptKind,
@@ -54,6 +55,7 @@ type BoardStepLite = {
   isOptional: boolean;
   slaDueAt: Date | string | null;
   completedAt: Date | string | null;
+  dataJson?: unknown;
   ownerDepartment: { id: string; name: string } | null;
 };
 
@@ -90,6 +92,31 @@ function formatCompactDate(dateVal?: Date | string | null): string | null {
   }).format(d);
 }
 
+/**
+ * Browser-safe base64url encoder for completed-deal keyset cursors.
+ * Avoids Node-only Buffer base64url encoding which throws in browser polyfills.
+ */
+function encodeCompletedCursorClient(
+  closedAt: Date | string | null | undefined,
+  id: string
+): string {
+  const iso = closedAt ? new Date(closedAt).toISOString() : "";
+  const raw = `v1|${iso}|${id}`;
+  if (typeof window !== "undefined" && typeof window.btoa === "function") {
+    const bytes = new TextEncoder().encode(raw);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return window
+      .btoa(binary)
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/g, "");
+  }
+  return raw;
+}
+
 export function OperationsBoard({
   currentUserId,
   initialOpportunities,
@@ -103,7 +130,7 @@ export function OperationsBoard({
   const searchParams = useSearchParams();
   const consumedDeepLinkRef = useRef<string | null>(null);
   const sessionUser = session?.user as
-    | { departmentIds?: string[]; departments?: string[] }
+    | { departmentIds?: string[]; departments?: string[]; role?: string }
     | undefined;
   const userDeptIds = useMemo(
     () => sessionUser?.departmentIds || [],
@@ -163,12 +190,7 @@ export function OperationsBoard({
       const last = allCurrent[allCurrent.length - 1];
       const cursorToUse =
         archiveCursor ||
-        (last
-          ? Buffer.from(
-              `v1|${last.closedAt ? new Date(last.closedAt).toISOString() : ""}|${last.id}`,
-              "utf8"
-            ).toString("base64url")
-          : null);
+        (last ? encodeCompletedCursorClient(last.closedAt, last.id) : null);
       const res = await getCompletedOpportunitiesCursor(
         cursorToUse,
         activeSearch || undefined,
@@ -186,6 +208,8 @@ export function OperationsBoard({
       });
       setArchiveCursor(res.nextCursor);
       setHasMoreArchive(res.hasMore);
+    } catch (err) {
+      console.error("[OperationsBoard] Failed to load more archived deals:", err);
     } finally {
       setIsLoadingMore(false);
     }
@@ -267,6 +291,8 @@ export function OperationsBoard({
           steps: BoardStepLite[];
         };
         reserveId?: string | null;
+        invoiceId?: string | null;
+        goodsLoadingDate?: string | null;
         factoryConfirmedReadyDate?: string | null;
         factoryReadyDateAcknowledgedAt?: string | null;
       };
@@ -377,6 +403,16 @@ export function OperationsBoard({
                         : {}),
                       ...(data.reserveId !== undefined
                         ? { reserveId: data.reserveId }
+                        : {}),
+                      ...(data.invoiceId !== undefined
+                        ? { invoiceId: data.invoiceId }
+                        : {}),
+                      ...(data.goodsLoadingDate !== undefined
+                        ? {
+                            goodsLoadingDate: data.goodsLoadingDate
+                              ? new Date(data.goodsLoadingDate)
+                              : null,
+                          }
                         : {}),
                       ...(data.factoryConfirmedReadyDate !== undefined
                         ? {
@@ -640,6 +676,9 @@ export function OperationsBoard({
 
                 const companyLabel =
                   deal.company?.displayName || deal.company?.name || "";
+                const warehouseCodeName = extractWarehouseCodeName(
+                  deal.progressFlow
+                );
                 const readyLabel = formatCompactDate(
                   deal.goodsReadyDate || deal.factoryConfirmedReadyDate
                 );
@@ -649,7 +688,10 @@ export function OperationsBoard({
                 const isPostponed = deal.progressBoardBucket === "POSTPONED";
                 const isMyTurn =
                   !isCompletedTab &&
-                  isDealWaitingForDepartments(deal, userDeptIds, userDeptNames);
+                  isDealWaitingForDepartments(deal, userDeptIds, userDeptNames, {
+                    id: currentUserId,
+                    role: sessionUser?.role,
+                  });
 
                 // Match KanbanCard compact highlight style ONLY for rows waiting on the viewer's department
                 const accentBarClass = isMyTurn ? "bg-[#C7F33C]" : "bg-transparent";
@@ -687,24 +729,21 @@ export function OperationsBoard({
                                 ? "font-semibold text-white"
                                 : "font-medium text-slate-200 group-hover:text-white"
                             }`}
+                            title={
+                              warehouseCodeName
+                                ? `${deal.topic} (${warehouseCodeName})`
+                                : deal.topic
+                            }
                           >
-                            {deal.topic}
-                          </div>
-                          <div className="text-[11px] text-slate-400 truncate flex items-center gap-1.5">
-                            {companyLabel && (
-                              <span className="truncate">{companyLabel}</span>
-                            )}
-                            {companyLabel && deal.reserveId && (
-                              <span className="text-slate-600">·</span>
-                            )}
-                            {deal.reserveId && (
-                              <span className="font-mono text-slate-400">
-                                {deal.reserveId}
+                            <span>{deal.topic}</span>
+                            {warehouseCodeName && (
+                              <span className="ml-1.5 font-normal text-slate-400">
+                                ({warehouseCodeName})
                               </span>
                             )}
-                            {!companyLabel && !deal.reserveId && (
-                              <span>{deal.owner?.name || "—"}</span>
-                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400 truncate">
+                            {companyLabel || deal.owner?.name || "—"}
                           </div>
                         </div>
                       </div>

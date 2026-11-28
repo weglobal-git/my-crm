@@ -5,6 +5,7 @@ import { Search, X, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import type { WorldMapReport, SalesDealRow } from "@/lib/dashboard/sales-overview";
 import { WorldMapSvg } from "./WorldMapSvg";
 import { getDashboardAccountDeals } from "@/lib/actions/dashboard";
+import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 
 interface WorldMapSectionProps {
   worldMap: WorldMapReport;
@@ -206,12 +207,10 @@ export function WorldMapSection({
 
   const filteredCountries = useMemo(() => {
     const list = currentPeriodData.countries;
-    if (!countrySearchQuery.trim()) return list;
-    const q = countrySearchQuery.toLowerCase().trim();
-    return list.filter(
-      (c) =>
-        c.countryName.toLowerCase().includes(q) ||
-        c.countryCode.toLowerCase().includes(q)
+    const prepared = prepareSmartSearchQuery(countrySearchQuery);
+    if (prepared.tokens.length === 0) return list;
+    return list.filter((c) =>
+      matchesSmartSearch([c.countryName, c.countryCode], prepared)
     );
   }, [currentPeriodData, countrySearchQuery]);
 
@@ -228,9 +227,9 @@ export function WorldMapSection({
   const filteredAccounts = useMemo(() => {
     if (!activeCountry) return [];
     const list = activeCountry.accounts || [];
-    if (!accountSearchQuery.trim()) return list;
-    const q = accountSearchQuery.toLowerCase().trim();
-    return list.filter((a) => a.accountName.toLowerCase().includes(q));
+    const prepared = prepareSmartSearchQuery(accountSearchQuery);
+    if (prepared.tokens.length === 0) return list;
+    return list.filter((a) => matchesSmartSearch([a.accountName], prepared));
   }, [activeCountry, accountSearchQuery]);
 
   const activeAccount = useMemo(() => {
@@ -289,9 +288,9 @@ export function WorldMapSection({
 
   const filteredDeals = useMemo(() => {
     if (!currentAccountDeals) return [];
-    if (!dealSearchQuery.trim()) return currentAccountDeals;
-    const q = dealSearchQuery.toLowerCase().trim();
-    return currentAccountDeals.filter((d) => d.topic.toLowerCase().includes(q));
+    const prepared = prepareSmartSearchQuery(dealSearchQuery);
+    if (prepared.tokens.length === 0) return currentAccountDeals;
+    return currentAccountDeals.filter((d) => matchesSmartSearch([d.topic], prepared));
   }, [currentAccountDeals, dealSearchQuery]);
 
   // Pagination for countries

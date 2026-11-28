@@ -14,6 +14,7 @@ import {
 import { ContactType } from "@prisma/client";
 import { normalizeCountryName } from "@/lib/data/countries";
 import type { AccountCardDensity } from "@/lib/contact/account-card-density-shared";
+import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 
 export interface AccountFiltersState {
   status?: "QUALIFIED" | "UNQUALIFIED" | "ALL";
@@ -160,8 +161,9 @@ export function AccountFilterContent({
   }, [availableCountries]);
 
   const filteredCountries = useMemo(() => {
-    if (!countryQ) return countryList;
-    return countryList.filter((c) => c.toLowerCase().includes(countryQ));
+    const prepared = prepareSmartSearchQuery(countryQ);
+    if (prepared.tokens.length === 0) return countryList;
+    return countryList.filter((c) => matchesSmartSearch([c], prepared));
   }, [countryList, countryQ]);
 
   // ==========================================

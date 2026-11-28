@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { ProductStatus } from "@prisma/client";
 import type { ProductCardDensity } from "@/lib/product/product-card-density-shared";
+import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 
 export interface ProductFilterContentProps {
   activeTab: ProductStatus;
@@ -81,13 +82,15 @@ export function ProductFilterContent({
   }, [availableBrands]);
 
   const filteredCategories = useMemo(() => {
-    if (!catQ) return availableCategories;
-    return availableCategories.filter((c) => c.category.toLowerCase().includes(catQ));
+    const prepared = prepareSmartSearchQuery(catQ);
+    if (prepared.tokens.length === 0) return availableCategories;
+    return availableCategories.filter((c) => matchesSmartSearch([c.category], prepared));
   }, [availableCategories, catQ]);
 
   const filteredBrands = useMemo(() => {
-    if (!brandQ) return availableBrands;
-    return availableBrands.filter((b) => b.brand.toLowerCase().includes(brandQ));
+    const prepared = prepareSmartSearchQuery(brandQ);
+    if (prepared.tokens.length === 0) return availableBrands;
+    return availableBrands.filter((b) => matchesSmartSearch([b.brand], prepared));
   }, [availableBrands, brandQ]);
 
   // CATEGORY SELECTION STATE & HELPERS

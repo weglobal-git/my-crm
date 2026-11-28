@@ -4,6 +4,7 @@ import { useState, useMemo, useCallback, forwardRef, useImperativeHandle, useEff
 import { useSWRConfig } from "swr";
 import { OpportunityWithRelations } from "./KanbanCard";
 import { updateOpportunity } from "@/lib/actions/opportunity";
+import type { DealProgressResponse } from "@/lib/actions/progress-flow";
 import { useDialog } from "@/providers/DialogProvider";
 import {
   DollarSign,
@@ -133,6 +134,15 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
 
   const handleSave = useCallback(async () => {
     const previousFormData = { ...formData };
+    const cleanReserveId = formData.reserveId.trim() || null;
+    const cleanInvoiceId = formData.invoiceId.trim() || null;
+    const loadingDateChanged = formData.goodsLoadingDate !== initialFormData.goodsLoadingDate;
+    const nextLoadingDateObj = loadingDateChanged
+      ? formData.goodsLoadingDate
+        ? new Date(`${formData.goodsLoadingDate}T00:00:00+07:00`)
+        : null
+      : undefined;
+
     const updatedPayload = {
       value: formData.value !== "" ? parseFloat(formData.value.toString()) : null,
       currency: formData.currency,
@@ -141,13 +151,71 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
             goodsReadyDate: formData.goodsReadyDate ? new Date(`${formData.goodsReadyDate}T00:00:00+07:00`) : null,
           }
         : {}),
-      ...(formData.goodsLoadingDate !== initialFormData.goodsLoadingDate
+      ...(loadingDateChanged
         ? {
-            goodsLoadingDate: formData.goodsLoadingDate ? new Date(`${formData.goodsLoadingDate}T00:00:00+07:00`) : null,
+            goodsLoadingDate: nextLoadingDateObj,
           }
         : {}),
-      reserveId: formData.reserveId || null,
-      invoiceId: formData.invoiceId || null,
+      reserveId: cleanReserveId,
+      invoiceId: cleanInvoiceId,
+    };
+
+    const syncProgressFlowCache = (patch: {
+      reserveId: string | null;
+      invoiceId: string | null;
+      goodsLoadingDate?: Date | string | null;
+      goodsLoadingDateStr?: string | null;
+    }) => {
+      void mutate(
+        ["deal-progress-flow", deal.id],
+        (current: DealProgressResponse | undefined) => {
+          if (!current) return current;
+          const nextIso =
+            patch.goodsLoadingDate !== undefined
+              ? patch.goodsLoadingDate
+                ? new Date(patch.goodsLoadingDate).toISOString()
+                : null
+              : current.flow?.goodsLoadingDate ?? null;
+
+          return {
+            ...current,
+            opportunityReserveId: patch.reserveId,
+            opportunityInvoiceId: patch.invoiceId,
+            flow: current.flow
+              ? {
+                  ...current.flow,
+                  opportunityReserveId: patch.reserveId,
+                  opportunityInvoiceId: patch.invoiceId,
+                  goodsLoadingDate: nextIso,
+                  steps:
+                    current.flow.status === "ACTIVE"
+                      ? current.flow.steps.map((step) => {
+                          if (step.config.kind !== "RESERVE_BOOKING") return step;
+                          const prevDesired = step.data.desiredLoadingMonth ?? null;
+                          const shouldSyncDesired =
+                            patch.goodsLoadingDateStr !== undefined &&
+                            (step.status !== "COMPLETED" ||
+                              !prevDesired ||
+                              /^\d{4}-\d{2}-\d{2}$/.test(prevDesired));
+                          return {
+                            ...step,
+                            data: {
+                              ...step.data,
+                              reserveId: patch.reserveId,
+                              invoiceId: patch.invoiceId,
+                              ...(shouldSyncDesired
+                                ? { desiredLoadingMonth: patch.goodsLoadingDateStr }
+                                : {}),
+                            },
+                          };
+                        })
+                      : current.flow.steps,
+                }
+              : null,
+          };
+        },
+        { revalidate: false }
+      );
     };
 
     const acknowledgedNow =
@@ -172,6 +240,17 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
       false
     );
 
+    syncProgressFlowCache({
+      reserveId: cleanReserveId,
+      invoiceId: cleanInvoiceId,
+      ...(loadingDateChanged
+        ? {
+            goodsLoadingDate: nextLoadingDateObj,
+            goodsLoadingDateStr: formData.goodsLoadingDate || null,
+          }
+        : {}),
+    });
+
     toast({
       title: "Saved",
       description: "Sale deal information updated.",
@@ -189,6 +268,18 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
         },
         false
       );
+      syncProgressFlowCache({
+        reserveId: updatedDeal.reserveId ?? null,
+        invoiceId: updatedDeal.invoiceId ?? null,
+        ...(loadingDateChanged
+          ? {
+              goodsLoadingDate: updatedDeal.goodsLoadingDate ?? null,
+              goodsLoadingDateStr: updatedDeal.goodsLoadingDate
+                ? toInputDate(updatedDeal.goodsLoadingDate)
+                : null,
+            }
+          : {}),
+      });
     } catch (error: unknown) {
       setFormData(previousFormData);
       void mutate(
@@ -199,6 +290,16 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
         },
         false
       );
+      syncProgressFlowCache({
+        reserveId: deal.reserveId ?? null,
+        invoiceId: deal.invoiceId ?? null,
+        ...(loadingDateChanged
+          ? {
+              goodsLoadingDate: deal.goodsLoadingDate ?? null,
+              goodsLoadingDateStr: toInputDate(deal.goodsLoadingDate) || null,
+            }
+          : {}),
+      });
       const message = error instanceof Error ? error.message : "Failed to save information.";
       toast({ title: "Error", description: message, type: "error" });
     } finally {

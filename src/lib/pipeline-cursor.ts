@@ -141,8 +141,8 @@ export async function getCompletedOpportunitiesCursorForActor(
   };
 
   const searchWhere = buildPipelineSearchWhere(searchQuery);
-  if (searchWhere.OR) {
-    whereClause.AND = [{ OR: searchWhere.OR }];
+  if (searchWhere.OR || searchWhere.AND) {
+    whereClause.AND = [searchWhere];
   }
 
   if (cursor) {

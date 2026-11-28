@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import useSWR from "swr";
 import {
+  AlertTriangle,
   Check,
   Copy,
   ExternalLink,
@@ -33,7 +34,7 @@ export function LineNotificationSettings() {
     isLoading,
   } = useSWR<MyLineIntegrationStatus>(
     "my-line-integration-status",
-    getMyLineIntegrationStatus,
+    () => getMyLineIntegrationStatus(),
     { revalidateOnFocus: true }
   );
 
@@ -66,14 +67,17 @@ export function LineNotificationSettings() {
     return () => clearInterval(timer);
   }, [activeExpiresAt, isLinked]);
 
-  // Bounded 4s check ONLY while waiting for the user to send their 6-digit code in LINE
+  // Fast DB-only 2.5s check ONLY while waiting for the user to send their 6-digit code in LINE
   useEffect(() => {
     if (!activeCode || isLinked || remainingSec <= 0) return;
     const poll = setInterval(() => {
       if (document.visibilityState === "visible") {
-        void mutate();
+        void mutate(
+          () => getMyLineIntegrationStatus({ skipExternalCheck: true }),
+          { revalidate: false }
+        );
       }
-    }, 4000);
+    }, 2500);
     return () => clearInterval(poll);
   }, [activeCode, isLinked, remainingSec, mutate]);
 
@@ -305,9 +309,40 @@ export function LineNotificationSettings() {
               </div>
             )}
 
+            {status?.tokenError && (
+              <div className="px-6 py-3.5 bg-red-950/40 border-b border-red-800/50 flex items-start gap-3">
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <div className="text-xs text-red-100/90 leading-relaxed space-y-1">
+                  <p className="font-semibold text-red-200">
+                    Invalid LINE_CHANNEL_ACCESS_TOKEN on this server
+                  </p>
+                  <p className="text-[11px] text-red-200/85">
+                    {status.tokenError}
+                  </p>
+                </div>
+              </div>
+            )}
+
             {/* When NOT Linked: Pairing Code Generation + Active Code Row */}
             {!isLinked ? (
               <>
+                {status?.isConfigured && status?.webhookActive === false && (
+                  <div className="px-6 py-3.5 bg-amber-950/35 border-b border-amber-700/40 flex items-start gap-3">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="text-xs text-amber-100/90 leading-relaxed space-y-1">
+                      <p className="font-semibold text-amber-200">
+                        LINE Webhook is currently OFF (Use webhook: Disabled)
+                      </p>
+                      <p className="text-[11px] text-amber-200/80">
+                        Pairing codes sent to <span className="font-mono">{botId}</span> will not reach SB CRM until an admin enables{" "}
+                        <strong className="text-amber-100">Use webhook</strong> in{" "}
+                        <strong className="text-amber-100">LINE Developers Console → Messaging API → Webhook settings</strong>{" "}
+                        and enables <strong className="text-amber-100">Webhooks</strong> in{" "}
+                        <strong className="text-amber-100">LINE Official Account Manager → Response settings</strong>.
+                      </p>
+                    </div>
+                  </div>
+                )}
                 <SettingsRow>
                   <div className="flex items-center justify-between gap-4 w-full py-1">
                     <div className="flex flex-col">

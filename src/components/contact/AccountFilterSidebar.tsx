@@ -4,6 +4,7 @@ import React, { useState, useMemo } from "react";
 import { Search, X, Check } from "lucide-react";
 import { ContactType } from "@prisma/client";
 import { normalizeCountryName } from "@/lib/data/countries";
+import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 
 interface AccountFilterSidebarProps {
   // Multi-select props (Primary)
@@ -105,9 +106,10 @@ export const AccountFilterSidebar = React.memo(function AccountFilterSidebar({
 
   // Filter countries by search query
   const filteredCountries = useMemo(() => {
-    if (!countryQ) return countryList;
-    return countryList.filter((c) => c.toLowerCase().includes(countryQ));
-  }, [countryList, countryQ]);
+    const prepared = prepareSmartSearchQuery(countrySearch);
+    if (prepared.tokens.length === 0) return countryList;
+    return countryList.filter((c) => matchesSmartSearch([c], prepared));
+  }, [countryList, countrySearch]);
 
   // ==========================================
   // TYPE SELECTION STATE & ACTIONS (Select All / Deselect)

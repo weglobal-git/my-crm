@@ -33,6 +33,7 @@ import { AddressAutocomplete } from "@/components/contact/AddressAutocomplete";
 import type { ParsedAddressResult } from "@/lib/actions/places";
 import { PhoneInputWithCountry } from "@/components/ui/PhoneInputWithCountry";
 import { EmailInput, isValidEmail } from "@/components/ui/EmailInput";
+import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 import useSWR, { preload, mutate as globalMutate } from "swr";
 import {
   getAccountOverviewKey,
@@ -1087,28 +1088,35 @@ export function EditAccountPanel({
 
   // Filtered account logs (loaded on-demand via SWR when System Log sub-tab is active)
   const accountLogs = companyLogsData || overview?.company?.logs || [];
-  const filteredAccountLogs = accountLogSearch.trim()
-    ? accountLogs.filter(
-        (l) =>
-          l.summary.toLowerCase().includes(accountLogSearch.toLowerCase()) ||
-          l.user?.name?.toLowerCase().includes(accountLogSearch.toLowerCase())
-      )
-    : accountLogs;
+  const preparedAccountLogQuery = useMemo(
+    () => prepareSmartSearchQuery(accountLogSearch),
+    [accountLogSearch]
+  );
+  const filteredAccountLogs =
+    preparedAccountLogQuery.tokens.length > 0
+      ? accountLogs.filter((l) =>
+          matchesSmartSearch([l.summary, l.user?.name], preparedAccountLogQuery)
+        )
+      : accountLogs;
 
   // Filtered contacts
   const filteredContacts = useMemo(() => {
     const list = overview?.contacts || [];
-    const q = personSearchQuery.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        (c.role && c.role.toLowerCase().includes(q)) ||
-        (c.contactDepartment && c.contactDepartment.toLowerCase().includes(q)) ||
-        (c.email && c.email.toLowerCase().includes(q)) ||
-        (c.phone && c.phone.includes(q)) ||
-        (Array.isArray(c.emails) && c.emails.some((em) => em.toLowerCase().includes(q))) ||
-        (Array.isArray(c.phones) && c.phones.some((ph) => ph.includes(q)))
+    const prepared = prepareSmartSearchQuery(personSearchQuery);
+    if (prepared.tokens.length === 0) return list;
+    return list.filter((c) =>
+      matchesSmartSearch(
+        [
+          c.name,
+          c.role,
+          c.contactDepartment,
+          c.email,
+          c.phone,
+          ...(Array.isArray(c.emails) ? c.emails : []),
+          ...(Array.isArray(c.phones) ? c.phones : []),
+        ],
+        prepared
+      )
     );
   }, [overview?.contacts, personSearchQuery]);
 

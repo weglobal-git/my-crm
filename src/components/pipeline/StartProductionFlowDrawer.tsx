@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import useSWR from "swr";
 import { getAllUsers } from "@/lib/actions/users";
+import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 import {
   isFactoryDepartmentName,
   isWarehouseDepartmentName,
@@ -101,7 +102,7 @@ export function StartProductionFlowDrawer({
   // Split users into Factory & Warehouse required groups (same visual layout as MemberSelectDrawer)
   const { factoryUsers, warehouseUsers, factoryCount, warehouseCount } =
     useMemo(() => {
-      const q = search.trim().toLowerCase();
+      const preparedQuery = prepareSmartSearchQuery(search);
       const fac: StartFlowUserItem[] = [];
       const wh: StartFlowUserItem[] = [];
       let facActive = 0;
@@ -120,10 +121,11 @@ export function StartProductionFlowDrawer({
         if (isWh && isAssigned) whActive++;
 
         const matchesSearch =
-          !q ||
-          (u.name?.toLowerCase().includes(q) ?? false) ||
-          (u.email?.toLowerCase().includes(q) ?? false) ||
-          depts.some((d) => d.name.toLowerCase().includes(q));
+          preparedQuery.tokens.length === 0 ||
+          matchesSmartSearch(
+            [u.name, u.email, ...depts.map((d) => d.name)],
+            preparedQuery
+          );
 
         if (!matchesSearch) continue;
         if (isFac) fac.push(u);

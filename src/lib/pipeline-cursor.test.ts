@@ -267,3 +267,27 @@ test('pipeline-cursor Finding 2 (Service Test): getCompletedOpportunitiesCursor 
     prisma.opportunity.findMany = originalFindMany;
   }
 });
+
+test('OperationsBoard client cursor does not use Node-only base64url Buffer encoding', async () => {
+  const { readFileSync } = await import('node:fs');
+  const opsSource = readFileSync(
+    new URL('../components/pipeline/OperationsBoard.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.doesNotMatch(opsSource, /toString\(\s*["']base64url["']\s*\)/);
+  assert.match(opsSource, /encodeCompletedCursorClient/);
+
+  // Verify browser btoa-style base64url output decodes identically to server encodeCompletedCursor
+  const raw = 'v1|2026-11-28T07:00:00.000Z|deal-browser-1';
+  const browserEncoded = Buffer.from(raw, 'utf8')
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+  assert.equal(browserEncoded, encodeCompletedCursor('2026-11-28T07:00:00.000Z', 'deal-browser-1'));
+  assert.deepEqual(decodeCompletedCursor(browserEncoded), {
+    version: 1,
+    closedAt: '2026-11-28T07:00:00.000Z',
+    id: 'deal-browser-1',
+  });
+});

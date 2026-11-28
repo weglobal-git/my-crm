@@ -20,6 +20,7 @@ import {
   type FilterAccountOption,
 } from "@/lib/dashboard/sales-overview";
 import type { PrintSections } from "./DashboardPrintReport";
+import { filterAndRankBySmartSearch } from "@/lib/smart-search";
 
 const MONTHS = [
   "January", "February", "March", "April", "May", "June",
@@ -170,10 +171,9 @@ export function DashboardFiltersDrawer({
 
   const filteredCountries = useMemo(() => {
     if (!countrySearch.trim()) return availableCountries;
-    const q = countrySearch.toLowerCase().trim();
-    return availableCountries.filter(
-      (c) => c.name.toLowerCase().includes(q) || c.code.toLowerCase().includes(q)
-    );
+    return filterAndRankBySmartSearch(availableCountries, countrySearch, (c) => ({
+      primary: [c.name, c.code],
+    }));
   }, [availableCountries, countrySearch]);
 
   const filteredAccounts = useMemo(() => {
@@ -185,12 +185,10 @@ export function DashboardFiltersDrawer({
       if (match.length > 0) list = match;
     }
     if (!accountSearch.trim()) return list;
-    const q = accountSearch.toLowerCase().trim();
-    return list.filter(
-      (a) =>
-        a.name.toLowerCase().includes(q) ||
-        (a.countryName && a.countryName.toLowerCase().includes(q))
-    );
+    return filterAndRankBySmartSearch(list, accountSearch, (a) => ({
+      primary: [a.name],
+      secondary: [a.countryName, a.countryCode],
+    }));
   }, [availableAccounts, tempCountry, accountSearch]);
 
   const handleApply = () => {

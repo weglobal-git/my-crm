@@ -1,6 +1,7 @@
 import { addBusinessDays } from '../business-days';
 import {
   getRoundBranch,
+  getStepColorTheme,
   type ProgressBoardBucket,
   type ProgressStepConfig,
   type ProgressStepData,
@@ -39,6 +40,60 @@ export interface FlowSummarySnapshot {
   progressSlaDueAt: Date | null;
 }
 
+export interface DealOwnershipContext {
+  ownerId: string | null;
+  ownerDepartmentIds?: readonly string[];
+  ownerDepartmentNames?: readonly string[];
+}
+
+/**
+ * Returns true if the step belongs to the Sale / Export side of the Production Flow
+ * (e.g. Stage 1 Reserve Booking, Stage 4 Sale Confirm Loading), rather than Ops (Warehouse/Factory).
+ */
+export function isSaleFlowStep(
+  step: Pick<EngineStepLike, 'code' | 'ownerDepartmentName'> & {
+    config?: { kind?: ProgressStepConfig['kind'] } | null;
+  }
+): boolean {
+  return getStepColorTheme(step) === 'SALE';
+}
+
+/**
+ * Hybrid Ownership Policy for Sale/Export Production Flow authority:
+ * - ADMIN: always allowed
+ * - Card Owner (`dealOwner.ownerId === actor.id`): allowed
+ * - MANAGEMENT in the same department as the Card Owner: allowed (backup/oversight)
+ * - Non-owner GENERAL teammates (even in the same Sale/Export dept): denied (read-only)
+ */
+export function canActorManageDealSaleFlow(
+  actor: FlowActor,
+  dealOwner: DealOwnershipContext
+): boolean {
+  if (actor.role === 'ADMIN') return true;
+  if (dealOwner.ownerId && actor.id && dealOwner.ownerId === actor.id) {
+    return true;
+  }
+  if (actor.role === 'MANAGEMENT') {
+    const ownerIds = dealOwner.ownerDepartmentIds || [];
+    if (
+      ownerIds.length > 0 &&
+      actor.departmentIds.some((id) => ownerIds.includes(id))
+    ) {
+      return true;
+    }
+    const ownerNames = (dealOwner.ownerDepartmentNames || []).map((n) =>
+      n.trim().toLowerCase()
+    );
+    if (
+      ownerNames.length > 0 &&
+      actor.departments.some((d) => ownerNames.includes(d.trim().toLowerCase()))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Checks whether an actor belongs to a step's owner department (or is ADMIN).
  */
@@ -58,6 +113,27 @@ export function canActorEditStepOwner(
     return true;
   }
   return false;
+}
+
+/**
+ * Full step-edit authorization applying the Hybrid Ownership Policy:
+ * - Ops steps (Warehouse / Factory): department-scoped so Ops teammates can cover for each other.
+ * - Sale / Export steps (Stage 1, Stage 4, etc.): require BOTH step department match AND
+ *   Sale Flow authority (Card Owner, same-department MANAGEMENT, or ADMIN).
+ */
+export function canActorEditProgressStep(
+  actor: FlowActor,
+  step: Pick<EngineStepLike, 'code' | 'ownerDepartmentId' | 'ownerDepartmentName'> & {
+    config?: { kind?: ProgressStepConfig['kind'] } | null;
+  },
+  dealOwner?: DealOwnershipContext | null
+): boolean {
+  if (actor.role === 'ADMIN') return true;
+  if (!canActorEditStepOwner(actor, step)) return false;
+  if (dealOwner && isSaleFlowStep(step)) {
+    return canActorManageDealSaleFlow(actor, dealOwner);
+  }
+  return true;
 }
 
 /**
@@ -291,6 +367,11 @@ export function summarizeFlowProgress(steps: readonly EngineStepLike[]): FlowSum
 }
 
 export interface BoardTurnCheckDeal {
+  ownerId?: string | null;
+  owner?: {
+    id?: string | null;
+    departments?: ReadonlyArray<{ id?: string; name: string }> | null;
+  } | null;
   progressBoardBucket?: string | null;
   progressCurrentStepTitle?: string | null;
   progressFlow?: {
@@ -307,14 +388,16 @@ export interface BoardTurnCheckDeal {
 
 /**
  * Pure predicate used by OperationsBoard to highlight ONLY rows currently waiting
- * on one of the viewing user's own department(s).
+ * on one of the viewing user's own department(s) (and for Sale steps, only when
+ * the viewer actually has Sale Flow authority on the deal when `viewer` is supplied).
  * Intentionally matches strictly by department (never admin-wildcard) so users only
  * see rows that are genuinely their department's turn to act.
  */
 export function isDealWaitingForDepartments(
   deal: BoardTurnCheckDeal,
   userDeptIds: readonly string[],
-  userDeptNames: readonly string[]
+  userDeptNames: readonly string[],
+  viewer?: { id?: string | null; role?: string | null }
 ): boolean {
   const flow = deal.progressFlow;
   if (!flow || !Array.isArray(flow.steps) || flow.steps.length === 0) {
@@ -328,10 +411,41 @@ export function isDealWaitingForDepartments(
   }
 
   const deptOnlyActor: FlowActor = {
-    id: 'board-viewer',
+    id: viewer?.id || 'board-viewer',
     role: 'GENERAL',
     departmentIds: [...userDeptIds],
     departments: [...userDeptNames],
+  };
+
+  const canActOnSaleStep = (): boolean => {
+    if (!viewer?.id) return true;
+    const ownerId = deal.ownerId ?? deal.owner?.id ?? null;
+    if (!ownerId) return true;
+    const viewerRole = viewer.role || 'GENERAL';
+    if (viewerRole === 'ADMIN') return true;
+    if (viewerRole === 'MANAGEMENT') {
+      const ownerDepts = deal.owner?.departments;
+      if (!ownerDepts || ownerDepts.length === 0) {
+        // Fallback when board DTO omits owner.departments: department check on the Sale step already matched.
+        return true;
+      }
+      return canActorManageDealSaleFlow(
+        {
+          id: viewer.id,
+          role: 'MANAGEMENT',
+          departmentIds: [...userDeptIds],
+          departments: [...userDeptNames],
+        },
+        {
+          ownerId,
+          ownerDepartmentIds: ownerDepts
+            .map((d) => d.id)
+            .filter((id): id is string => Boolean(id)),
+          ownerDepartmentNames: ownerDepts.map((d) => d.name),
+        }
+      );
+    }
+    return ownerId === viewer.id;
   };
 
   const sorted = [...flow.steps].sort((a, b) => a.order - b.order);
@@ -341,11 +455,21 @@ export function isDealWaitingForDepartments(
     (s) => !s.isOptional && (s.status === 'ACTIVE' || s.status === 'PENDING')
   );
   if (activeMandatory) {
-    return actorMatchesDepartment(
+    const deptMatches = actorMatchesDepartment(
       deptOnlyActor,
       activeMandatory.ownerDepartment?.id ?? null,
       activeMandatory.ownerDepartment?.name ?? null
     );
+    if (!deptMatches) return false;
+    if (
+      isSaleFlowStep({
+        code: activeMandatory.code,
+        ownerDepartmentName: activeMandatory.ownerDepartment?.name ?? null,
+      })
+    ) {
+      return canActOnSaleStep();
+    }
+    return true;
   }
 
   // 2. All mandatory steps done — check if an unresolved post-confirmation change round is open
@@ -356,11 +480,12 @@ export function isDealWaitingForDepartments(
       const saleStep =
         sorted.find((s) => s.code === 'SALE_CONFIRM_LOADING') ||
         sorted.find((s) => s.code === 'RESERVE_BOOKING');
-      return actorMatchesDepartment(
+      const deptMatches = actorMatchesDepartment(
         deptOnlyActor,
         saleStep?.ownerDepartment?.id ?? null,
         saleStep?.ownerDepartment?.name ?? 'Export'
       );
+      return deptMatches && canActOnSaleStep();
     }
 
     // Customer Postpone (waiting for Factory/Warehouse ack) or Factory Delay Pending (waiting for Factory/Warehouse confirm)

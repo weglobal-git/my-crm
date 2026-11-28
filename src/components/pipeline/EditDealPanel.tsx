@@ -322,6 +322,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   const canManageProductionFlow = Boolean(
     dealType === "SALES_DEAL" &&
       deal.status === "OPEN" &&
+      (isOwner || isAdmin || isManagerOfOwner) &&
       (canUseSalesDeal || isAdmin)
   );
 
@@ -964,6 +965,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           isOptional: boolean;
           slaDueAt: string | null;
           completedAt: string | null;
+          dataJson?: unknown;
           ownerDepartment: { id: string; name: string } | null;
         }>;
       };
@@ -978,8 +980,11 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       likes?: { userId: string; userName: string | null }[];
       requiresRefetch?: boolean;
       reserveId?: string | null;
+      invoiceId?: string | null;
+      goodsLoadingDate?: string | null;
       factoryConfirmedReadyDate?: string | null;
       factoryReadyDateAcknowledgedAt?: string | null;
+      deal?: Partial<OpportunityWithRelations>;
     }) => {
       console.log(`[PANEL-PUSHER] Received event: action="${data?.action}" dealId="${data?.dealId}" (current deal.id="${deal.id}")`);
       if (data?.dealId === deal.id) {
@@ -1049,11 +1054,20 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                                   status: s.status as "LOCKED" | "ACTIVE" | "PENDING" | "COMPLETED" | "SKIPPED",
                                   slaDueAt: s.slaDueAt ? new Date(s.slaDueAt) : null,
                                   completedAt: s.completedAt ? new Date(s.completedAt) : null,
+                                  dataJson: (s.dataJson ?? null) as never,
                                 })),
                               },
                             }
                           : {}),
                         ...(data.reserveId !== undefined ? { reserveId: data.reserveId } : {}),
+                        ...(data.invoiceId !== undefined ? { invoiceId: data.invoiceId } : {}),
+                        ...(data.goodsLoadingDate !== undefined
+                          ? {
+                              goodsLoadingDate: data.goodsLoadingDate
+                                ? new Date(data.goodsLoadingDate)
+                                : null,
+                            }
+                          : {}),
                         ...(data.factoryConfirmedReadyDate !== undefined
                           ? {
                               factoryConfirmedReadyDate: data.factoryConfirmedReadyDate
@@ -1200,6 +1214,65 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
             },
             { revalidate: false }
           );
+          if (data.deal) {
+            const incomingDeal = data.deal;
+            void mutate(
+              ['deal-progress-flow', deal.id],
+              (current: Awaited<ReturnType<typeof getDealProgressFlow>> | undefined) => {
+                if (!current) return current;
+                const nextReserveId =
+                  incomingDeal.reserveId !== undefined
+                    ? (incomingDeal.reserveId ?? null)
+                    : current.opportunityReserveId;
+                const nextInvoiceId =
+                  incomingDeal.invoiceId !== undefined
+                    ? (incomingDeal.invoiceId ?? null)
+                    : current.opportunityInvoiceId;
+                const nextLoadingIso =
+                  incomingDeal.goodsLoadingDate !== undefined
+                    ? incomingDeal.goodsLoadingDate
+                      ? new Date(incomingDeal.goodsLoadingDate).toISOString()
+                      : null
+                    : current.flow?.goodsLoadingDate ?? null;
+                const nextReadyIso =
+                  incomingDeal.goodsReadyDate !== undefined
+                    ? incomingDeal.goodsReadyDate
+                      ? new Date(incomingDeal.goodsReadyDate).toISOString()
+                      : null
+                    : current.flow?.goodsReadyDate ?? null;
+                return {
+                  ...current,
+                  opportunityReserveId: nextReserveId,
+                  opportunityInvoiceId: nextInvoiceId,
+                  flow: current.flow
+                    ? {
+                        ...current.flow,
+                        opportunityReserveId: nextReserveId,
+                        opportunityInvoiceId: nextInvoiceId,
+                        goodsReadyDate: nextReadyIso,
+                        goodsLoadingDate: nextLoadingIso,
+                        steps:
+                          current.flow.status === 'ACTIVE'
+                            ? current.flow.steps.map((step) =>
+                                step.config.kind === 'RESERVE_BOOKING'
+                                  ? {
+                                      ...step,
+                                      data: {
+                                        ...step.data,
+                                        reserveId: nextReserveId,
+                                        invoiceId: nextInvoiceId,
+                                      },
+                                    }
+                                  : step
+                              )
+                            : current.flow.steps,
+                      }
+                    : null,
+                };
+              },
+              { revalidate: false }
+            );
+          }
         }
       }
     };
@@ -2178,6 +2251,10 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                             isOptional: s.isOptional,
                             slaDueAt: s.slaDueAt ? new Date(s.slaDueAt) : null,
                             completedAt: s.completedAt ? new Date(s.completedAt) : null,
+                            dataJson:
+                              s.code === "WAREHOUSE_PLAN"
+                                ? { codeName: s.data?.codeName ?? null }
+                                : null,
                             ownerDepartment: s.ownerDepartmentId
                               ? { id: s.ownerDepartmentId, name: s.ownerDepartmentName || '' }
                               : null,

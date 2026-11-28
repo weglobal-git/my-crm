@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect } from "react";
 import { Search, ChevronDown, Check, X, Plus } from "lucide-react";
+import { filterAndRankBySmartSearch } from "@/lib/smart-search";
 
 export interface Option {
   label: string;
@@ -44,13 +45,10 @@ export function SearchableSelect({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  const filteredOptions = options.filter((opt) => {
-    const q = search.toLowerCase().trim();
-    if (!q) return true;
-    const matchLabel = opt.label.toLowerCase().includes(q);
-    const matchTerms = opt.searchTerms ? opt.searchTerms.toLowerCase().includes(q) : false;
-    return matchLabel || matchTerms;
-  });
+  const filteredOptions = filterAndRankBySmartSearch(options, search, (opt) => ({
+    primary: [opt.label],
+    secondary: [opt.searchTerms],
+  }));
 
   const selectedOption = options.find((opt) => opt.value === value);
 

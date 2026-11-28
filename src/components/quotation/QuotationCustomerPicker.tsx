@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { QuotationCustomerOptionDTO } from "@/lib/quotation/quotation-dto";
 import { FlatSelect } from "@/components/ui/FormControls";
+import { filterAndRankBySmartSearch } from "@/lib/smart-search";
 
 interface QuotationCustomerPickerProps {
   customers: QuotationCustomerOptionDTO[];
@@ -99,24 +100,16 @@ export function QuotationCustomerPicker({
   }, [isOpen]);
 
   const filteredCustomers = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return customers.slice(0, 60);
-    return customers
-      .filter((c) => {
-        const display = (c.displayName || "").toLowerCase();
-        const name = (c.name || "").toLowerCase();
-        const country = (c.country || "").toLowerCase();
-        const contactMatch = c.contacts.some((ct) =>
-          ct.name.toLowerCase().includes(q)
-        );
-        return (
-          display.includes(q) ||
-          name.includes(q) ||
-          country.includes(q) ||
-          contactMatch
-        );
-      })
-      .slice(0, 60);
+    if (!search.trim()) return customers.slice(0, 60);
+    return filterAndRankBySmartSearch(
+      customers,
+      search,
+      (c) => ({
+        primary: [c.displayName, c.name],
+        secondary: [c.country, ...c.contacts.map((ct) => ct.name)],
+      }),
+      { limit: 60 }
+    );
   }, [customers, search]);
 
   const recentCustomers = useMemo(

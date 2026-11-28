@@ -4,6 +4,7 @@ import prisma from "@/lib/prisma";
 import {
   buildProductionFlowFlexMessage,
   buildTestLineFlexMessage,
+  getLineTokenValidationError,
   inferProductionFlowTone,
   type ProductionFlowLineTone,
 } from "@/lib/line/line-flex";
@@ -11,20 +12,28 @@ import {
 const LINE_API_BASE = "https://api.line.me/v2/bot";
 const DEFAULT_APP_PUBLIC_URL = "https://my-crm-tau-seven.vercel.app";
 
+let cachedWebhookStatus: {
+  checkedAt: number;
+  result: { ok: boolean; endpoint?: string | null; active?: boolean | null; error?: string };
+} | null = null;
+
 export function getLineConfig() {
   return {
-    channelId: process.env.LINE_CHANNEL_ID || "",
-    channelSecret: process.env.LINE_CHANNEL_SECRET || "",
-    channelAccessToken: process.env.LINE_CHANNEL_ACCESS_TOKEN || "",
-    botBasicId:
+    channelId: (process.env.LINE_CHANNEL_ID || "").trim(),
+    channelSecret: (process.env.LINE_CHANNEL_SECRET || "").trim(),
+    channelAccessToken: (process.env.LINE_CHANNEL_ACCESS_TOKEN || "").trim(),
+    botBasicId: (
       process.env.LINE_BOT_BASIC_ID ||
       process.env.NEXT_PUBLIC_LINE_BOT_BASIC_ID ||
-      "@694nilze",
+      "@694nilze"
+    ).trim(),
     appPublicUrl: (
       process.env.APP_PUBLIC_URL ||
       process.env.NEXT_PUBLIC_APP_URL ||
       DEFAULT_APP_PUBLIC_URL
-    ).replace(/\/+$/, ""),
+    )
+      .trim()
+      .replace(/\/+$/, ""),
   };
 }
 
@@ -33,17 +42,23 @@ export function isLineMessagingConfigured(): boolean {
   return Boolean(cfg.channelAccessToken && cfg.channelSecret);
 }
 
+export function getLineAccessTokenError(): string | null {
+  const { channelAccessToken } = getLineConfig();
+  return getLineTokenValidationError(channelAccessToken);
+}
+
 async function callLineApi(
   path: string,
-  options: { method: "GET" | "POST"; body?: unknown }
+  options: { method: "GET" | "POST"; body?: unknown; timeoutMs?: number }
 ): Promise<{ ok: boolean; status: number; data?: unknown; error?: string }> {
   const { channelAccessToken } = getLineConfig();
-  if (!channelAccessToken) {
-    return { ok: false, status: 0, error: "LINE_CHANNEL_ACCESS_TOKEN is not set" };
+  const tokenErr = getLineTokenValidationError(channelAccessToken);
+  if (tokenErr) {
+    return { ok: false, status: 0, error: tokenErr };
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
+  const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 8000);
 
   try {
     const res = await fetch(`${LINE_API_BASE}${path}`, {
@@ -111,7 +126,43 @@ export async function getLineBotInfo(): Promise<{
 }
 
 /**
- * Fetches a linked user's LINE display name (zero quota cost).
+ * Checks the configured LINE Messaging API webhook endpoint & active toggle (zero quota cost).
+ * Cached in-memory for 30s so polling /profile never adds repeated external network latency.
+ */
+export async function getLineWebhookStatus(forceRefresh = false): Promise<{
+  ok: boolean;
+  endpoint?: string | null;
+  active?: boolean | null;
+  error?: string;
+}> {
+  const now = Date.now();
+  if (!forceRefresh && cachedWebhookStatus && now - cachedWebhookStatus.checkedAt < 30_000) {
+    return cachedWebhookStatus.result;
+  }
+  const res = await callLineApi("/channel/webhook/endpoint", {
+    method: "GET",
+    timeoutMs: 4000,
+  });
+  if (!res.ok) {
+    const failed = { ok: false, error: res.error };
+    cachedWebhookStatus = { checkedAt: now, result: failed };
+    return failed;
+  }
+  const data = (res.data || {}) as {
+    endpoint?: string;
+    active?: boolean;
+  };
+  const result = {
+    ok: true,
+    endpoint: data.endpoint ?? null,
+    active: typeof data.active === "boolean" ? data.active : null,
+  };
+  cachedWebhookStatus = { checkedAt: now, result };
+  return result;
+}
+
+/**
+ * Fetches a linked user's LINE display name (zero quota cost, fast 3s timeout).
  */
 export async function getLineUserProfile(
   lineUserId: string
@@ -119,6 +170,7 @@ export async function getLineUserProfile(
   if (!lineUserId) return { displayName: null };
   const res = await callLineApi(`/profile/${encodeURIComponent(lineUserId)}`, {
     method: "GET",
+    timeoutMs: 3000,
   });
   if (!res.ok) return { displayName: null };
   const data = (res.data || {}) as { displayName?: string };
@@ -208,7 +260,9 @@ export async function sendProductionFlowLineNotifications(params: {
   opportunityId: string;
   dealTopic: string;
   companyName?: string | null;
+  codeName?: string | null;
   reserveId?: string | null;
+  invoiceId?: string | null;
   actorName?: string | null;
   type: "PROGRESS_HANDOFF" | "PROGRESS_DATE_CONFIRMED";
   title: string;
@@ -243,7 +297,9 @@ export async function sendProductionFlowLineNotifications(params: {
       opportunityId: params.opportunityId,
       dealTopic: params.dealTopic,
       companyName: params.companyName,
+      codeName: params.codeName,
       reserveId: params.reserveId,
+      invoiceId: params.invoiceId,
       actorName: params.actorName,
       title: params.title,
       message: params.message,

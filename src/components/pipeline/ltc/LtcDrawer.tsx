@@ -19,6 +19,7 @@ import { LtcSummaryResult } from "./ltc-types";
 import { LtcAccountRow } from "./LtcAccountRow";
 import { useDialog } from "@/providers/DialogProvider";
 import { PipelineStage } from "@prisma/client";
+import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 
 interface LtcDrawerProps {
   isOpen: boolean;
@@ -105,21 +106,19 @@ export function LtcDrawer({
   // Filter accounts by search query
   const filteredAccounts = useMemo(() => {
     if (!ltcData?.accounts) return [];
-    if (!searchQuery.trim()) return ltcData.accounts;
+    const prepared = prepareSmartSearchQuery(searchQuery);
+    if (prepared.tokens.length === 0) return ltcData.accounts;
 
-    const q = searchQuery.toLowerCase().trim();
-    return ltcData.accounts.filter((acc) => {
-      const matchCompany =
-        acc.name.toLowerCase().includes(q) ||
-        (acc.displayName && acc.displayName.toLowerCase().includes(q));
-      const matchContact = acc.contacts.some(
-        (c) =>
-          c.name.toLowerCase().includes(q) ||
-          (c.phone && c.phone.includes(q)) ||
-          (c.email && c.email.toLowerCase().includes(q))
-      );
-      return matchCompany || matchContact;
-    });
+    return ltcData.accounts.filter((acc) =>
+      matchesSmartSearch(
+        [
+          acc.displayName,
+          acc.name,
+          ...acc.contacts.flatMap((c) => [c.name, c.phone, c.email]),
+        ],
+        prepared
+      )
+    );
   }, [ltcData?.accounts, searchQuery]);
 
   // Handle Unqualify Action

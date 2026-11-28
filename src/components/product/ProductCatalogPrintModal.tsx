@@ -33,6 +33,10 @@ import {
   Loader2,
   History,
   CopyPlus,
+  Plus,
+  Minus,
+  Link2,
+  ExternalLink,
 } from "lucide-react";
 import {
   ProductListItemDTO,
@@ -117,6 +121,15 @@ const formatDimension = (dim?: string | null): string => {
   const trimmed = dim.trim();
   if (trimmed.toLowerCase().endsWith("cm")) return trimmed;
   return `${trimmed} cm`;
+};
+
+const resolveCatalogProductUrl = (websiteUrl?: string | null): string | null => {
+  if (!websiteUrl) return null;
+  const cleaned = websiteUrl.replace(/(?:^|#|\?)gw=\d+(?:\.\d+)?/gi, "").trim();
+  if (!cleaned) return null;
+  if (/^https?:\/\//i.test(cleaned)) return cleaned;
+  if (/^www\./i.test(cleaned)) return `https://${cleaned}`;
+  return null;
 };
 
 interface ModernToggleRowProps {
@@ -276,12 +289,39 @@ export function ProductCatalogPrintModal({
   const currentUserId = session?.user?.id || "";
   const currentUserRole = (session?.user as { role?: string } | undefined)?.role || "";
 
-  // Direct selected products passed from the main product list
-  const [dynamicCatalogProducts, setDynamicCatalogProducts] = useState<ProductListItemDTO[]>([]);
-  const effectiveSelectedProducts = useMemo(
-    () => (selectedProducts.length > 0 ? selectedProducts : dynamicCatalogProducts),
-    [selectedProducts, dynamicCatalogProducts]
+  // Editable Catalog product list (initialized from caller's selectedProducts; supports +/- add/remove)
+  const [catalogProducts, setCatalogProducts] = useState<ProductListItemDTO[]>(
+    () => selectedProducts
   );
+  const [hasCustomizedCatalog, setHasCustomizedCatalog] = useState(false);
+  const [fetchedMasterProducts, setFetchedMasterProducts] = useState<ProductListItemDTO[]>([]);
+  const [isLoadingMasterProducts, setIsLoadingMasterProducts] = useState(false);
+  const [isCatalogPickerOpen, setIsCatalogPickerOpen] = useState(false);
+  const masterFetchPromiseRef = useRef<Promise<ProductListItemDTO[]> | null>(null);
+
+  const selectedPropIdsKey = useMemo(
+    () => selectedProducts.map((p) => p.id).join(","),
+    [selectedProducts]
+  );
+  const selectedProductsPropRef = useRef(selectedProducts);
+  selectedProductsPropRef.current = selectedProducts;
+
+  useEffect(() => {
+    if (hasCustomizedCatalog) return;
+    const incoming = selectedProductsPropRef.current;
+    if (incoming.length === 0) return;
+    setCatalogProducts((prev) => {
+      if (
+        prev.length === incoming.length &&
+        prev.every((item, idx) => item.id === incoming[idx]?.id)
+      ) {
+        return prev;
+      }
+      return incoming;
+    });
+  }, [selectedPropIdsKey, hasCustomizedCatalog]);
+
+  const effectiveSelectedProducts = catalogProducts;
 
   // Document Mode: Catalog vs Formal Quotation (and Builder vs History inside Quotation)
   const [docMode, setDocMode] = useState<"catalog" | "quotation">(
@@ -332,6 +372,7 @@ export function ProductCatalogPrintModal({
 
   // Specification Filters (Toggles)
   const [showImage, setShowImage] = useState(true);
+  const [showClickImageLink, setShowClickImageLink] = useState(true);
   const [showType, setShowType] = useState(true);
   const [showTopSell, setShowTopSell] = useState(true);
   const [showFormulas, setShowFormulas] = useState(true);
@@ -435,26 +476,66 @@ export function ProductCatalogPrintModal({
     onQuotationSaved: handleQuotationSaved,
   });
 
-  // Update dynamicCatalogProducts only when the resolved product ID sequence actually changes
-  const setDynamicCatalogProductsIfChanged = useCallback(
-    (next: ProductListItemDTO[]) => {
-      setDynamicCatalogProducts((prev) => {
-        if (
-          prev.length === next.length &&
-          prev.every((item, idx) => item.id === next[idx]?.id)
-        ) {
-          return prev;
-        }
-        return next;
+  // StrictMode-safe lazy loader for full Master FG catalog (used by Catalog Picker & Load All)
+  const ensureMasterCatalogProducts = useCallback(async (): Promise<ProductListItemDTO[]> => {
+    if (allProducts.length > 0) return allProducts;
+    if (fetchedMasterProducts.length > 0) return fetchedMasterProducts;
+    if (masterFetchPromiseRef.current) return masterFetchPromiseRef.current;
+
+    setIsLoadingMasterProducts(true);
+    const promise = getProductsWithFilters({ status: "AVAILABLE", pageSize: 300 })
+      .then((res) => {
+        const list = res?.products || [];
+        setFetchedMasterProducts(list);
+        return list;
+      })
+      .catch((err) => {
+        console.error("Failed to load active catalog on demand:", err);
+        return [] as ProductListItemDTO[];
+      })
+      .finally(() => {
+        masterFetchPromiseRef.current = null;
+        setIsLoadingMasterProducts(false);
       });
-    },
-    []
+
+    masterFetchPromiseRef.current = promise;
+    return promise;
+  }, [allProducts, fetchedMasterProducts]);
+
+  // Pre-warm Master FG list in background when opened from /pipeline with no preselected products
+  useEffect(() => {
+    if (!isOpen || docMode !== "catalog") return;
+    if (allProducts.length === 0 && fetchedMasterProducts.length === 0) {
+      void ensureMasterCatalogProducts();
+    }
+  }, [isOpen, docMode, allProducts.length, fetchedMasterProducts.length, ensureMasterCatalogProducts]);
+
+  // Master product list available inside the Catalog Product Picker
+  const catalogPickerProducts = useMemo(() => {
+    const map = new Map<string, ProductListItemDTO>();
+    allProducts.forEach((p) => map.set(p.id, p));
+    fetchedMasterProducts.forEach((p) => {
+      if (!map.has(p.id)) map.set(p.id, p);
+    });
+    quotationComposer.availableFgProducts.forEach((p) => {
+      if (!map.has(p.id)) map.set(p.id, p);
+    });
+    catalogProducts.forEach((p) => {
+      if (!map.has(p.id)) map.set(p.id, p);
+    });
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [allProducts, fetchedMasterProducts, quotationComposer.availableFgProducts, catalogProducts]);
+
+  const existingCatalogProductIds = useMemo(
+    () => new Set(catalogProducts.map((p) => p.id)),
+    [catalogProducts]
   );
 
-  // When opened with no preselected products (e.g. blank Quotation or /pipeline), populate Catalog mode on demand
-  const catalogFallbackLoadedRef = useRef(false);
+  // If user switches from Quotation (with FG items) into an uncustomized empty Catalog, sync those FG items once
   useEffect(() => {
-    if (!isOpen || selectedProducts.length > 0 || docMode !== "catalog") return;
+    if (!isOpen || docMode !== "catalog" || hasCustomizedCatalog || catalogProducts.length > 0) {
+      return;
+    }
     const fgIds = Array.from(
       new Set(
         quotationComposer.documentData.rows
@@ -462,47 +543,72 @@ export function ProductCatalogPrintModal({
           .map((r) => r.productId as string)
       )
     );
-    if (fgIds.length > 0) {
-      const byId = new Map(quotationComposer.availableFgProducts.map((p) => [p.id, p]));
-      const resolved = fgIds
-        .map((id) => byId.get(id))
-        .filter((p): p is ProductListItemDTO => Boolean(p));
-      if (resolved.length > 0) {
-        setDynamicCatalogProductsIfChanged(resolved);
-        return;
-      }
+    if (fgIds.length === 0) return;
+    const byId = new Map(catalogPickerProducts.map((p) => [p.id, p]));
+    const resolved = fgIds
+      .map((id) => byId.get(id))
+      .filter((p): p is ProductListItemDTO => Boolean(p));
+    if (resolved.length > 0) {
+      setCatalogProducts(resolved);
     }
-    if (quotationComposer.availableFgProducts.length > 0) {
-      setDynamicCatalogProductsIfChanged(quotationComposer.availableFgProducts);
-      return;
-    }
-    if (catalogFallbackLoadedRef.current) return;
-    catalogFallbackLoadedRef.current = true;
-    let active = true;
-    setIsLoading(true);
-    getProductsWithFilters({ status: "AVAILABLE", pageSize: 300 })
-      .then((res) => {
-        if (active && res?.products?.length) {
-          setDynamicCatalogProductsIfChanged(res.products);
-        }
-      })
-      .catch((err) => {
-        console.error("Failed to load active catalog on demand:", err);
-      })
-      .finally(() => {
-        if (active) setIsLoading(false);
-      });
-    return () => {
-      active = false;
-    };
   }, [
     isOpen,
-    selectedProducts.length,
     docMode,
+    hasCustomizedCatalog,
+    catalogProducts.length,
     quotationComposer.documentData.rows,
-    quotationComposer.availableFgProducts,
-    setDynamicCatalogProductsIfChanged,
+    catalogPickerProducts,
   ]);
+
+  const handleOpenCatalogPicker = useCallback(() => {
+    setIsCatalogPickerOpen(true);
+    void ensureMasterCatalogProducts();
+  }, [ensureMasterCatalogProducts]);
+
+  const handleLoadAllCatalogProducts = useCallback(async () => {
+    const list =
+      catalogPickerProducts.length > 0
+        ? catalogPickerProducts
+        : await ensureMasterCatalogProducts();
+    const availableOnly = list.filter((p) => p.status !== "UNAVAILABLE");
+    if (availableOnly.length > 0) {
+      setHasCustomizedCatalog(true);
+      setCatalogProducts(availableOnly);
+    }
+  }, [catalogPickerProducts, ensureMasterCatalogProducts]);
+
+  const handleToggleCatalogProduct = useCallback((product: ProductListItemDTO) => {
+    setHasCustomizedCatalog(true);
+    setCatalogProducts((prev) => {
+      if (prev.some((p) => p.id === product.id)) {
+        return prev.filter((p) => p.id !== product.id);
+      }
+      return [...prev, product];
+    });
+  }, []);
+
+  const handleAddCatalogProducts = useCallback((productsToAdd: ProductListItemDTO[]) => {
+    if (productsToAdd.length === 0) return;
+    setHasCustomizedCatalog(true);
+    setCatalogProducts((prev) => {
+      const existing = new Set(prev.map((p) => p.id));
+      const missing = productsToAdd.filter(
+        (p) => p.status !== "UNAVAILABLE" && !existing.has(p.id)
+      );
+      if (missing.length === 0) return prev;
+      return [...prev, ...missing];
+    });
+  }, []);
+
+  const handleRemoveCatalogProduct = useCallback((productId: string) => {
+    setHasCustomizedCatalog(true);
+    setCatalogProducts((prev) => prev.filter((p) => p.id !== productId));
+  }, []);
+
+  const handleClearCatalogProducts = useCallback(() => {
+    setHasCustomizedCatalog(true);
+    setCatalogProducts([]);
+  }, []);
 
   // Load full detail for a history document (with local session cache)
   const handleSelectHistoryDocument = useCallback(async (id: string) => {
@@ -924,6 +1030,7 @@ export function ProductCatalogPrintModal({
   const applyPreset = (preset: "minimal" | "full") => {
     if (preset === "minimal") {
       setShowImage(true);
+      setShowClickImageLink(true);
       setShowType(true);
       setShowTopSell(true);
       setShowFormulas(true);
@@ -940,6 +1047,7 @@ export function ProductCatalogPrintModal({
       setShowDocFooter(true);
     } else if (preset === "full") {
       setShowImage(true);
+      setShowClickImageLink(true);
       setShowType(true);
       setShowTopSell(true);
       setShowFormulas(true);
@@ -979,6 +1087,7 @@ export function ProductCatalogPrintModal({
       "CBM",
       "20ft Container (ctns)",
       "40ft Container (ctns)",
+      "Website URL",
       "Status",
     ];
 
@@ -1014,6 +1123,7 @@ export function ProductCatalogPrintModal({
           : parseFloat((dp?.cbm || sp.cbm) as unknown as string) || 0;
       const cartons20ft = numericCbm > 0 ? Math.floor(28 / numericCbm) : "";
       const cartons40ft = numericCbm > 0 ? Math.floor(58 / numericCbm) : "";
+      const productUrl = resolveCatalogProductUrl(dp?.websiteUrl || sp.websiteUrl) || "";
 
       if (hasLoadedVariants) {
         inStockVariants.forEach((v) => {
@@ -1073,6 +1183,7 @@ export function ProductCatalogPrintModal({
               numericCbm > 0 ? numericCbm.toFixed(4) : "",
               cartons20ft,
               cartons40ft,
+              productUrl,
               v.status || sp.status || "AVAILABLE",
             ]
               .map(escapeCsv)
@@ -1107,6 +1218,7 @@ export function ProductCatalogPrintModal({
               numericCbm > 0 ? numericCbm.toFixed(4) : "",
               cartons20ft,
               cartons40ft,
+              productUrl,
               sp.status || "AVAILABLE",
             ]
               .map(escapeCsv)
@@ -1140,6 +1252,7 @@ export function ProductCatalogPrintModal({
             numericCbm > 0 ? numericCbm.toFixed(4) : "",
             cartons20ft,
             cartons40ft,
+            productUrl,
             sp.status || "AVAILABLE",
           ]
             .map(escapeCsv)
@@ -1544,6 +1657,17 @@ export function ProductCatalogPrintModal({
                 />
               ) : (
                 <div className="space-y-4">
+                  {/* Add / Manage Catalog FG Products (mirrors Quotation top action button) */}
+                  <button
+                    type="button"
+                    onClick={handleOpenCatalogPicker}
+                    className="w-full py-2 px-3 rounded-xl bg-[#242D16] hover:bg-[#2E3A1C] border border-[#688523] text-[#C7F33C] text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    title="Open FG Product picker to add or remove items in this catalog"
+                  >
+                    <Plus className="w-3.5 h-3.5 stroke-[2.5] shrink-0" />
+                    <span>Add / Manage Products</span>
+                  </button>
+
                   {/* Presets & View Layout */}
                   <div className="space-y-2 pb-3 border-b border-[#353638]">
                     <div className="flex items-center justify-between">
@@ -1667,6 +1791,12 @@ export function ProductCatalogPrintModal({
                       label="Product Image"
                       checked={showImage}
                       onChange={setShowImage}
+                    />
+                    <ModernToggleRow
+                      icon={<Link2 className="w-3.5 h-3.5" />}
+                      label="Click Image Link"
+                      checked={showClickImageLink}
+                      onChange={setShowClickImageLink}
                     />
                     <ModernToggleRow
                       icon={<Layers className="w-3.5 h-3.5" />}
@@ -2368,12 +2498,49 @@ export function ProductCatalogPrintModal({
                   />
                 </>
               ) : effectiveSelectedProducts.length === 0 ? (
-                <div className="w-full max-w-md my-auto text-center py-20 text-slate-400 space-y-3">
-                  <Package className="w-12 h-12 mx-auto text-slate-600 stroke-1" />
-                  <p className="text-sm font-semibold text-slate-300">No items selected</p>
-                  <p className="text-xs text-slate-500">
-                    Please select products from the product list to preview and export your catalog.
-                  </p>
+                <div className="catalog-list-sheet w-full max-w-[820px] bg-white text-black rounded-xl px-6 py-4 sm:px-7 sm:py-5 space-y-3 font-sans">
+                  {showDocHeader && <SBHeader />}
+                  <div className="text-center">
+                    <h1 className="text-[20px] font-normal tracking-[0.14em] uppercase text-black leading-tight">
+                      PRODUCT CATALOG
+                    </h1>
+                  </div>
+                  <div className="print-hidden border-t-[1.5px] border-[#00756B] border-b border-slate-300 py-10 text-center space-y-3">
+                    <p className="text-[11px] font-semibold text-slate-600">
+                      No products selected yet — add FG products from the catalog or load all available products.
+                    </p>
+                    <div className="inline-flex items-center justify-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={handleOpenCatalogPicker}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#00756B] hover:bg-[#006057] text-white text-[10.5px] font-semibold transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                        <span>Add FG Product</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isLoadingMasterProducts}
+                        onClick={() => void handleLoadAllCatalogProducts()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#E6F9F7] hover:bg-[#00C4B4]/25 disabled:opacity-50 text-[#005E56] text-[10.5px] font-semibold transition-colors cursor-pointer"
+                      >
+                        {isLoadingMasterProducts ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Package className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {isLoadingMasterProducts
+                            ? "Loading Catalog..."
+                            : `Load All Available${
+                                catalogPickerProducts.length > 0
+                                  ? ` (${catalogPickerProducts.length})`
+                                  : ""
+                              }`}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               ) : layoutMode === "grid" ? (
                 /* GRID LOOKBOOK VIEW (2x2 per page — matched to Quotation A4 standard) */
@@ -2463,46 +2630,104 @@ export function ProductCatalogPrintModal({
                         });
 
                         const isBestSelling = (sp.starRating || dp?.starRating || 0) > 0;
+                        const productUrl = resolveCatalogProductUrl(dp?.websiteUrl || sp.websiteUrl);
+                        const hasClickableLink = Boolean(showClickImageLink && productUrl);
+
+                        const gridImageCard = (
+                          <div
+                            className="relative w-full aspect-square bg-[#F5F7F7] rounded-xl overflow-hidden border border-slate-200/80 shrink-0 self-start"
+                            style={{ width: "100%", aspectRatio: "1 / 1", height: "auto" }}
+                          >
+                            <CatalogProductImage
+                              src={sp.primaryImageUrl}
+                              size={500}
+                              crop="fit"
+                              className="w-full h-full object-contain aspect-square transition-transform duration-300 group-hover:scale-105"
+                              iconSize="w-12 h-12"
+                            />
+
+                            {/* Badges on Image */}
+                            {showType && sp.category && (
+                              <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-white/95 text-[8px] font-bold text-[#1F2937] uppercase tracking-wider border border-slate-200">
+                                {sp.category}
+                              </span>
+                            )}
+                            {showTopSell && isBestSelling && (
+                              <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-[#C7F33C] text-[8px] font-bold border border-black text-black uppercase tracking-wider flex items-center gap-1">
+                                <Flame className="w-2.5 h-2.5 fill-black text-black" />
+                                Top Sell
+                              </span>
+                            )}
+                            {hasClickableLink && (
+                              <span className="absolute bottom-2 left-1/2 -translate-x-1/2 inline-block px-2 py-0.5 rounded bg-[#E6F9F7]/95 text-[#006B63] text-[8px] font-semibold leading-tight tracking-tight whitespace-nowrap border border-[#008C7F]/20">
+                                Click Image
+                              </span>
+                            )}
+                          </div>
+                        );
 
                         return (
-                          <div key={sp.id} className="flex flex-col group self-start w-full">
+                          <div key={sp.id} className="flex flex-col group group/row self-start w-full">
                             <div>
-                              {/* Square Image Box strictly 1:1 */}
-                              {showImage && (
-                                <div
-                                  className="relative w-full aspect-square bg-[#F5F7F7] rounded-xl overflow-hidden border border-slate-200/80 shrink-0 self-start"
-                                  style={{ width: "100%", aspectRatio: "1 / 1", height: "auto" }}
-                                >
-                                  <CatalogProductImage
-                                    src={sp.primaryImageUrl}
-                                    size={500}
-                                    crop="fit"
-                                    className="w-full h-full object-contain aspect-square transition-transform duration-300 group-hover:scale-105"
-                                    iconSize="w-12 h-12"
-                                  />
+                              {/* Square Image Box strictly 1:1 (clickable to product webpage when URL exists) */}
+                              {showImage &&
+                                (hasClickableLink && productUrl ? (
+                                  <a
+                                    href={productUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title={productUrl}
+                                    className="block no-underline hover:opacity-90 transition-opacity"
+                                  >
+                                    {gridImageCard}
+                                  </a>
+                                ) : (
+                                  gridImageCard
+                                ))}
 
-                                  {/* Badges on Image */}
-                                  {showType && sp.category && (
-                                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-white/95 text-[8px] font-bold text-[#1F2937] uppercase tracking-wider border border-slate-200">
-                                      {sp.category}
-                                    </span>
-                                  )}
-                                  {showTopSell && isBestSelling && (
-                                    <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-[#C7F33C] text-[8px] font-bold border border-black text-black uppercase tracking-wider flex items-center gap-1">
-                                      <Flame className="w-2.5 h-2.5 fill-black text-black" />
-                                      Top Sell
-                                    </span>
+                              {/* Product Title (10.5px — matched to QuotationFormalDocument) + Hover +/- Actions */}
+                              <div className="flex items-start justify-between gap-1.5 mt-2">
+                                <div className="flex items-center gap-1.5 flex-wrap flex-1 min-w-0">
+                                  <h4
+                                    className="text-[10.5px] font-bold text-black line-clamp-2 leading-snug"
+                                    title={sp.name}
+                                  >
+                                    {sp.name}
+                                  </h4>
+                                  {!showImage && hasClickableLink && productUrl && (
+                                    <a
+                                      href={productUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      title={productUrl}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded bg-[#E6F9F7] text-[#006B63] hover:bg-[#00C4B4]/20 text-[7.5px] font-semibold leading-tight tracking-tight whitespace-nowrap no-underline"
+                                    >
+                                      <span>Product Page</span>
+                                      <ExternalLink className="w-2 h-2" />
+                                    </a>
                                   )}
                                 </div>
-                              )}
-
-                              {/* Product Title (10.5px — matched to QuotationFormalDocument) */}
-                              <h4
-                                className="text-[10.5px] font-bold text-black mt-2 line-clamp-2 leading-snug"
-                                title={sp.name}
-                              >
-                                {sp.name}
-                              </h4>
+                                <div className="print-hidden opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 flex items-center gap-1 shrink-0 transition-opacity duration-150">
+                                  <button
+                                    type="button"
+                                    onClick={handleOpenCatalogPicker}
+                                    className="w-5 h-5 rounded-full bg-[#E6F9F7] text-[#00756B] hover:bg-[#00C4B4] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                                    title="Add FG product"
+                                    aria-label="Add FG product"
+                                  >
+                                    <Plus className="w-3 h-3 stroke-[2.5]" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveCatalogProduct(sp.id)}
+                                    className="w-5 h-5 rounded-full bg-red-50 text-red-600 hover:bg-red-600 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                                    title={`Remove ${sp.name} from catalog`}
+                                    aria-label={`Remove ${sp.name}`}
+                                  >
+                                    <Minus className="w-3 h-3 stroke-[2.5]" />
+                                  </button>
+                                </div>
+                              </div>
 
                               {/* Divider Line */}
                               <div className="border-b border-slate-300/80 w-full my-1.5" />
@@ -2791,47 +3016,105 @@ export function ProductCatalogPrintModal({
                       });
 
                       const isBestSelling = (sp.starRating || dp?.starRating || 0) > 0;
+                      const productUrl = resolveCatalogProductUrl(dp?.websiteUrl || sp.websiteUrl);
+                      const hasClickableLink = Boolean(showClickImageLink && productUrl);
+
+                      const listImageBox = (
+                        <div className="w-20 sm:w-24 self-stretch shrink-0 bg-[#F5F7F7] flex flex-col items-center justify-center border-r border-slate-200/80 overflow-hidden relative p-1.5 gap-1">
+                          <div className="w-full flex-1 min-h-[60px] flex items-center justify-center overflow-hidden">
+                            <CatalogProductImage
+                              src={sp.primaryImageUrl}
+                              size={300}
+                              crop="fit"
+                              className="w-full h-full object-contain max-h-[82px]"
+                              iconSize="w-7 h-7"
+                            />
+                          </div>
+                          {hasClickableLink && (
+                            <span className="inline-block px-1.5 py-[1px] rounded bg-[#E6F9F7] text-[#006B63] text-[7.5px] font-semibold leading-tight tracking-tight whitespace-nowrap shrink-0">
+                              Click Image
+                            </span>
+                          )}
+                          {showTopSell && isBestSelling && (
+                            <span className="absolute top-1.5 px-1.5 py-0.5 rounded-full bg-[#C7F33C] text-[7.5px] font-bold text-black uppercase tracking-wider flex items-center gap-0.5 z-10">
+                              <Flame className="w-2 h-2 fill-black text-black" />
+                              Top Sell
+                            </span>
+                          )}
+                        </div>
+                      );
 
                       return (
                         <div
                           key={sp.id}
-                          className="print-list-card print-product-card bg-white text-black border-b border-slate-300/90 overflow-hidden flex items-stretch"
+                          className="group/row print-list-card print-product-card bg-white text-black border-b border-slate-300/90 overflow-hidden flex items-stretch hover:bg-[#F9FEFD] transition-colors"
                         >
-                          {/* Left: Product Image filling full height */}
-                          {showImage && (
-                            <div className="w-20 sm:w-24 self-stretch shrink-0 bg-[#F5F7F7] flex items-center justify-center border-r border-slate-200/80 overflow-hidden relative">
-                              <CatalogProductImage
-                                src={sp.primaryImageUrl}
-                                size={300}
-                                crop="fill"
-                                className="w-full h-full object-cover"
-                                iconSize="w-7 h-7"
-                              />
-                              {showTopSell && isBestSelling && (
-                                <span className="absolute top-1.5 px-1.5 py-0.5 rounded-full bg-[#C7F33C] text-[7.5px] font-bold text-black uppercase tracking-wider flex items-center gap-0.5 z-10">
-                                  <Flame className="w-2 h-2 fill-black text-black" />
-                                  Top Sell
-                                </span>
-                              )}
-                            </div>
-                          )}
+                          {/* Left: Product Image + Click Image Link (matched to QuotationFormalDocument) */}
+                          {showImage &&
+                            (hasClickableLink && productUrl ? (
+                              <a
+                                href={productUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={productUrl}
+                                className="self-stretch shrink-0 flex no-underline hover:opacity-85 transition-opacity"
+                              >
+                                {listImageBox}
+                              </a>
+                            ) : (
+                              listImageBox
+                            ))}
 
                           {/* Center: Information & Bullet List (10.5px title + 8.5px specs — matched to Quotation) */}
                           <div className="flex-1 min-w-0 px-2.5 py-2 sm:px-3 sm:py-2.5 flex flex-col justify-center">
-                            {/* Product Name */}
-                            <div className="flex items-center gap-1.5 mb-1 flex-wrap">
-                              <h4
-                                className="text-[10.5px] font-bold text-black leading-snug"
-                                title={sp.name}
-                              >
-                                {sp.name}
-                              </h4>
-                              {!showImage && showTopSell && isBestSelling && (
-                                <span className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full bg-[#C7F33C] border border-black text-[7.5px] font-bold text-black uppercase tracking-wider">
-                                  <Flame className="w-2 h-2 fill-black text-black" />
-                                  Top Sell
-                                </span>
-                              )}
+                            {/* Product Name + Hover Circular +/- Actions (matched to QuotationFormalDocument) */}
+                            <div className="flex items-start justify-between gap-1.5 mb-1">
+                              <div className="flex items-center gap-1.5 flex-wrap min-w-0 flex-1">
+                                <h4
+                                  className="text-[10.5px] font-bold text-black leading-snug"
+                                  title={sp.name}
+                                >
+                                  {sp.name}
+                                </h4>
+                                {!showImage && hasClickableLink && productUrl && (
+                                  <a
+                                    href={productUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title={productUrl}
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded bg-[#E6F9F7] text-[#006B63] hover:bg-[#00C4B4]/20 text-[7.5px] font-semibold leading-tight tracking-tight whitespace-nowrap no-underline"
+                                  >
+                                    <span>Product Page</span>
+                                    <ExternalLink className="w-2 h-2" />
+                                  </a>
+                                )}
+                                {!showImage && showTopSell && isBestSelling && (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full bg-[#C7F33C] border border-black text-[7.5px] font-bold text-black uppercase tracking-wider">
+                                    <Flame className="w-2 h-2 fill-black text-black" />
+                                    Top Sell
+                                  </span>
+                                )}
+                              </div>
+                              <div className="print-hidden opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 flex items-center gap-1 shrink-0 transition-opacity duration-150">
+                                <button
+                                  type="button"
+                                  onClick={handleOpenCatalogPicker}
+                                  className="w-5 h-5 rounded-full bg-[#E6F9F7] text-[#00756B] hover:bg-[#00C4B4] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                                  title="Add FG product"
+                                  aria-label="Add FG product"
+                                >
+                                  <Plus className="w-3 h-3 stroke-[2.5]" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveCatalogProduct(sp.id)}
+                                  className="w-5 h-5 rounded-full bg-red-50 text-red-600 hover:bg-red-600 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                                  title={`Remove ${sp.name} from catalog`}
+                                  aria-label={`Remove ${sp.name}`}
+                                >
+                                  <Minus className="w-3 h-3 stroke-[2.5]" />
+                                </button>
+                              </div>
                             </div>
 
                             {/* Bullets List */}
@@ -3053,6 +3336,20 @@ export function ProductCatalogPrintModal({
                     ))}
                   </div>
 
+                  {/* Inline Add FG Product button below list (Hidden in Print — matched to Quotation) */}
+                  <div className="print-hidden pt-1 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleOpenCatalogPicker}
+                      className="inline-flex items-center gap-1.5 text-[9.5px] font-semibold text-[#00756B] hover:text-[#005850] px-2 py-0.5 rounded-full hover:bg-[#E6F9F7] transition-colors cursor-pointer"
+                    >
+                      <span className="w-4 h-4 rounded-full bg-[#E6F9F7] text-[#00756B] inline-flex items-center justify-center">
+                        <Plus className="w-2.5 h-2.5 stroke-[2.5]" />
+                      </span>
+                      <span>Add FG Product</span>
+                    </button>
+                  </div>
+
                   {/* Document Footer (8.5px — matched to QuotationFormalDocument) */}
                   {showDocFooter && (
                     <div className="pt-1.5 mt-3 border-t border-slate-400 flex flex-col sm:flex-row items-center justify-between text-[8.5px] text-[#1F2937] print:text-black gap-1.5">
@@ -3065,6 +3362,24 @@ export function ProductCatalogPrintModal({
                     </div>
                   )}
                 </div>
+              )}
+
+              {/* Catalog Mode FG Product Picker Modal (same 2-column picker UX as Quotation) */}
+              {docMode === "catalog" && (
+                <QuotationFgProductPicker
+                  isOpen={isCatalogPickerOpen}
+                  mode="add"
+                  selectionScope="product"
+                  products={catalogPickerProducts}
+                  detailsCache={detailsCache}
+                  onEnsureProductOverview={ensureProductOverview}
+                  isLoading={isLoadingMasterProducts}
+                  existingProductIds={existingCatalogProductIds}
+                  onToggleCatalogProduct={handleToggleCatalogProduct}
+                  onAddCatalogProducts={handleAddCatalogProducts}
+                  onClearCatalogProducts={handleClearCatalogProducts}
+                  onClose={() => setIsCatalogPickerOpen(false)}
+                />
               )}
             </div>
           </div>

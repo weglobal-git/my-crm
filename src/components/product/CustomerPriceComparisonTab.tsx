@@ -14,6 +14,11 @@ import {
 } from "@/lib/product/product-dto";
 import { CommercialRates } from "@/lib/product/use-company-cost-overhead";
 import { getCompanies } from "@/lib/actions/company";
+import {
+  filterAndRankBySmartSearch,
+  matchesSmartSearch,
+  prepareSmartSearchQuery,
+} from "@/lib/smart-search";
 
 export interface CustomerPriceComparisonTabProps {
   variants: ProductVariantDTO[];
@@ -265,10 +270,10 @@ export function CustomerPriceComparisonTab({
   ]);
 
   const filteredItems = useMemo(() => {
-    if (!searchQuery.trim()) return customerItems;
-    const q = searchQuery.trim().toLowerCase();
+    const prepared = prepareSmartSearchQuery(searchQuery);
+    if (prepared.tokens.length === 0) return customerItems;
     return customerItems.filter((item) =>
-      item.companyName.toLowerCase().includes(q)
+      matchesSmartSearch([item.companyName], prepared)
     );
   }, [customerItems, searchQuery]);
 
@@ -278,17 +283,14 @@ export function CustomerPriceComparisonTab({
   );
 
   const availableToAdd = useMemo(() => {
-    return allCompanies
-      .filter((c) => !existingCompanyIds.has(c.id))
-      .filter((c) => {
-        if (!companySearch.trim()) return true;
-        const q = companySearch.trim().toLowerCase();
-        return (
-          c.name.toLowerCase().includes(q) ||
-          (c.displayName && c.displayName.toLowerCase().includes(q))
-        );
-      })
-      .slice(0, 12);
+    const eligible = allCompanies.filter((c) => !existingCompanyIds.has(c.id));
+    if (!companySearch.trim()) return eligible.slice(0, 12);
+    return filterAndRankBySmartSearch(
+      eligible,
+      companySearch,
+      (c) => ({ primary: [c.displayName, c.name] }),
+      { limit: 12 }
+    );
   }, [allCompanies, existingCompanyIds, companySearch]);
 
   const {

@@ -9,6 +9,7 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
+import { filterAndRankBySmartSearch } from "@/lib/smart-search";
 import {
   X,
   Printer,
@@ -1441,10 +1442,9 @@ export function ProductOverviewReportModal({
 
   const filteredCustomerAccounts = useMemo(() => {
     if (!customerSearch.trim()) return customerAccounts;
-    const q = customerSearch.trim().toLowerCase();
-    return customerAccounts.filter((c) =>
-      c.companyName.toLowerCase().includes(q)
-    );
+    return filterAndRankBySmartSearch(customerAccounts, customerSearch, (c) => ({
+      primary: [c.companyName],
+    }));
   }, [customerAccounts, customerSearch]);
 
   // Build grouped rows by Product

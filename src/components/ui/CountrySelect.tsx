@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { Search, ChevronDown, Check, X } from "lucide-react";
 import { COUNTRIES, CountryData, findCountry } from "@/lib/data/countries";
+import { filterAndRankBySmartSearch } from "@/lib/smart-search";
 
 interface CountrySelectProps {
   value?: string;
@@ -34,13 +35,10 @@ export function CountrySelect({
 
   const filteredCountries = useMemo(() => {
     if (!search.trim()) return COUNTRIES;
-    const q = search.trim().toLowerCase();
-    return COUNTRIES.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        c.code.toLowerCase().includes(q) ||
-        c.dialCode.toLowerCase().includes(q)
-    );
+    return filterAndRankBySmartSearch(COUNTRIES, search, (c) => ({
+      primary: [c.name, c.code],
+      secondary: [c.dialCode],
+    }));
   }, [search]);
 
   const closeDropdown = useCallback(() => {

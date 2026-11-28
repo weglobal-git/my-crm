@@ -34,6 +34,11 @@ import {
   FreeKeyCategory,
 } from "@/lib/quotation/quotation-dto";
 import { getOptimizedCloudinaryUrl } from "@/lib/utils";
+import {
+  filterAndRankBySmartSearch,
+  matchesSmartSearch,
+  prepareSmartSearchQuery,
+} from "@/lib/smart-search";
 
 export interface AiReviewLineState {
   lineId: string;
@@ -543,18 +548,23 @@ export function QuotationAiQuickQuoteWorkspace({
   }, [aliases]);
 
   const filteredMemoryProducts = useMemo(() => {
-    const q = memorySearch.trim().toLowerCase();
-    const list = memoryCatalogProducts.filter((p) => {
-      if (!q) return true;
-      const prodAliases = aliasesByProductId.get(p.id) || [];
-      return (
-        p.name.toLowerCase().includes(q) ||
-        (p.brand || "").toLowerCase().includes(q) ||
-        (p.category || "").toLowerCase().includes(q) ||
-        (p.description || "").toLowerCase().includes(q) ||
-        prodAliases.some((a) => a.normalizedPhrase.toLowerCase().includes(q))
-      );
-    });
+    const prepared = prepareSmartSearchQuery(memorySearch);
+    const list =
+      prepared.tokens.length === 0
+        ? memoryCatalogProducts
+        : memoryCatalogProducts.filter((p) => {
+            const prodAliases = aliasesByProductId.get(p.id) || [];
+            return matchesSmartSearch(
+              [
+                p.name,
+                p.brand,
+                p.category,
+                p.description,
+                ...prodAliases.map((a) => a.normalizedPhrase),
+              ],
+              prepared
+            );
+          });
     return [...list].sort((a, b) => {
       const aHas = (aliasesByProductId.get(a.id)?.length || 0) > 0 ? 1 : 0;
       const bHas = (aliasesByProductId.get(b.id)?.length || 0) > 0 ? 1 : 0;
@@ -568,14 +578,13 @@ export function QuotationAiQuickQuoteWorkspace({
   );
 
   const filteredAliases = useMemo(() => {
-    const q = memorySearch.trim().toLowerCase();
-    if (!q) return aliases;
-    return aliases.filter(
-      (a) =>
-        a.normalizedPhrase.toLowerCase().includes(q) ||
-        a.productName.toLowerCase().includes(q) ||
-        (a.variantFormula || "").toLowerCase().includes(q) ||
-        (a.companyName || "").toLowerCase().includes(q)
+    const prepared = prepareSmartSearchQuery(memorySearch);
+    if (prepared.tokens.length === 0) return aliases;
+    return aliases.filter((a) =>
+      matchesSmartSearch(
+        [a.normalizedPhrase, a.productName, a.variantFormula, a.companyName],
+        prepared
+      )
     );
   }, [aliases, memorySearch]);
 
@@ -681,24 +690,22 @@ export function QuotationAiQuickQuoteWorkspace({
                   line.itemIntent === "FG_PRODUCT" &&
                   Boolean(selectedProduct) &&
                   line.selectedVariantIds.length === 0;
-                const inlineQuery = (inlineSearchByLine[line.lineId] || "")
-                  .trim()
-                  .toLowerCase();
+                const inlineQuery = inlineSearchByLine[line.lineId] || "";
                 const inlineSearchResults = line.showCatalogSearch
-                  ? catalogProducts
-                      .filter((p) => {
-                        if (!inlineQuery) return true;
-                        return (
-                          p.name.toLowerCase().includes(inlineQuery) ||
-                          (p.brand || "").toLowerCase().includes(inlineQuery) ||
-                          (p.category || "").toLowerCase().includes(inlineQuery) ||
-                          (p.description || "").toLowerCase().includes(inlineQuery) ||
-                          p.variants.some((v) =>
-                            v.formula.toLowerCase().includes(inlineQuery)
-                          )
-                        );
-                      })
-                      .slice(0, 12)
+                  ? filterAndRankBySmartSearch(
+                      catalogProducts,
+                      inlineQuery,
+                      (p) => ({
+                        primary: [p.name],
+                        secondary: [
+                          p.brand,
+                          p.category,
+                          p.description,
+                          ...p.variants.map((v) => v.formula),
+                        ],
+                      }),
+                      { limit: 12 }
+                    )
                   : [];
 
                 return (
