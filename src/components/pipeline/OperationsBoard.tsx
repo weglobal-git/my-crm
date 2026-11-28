@@ -45,6 +45,7 @@ export interface OperationsBoardProps {
   activeTab: string; // 'workspace' | 'completed'
   activeSearch: string;
   onTotalChange?: (total: number) => void;
+  onPendingCountChange?: (count: number) => void;
 }
 
 type BoardStepLite = {
@@ -124,6 +125,7 @@ export function OperationsBoard({
   activeTab,
   activeSearch,
   onTotalChange,
+  onPendingCountChange,
 }: OperationsBoardProps) {
   const { data: session } = useSession();
   const { mutate: globalMutate } = useSWRConfig();
@@ -496,6 +498,33 @@ export function OperationsBoard({
   useEffect(() => {
     onTotalChange?.(filteredDeals.length);
   }, [filteredDeals.length, onTotalChange]);
+
+  const opsPendingCount = useMemo(() => {
+    if (isCompletedTab) return 0;
+    let count = 0;
+    for (const deal of allDeals) {
+      if (
+        isDealWaitingForDepartments(deal, userDeptIds, userDeptNames, {
+          id: currentUserId,
+          role: sessionUser?.role,
+        })
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [
+    isCompletedTab,
+    allDeals,
+    userDeptIds,
+    userDeptNames,
+    currentUserId,
+    sessionUser?.role,
+  ]);
+
+  useEffect(() => {
+    onPendingCountChange?.(opsPendingCount);
+  }, [opsPendingCount, onPendingCountChange]);
 
   // Derive stage columns dynamically from active flows (falling back to standard 4 stages)
   const stageColumns = useMemo<StageColumnDef[]>(() => {

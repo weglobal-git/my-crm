@@ -75,6 +75,7 @@ model User {
   teamChatMentionsReceived DealTeamChatMention[]  @relation("TeamChatMentionedUser")
   teamChatMentionsSent     DealTeamChatMention[]  @relation("TeamChatMentionedBy")
   teamChatLikes            DealTeamChatLike[]     @relation("TeamChatMessageLikes")
+  saleReadyAckAlerts       SaleReadyAckAlert[]    @relation("SaleReadyAckAlertOwner")
 }
 
 model VerificationToken {
@@ -322,6 +323,7 @@ model Opportunity {
   teamChatMessages               DealTeamChatMessage[]
   teamChatMentions               DealTeamChatMention[]
   progressFlow                   DealProgressFlow?
+  saleReadyAckAlerts             SaleReadyAckAlert[]
   company                        Company?               @relation(fields: [companyId], references: [id])
   owner                          User                   @relation("OpportunityOwner", fields: [ownerId], references: [id])
   stage                          PipelineStage?         @relation(fields: [pipelineStageId], references: [id])
@@ -1034,4 +1036,35 @@ model DealProgressLog {
   user           User?            @relation("ProgressLogActor", fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([flowId, createdAt])
+}
+
+model SaleReadyAckAlert {
+  id                   String      @id @default(cuid())
+  opportunityId        String
+  flowId               String?
+  stepId               String?
+  ownerId              String
+  triggerAction        String
+  confirmedReadyDate   DateTime
+  freeStorageUntilDate DateTime
+  dealTopic            String
+  codeName             String?
+  companyName          String?
+  actorName            String?
+  slaStartedAt         DateTime
+  slaDeadlineAt        DateTime
+  scheduledAutoAckAt   DateTime
+  status               String      @default("PENDING")
+  acknowledgedAt       DateTime?
+  copiedMessageAt      DateTime?
+  activityLoggedAt     DateTime?
+  dismissedAt          DateTime?
+  createdAt            DateTime    @default(now())
+  updatedAt            DateTime    @updatedAt
+  opportunity          Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  owner                User        @relation("SaleReadyAckAlertOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId, dismissedAt, createdAt])
+  @@index([status, scheduledAutoAckAt])
+  @@index([opportunityId, status])
 }

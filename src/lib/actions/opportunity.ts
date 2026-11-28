@@ -30,6 +30,7 @@ import {
 import { leanOpportunityPinSelect, leanOpportunityHotNoteSelect } from '@/lib/pipeline-card-dto';
 import { after } from "next/server";
 import { dispatchDashboardInvalidation } from '@/lib/dashboard/dashboard-realtime-server';
+import { markOpportunitySaleReadyAlertsAcknowledged } from '@/lib/progress/sale-ready-ack-server';
 import { recordPipelineActionMetric } from '@/lib/pipeline-action-telemetry';
 import { resolveAccessContext } from '@/lib/access/access-context';
 import { hasAnyMenuPermission, requireAnyMenuPermission } from '@/lib/access/menu-guard';
@@ -722,6 +723,12 @@ export async function updateOpportunity(id: string, data: SafeOpportunityUpdate,
     : await prisma.$transaction(executeTx);
 
   invalidateOpportunityReadAccess(id);
+
+  if (data.goodsReadyDate !== undefined) {
+    await markOpportunitySaleReadyAlertsAcknowledged(id).catch((err) => {
+      console.error("[SALE-READY-ACK-SALE-DEAL-SYNC-ERROR]", err);
+    });
+  }
 
   const revision = fullDeal?.updatedAt ? new Date(fullDeal.updatedAt).getTime() : Date.now();
   const affectsDashboardMetrics =

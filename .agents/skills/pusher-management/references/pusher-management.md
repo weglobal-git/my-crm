@@ -107,7 +107,7 @@ Connection คือ client socket ที่เปิดพร้อมกัน
 
 | Channel/event | ผู้รับและ owner | นโยบาย |
 |---|---|---|
-| `private-user-{userId}` / `new-notification` | เจ้าของบัญชี; shell notification owner | คงชื่อเดิมได้; เพิ่ม changed/resolved contract เมื่อทำ cross-tab response reconciliation |
+| `private-user-{userId}` / `new-notification`, `notification-resolved`, `sale-ready-alert`, `sale-ready-alert-updated`, `sale-ready-alert-dismissed` | เจ้าของบัญชี; shell notification owner (`Header.tsx` + `GlobalFactoryReadyAlertStack`) | ใช้ช่องเดิม 0 socket เพิ่ม; `SaleReadyAckAlert` persist ใน Neon ก่อนยิง realtime; ซิงก์ข้ามแท็บผ่าน `BroadcastChannel` (`SALE_READY_ALERT_BRIDGE_EVENT`) และ recover บน `visibilitychange`/`online`/`subscription_succeeded` |
 | `private-pipeline-{userId}` / `pipeline-updated` | ผู้รับที่ server ตรวจสิทธิ์ต่อ deal; Pipeline consumers | subscribe เมื่อมี consumer ที่ mount; board/drawer/tabs แชร์ subscription อย่างปลอดภัย |
 | `presence-global` / membership | เฉพาะผู้มีสิทธิ์ดูรายชื่อออนไลน์; shell | เลือกใช้เมื่อจำเป็นต้องเห็นออนไลน์จริง; sanitize user_info เหลือ id, name, image, role |
 | `private-contacts` / `account-updated` | ผู้รับที่มีสิทธิ์เข้าถึง Contacts; ContactView | ย้ายจาก public channel เรียบร้อย; ใช้ authorized private channel ผ่าน subscription manager |

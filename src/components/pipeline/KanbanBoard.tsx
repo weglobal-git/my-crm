@@ -2,6 +2,8 @@
 
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { useSearchParams } from "next/navigation";
+import { useSession } from "next-auth/react";
+import { isDealWaitingForDepartments } from "@/lib/progress/flow-engine";
 import { 
   DndContext, 
   DragOverlay, 
@@ -164,7 +166,13 @@ interface KanbanBoardProps {
   cardDensity?: PipelineCardDensity;
   onOwnerFilterChange?: (ownerId: string) => void;
   onSearchChange?: (query: string) => void;
-  onStatsChange?: (stats: { total: number; red: number; yellow: number; revenue?: number }) => void;
+  onStatsChange?: (stats: {
+    total: number;
+    red: number;
+    yellow: number;
+    revenue?: number;
+    opsPendingCount?: number;
+  }) => void;
 }
 
 export function KanbanBoard({ 
@@ -199,6 +207,18 @@ export function KanbanBoard({
   const { leavesByUser, mutate: mutateUserLeaves } = useUserLeaves(currentUserId, initialLeaves);
   const { toast } = useDialog();
   const { setColumnNavConfig } = useSidebar();
+  const { data: session } = useSession();
+  const sessionUser = session?.user as
+    | { departmentIds?: string[]; departments?: string[] }
+    | undefined;
+  const userDeptIds = useMemo(
+    () => sessionUser?.departmentIds || [],
+    [sessionUser?.departmentIds]
+  );
+  const userDeptNames = useMemo(
+    () => sessionUser?.departments || [],
+    [sessionUser?.departments]
+  );
   const searchParams = useSearchParams();
   
   const tab = activeTab || searchParams.get('tab') || 'workspace';
@@ -602,14 +622,45 @@ export function KanbanBoard({
     return { total, red, yellow, redByStage, revenue };
   }, [deals, cardTimingMap, holidaysSet, initialStages, leavesByUser]);
 
+  const opsPendingCount = useMemo(() => {
+    if (isCompletedTab || !rawOpportunities) return 0;
+    let count = 0;
+    for (const deal of rawOpportunities) {
+      if (
+        isDealWaitingForDepartments(deal, userDeptIds, userDeptNames, {
+          id: currentUserId,
+          role: currentUserRole,
+        })
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [
+    isCompletedTab,
+    rawOpportunities,
+    userDeptIds,
+    userDeptNames,
+    currentUserId,
+    currentUserRole,
+  ]);
+
   useEffect(() => {
     onStatsChange?.({
       total: boardStats.total,
       red: boardStats.red,
       yellow: boardStats.yellow,
       revenue: boardStats.revenue,
+      opsPendingCount,
     });
-  }, [boardStats.red, boardStats.yellow, boardStats.revenue, boardStats.total, onStatsChange]);
+  }, [
+    boardStats.red,
+    boardStats.yellow,
+    boardStats.revenue,
+    boardStats.total,
+    opsPendingCount,
+    onStatsChange,
+  ]);
   const dragOriginRef = useRef<Record<string, OpportunityWithRelations[]> | null>(null);
   const [activeDeal, setActiveDeal] = useState<OpportunityWithRelations | null>(null);
   const [activeWidth, setActiveWidth] = useState<number>(0);

@@ -19,6 +19,7 @@ export const CONTACT_RECOVERY_EVENT = "my-crm:contact-recovery";
 export const CALENDAR_RECOVERY_EVENT = "my-crm:calendar-recovery";
 export const CALENDAR_REALTIME_BRIDGE_EVENT = "my-crm:calendar-realtime-bridge";
 export const PIPELINE_REALTIME_BRIDGE_EVENT = "my-crm:pipeline-realtime-bridge";
+export const SALE_READY_ALERT_BRIDGE_EVENT = "my-crm:sale-ready-alert-bridge";
 
 let dormancyTimer: ReturnType<typeof setTimeout> | null = null;
 let isInitialized = false;
@@ -219,6 +220,20 @@ export function initPusherConnectionHygiene(userId?: string) {
           }
           if (event.data.eventName === "calendar-updated") {
             window.dispatchEvent(new CustomEvent(CALENDAR_REALTIME_BRIDGE_EVENT, { detail: event.data.data }));
+          }
+          if (
+            event.data.eventName === "sale-ready-alert" ||
+            event.data.eventName === "sale-ready-alert-updated" ||
+            event.data.eventName === "sale-ready-alert-dismissed"
+          ) {
+            window.dispatchEvent(
+              new CustomEvent(SALE_READY_ALERT_BRIDGE_EVENT, {
+                detail: {
+                  eventName: event.data.eventName,
+                  payload: event.data.data,
+                },
+              })
+            );
           }
         }
       };

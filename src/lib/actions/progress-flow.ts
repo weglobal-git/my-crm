@@ -18,6 +18,11 @@ import {
 } from "@/lib/access/menu-guard";
 import { dispatchNotification } from "@/lib/notification-dispatcher";
 import { sendProductionFlowLineNotifications } from "@/lib/line/line-messaging";
+import {
+  createAndDispatchSaleReadyAckAlert,
+  markOpportunitySaleReadyAlertsAcknowledged,
+  supersedeOpportunitySaleReadyAlerts,
+} from "@/lib/progress/sale-ready-ack-server";
 import { getCompanyHolidaysAction } from "@/lib/actions/holiday";
 import { addBusinessDays } from "@/lib/business-days";
 import {
@@ -1287,6 +1292,10 @@ export async function closeDealProgressFlow(
   });
 
   const dto = serializeDealProgressFlow(closedFlow, opp);
+
+  await supersedeOpportunitySaleReadyAlerts(opportunityId).catch((err) => {
+    console.error("[SALE-READY-ACK-CLOSE-SUPERSEDE-ERROR]", err);
+  });
 
   runBackgroundJob(async () => {
     await notifyPrivatePipelineUpdate(opportunityId, {
@@ -2793,6 +2802,35 @@ export async function saveDealProgressStep(
   });
 
   const dto = serializeDealProgressFlow(updatedFlow, updatedOpp);
+
+  // Critical persistence for Sale 15-min SLA top-right popup alert (awaited before returning)
+  try {
+    if (
+      oppPatch.factoryConfirmedReadyDate instanceof Date &&
+      updatedOpp.factoryConfirmedReadyDate
+    ) {
+      await createAndDispatchSaleReadyAckAlert({
+        opportunityId: opp.id,
+        flowId: targetRecord.flowId,
+        stepId: targetRecord.id,
+        triggerAction: input.action,
+        confirmedReadyDate: updatedOpp.factoryConfirmedReadyDate,
+        actorId: actor.id,
+        confirmedAt: now,
+      });
+    } else if (oppPatch.factoryConfirmedReadyDate === null) {
+      // Factory reverted confirmed ready date back to Estimate -> supersede stale popup immediately
+      await supersedeOpportunitySaleReadyAlerts(opp.id);
+    } else if (
+      input.action === "COMPLETE" &&
+      targetRecord.code === "SALE_CONFIRM_LOADING"
+    ) {
+      // Sale completed Stage 4 inside DealProgressTab -> mark pending top-right alert as acknowledged
+      await markOpportunitySaleReadyAlertsAcknowledged(opp.id);
+    }
+  } catch (err) {
+    console.error("[SALE-READY-ACK-HOOK-ERROR]", err);
+  }
 
   runBackgroundJob(async () => {
     await notifyPrivatePipelineUpdate(opp.id, {

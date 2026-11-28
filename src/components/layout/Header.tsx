@@ -25,7 +25,9 @@ import {
   broadcastEventAcrossTabs,
   NOTIFICATIONS_CHANGED_EVENT,
   PIPELINE_REALTIME_BRIDGE_EVENT,
+  SALE_READY_ALERT_BRIDGE_EVENT,
 } from "@/lib/pusher-connection-manager";
+import { GlobalFactoryReadyAlertStack } from "@/components/layout/GlobalFactoryReadyAlertStack";
 
 type ActiveUser = Awaited<ReturnType<typeof getActiveUsers>>[number];
 
@@ -245,6 +247,28 @@ export function Header() {
             if (!data?.id) return;
             notificationMutationVersionRef.current += 1;
             setNotifications((prev: NotificationItem[]) => prev.filter(n => n.id !== data.id));
+          });
+
+          const forwardSaleReadyEvent = (
+            eventName: 'sale-ready-alert' | 'sale-ready-alert-updated' | 'sale-ready-alert-dismissed',
+            payload: unknown
+          ) => {
+            broadcastEventAcrossTabs(userChannelName, eventName, payload);
+            window.dispatchEvent(
+              new CustomEvent(SALE_READY_ALERT_BRIDGE_EVENT, {
+                detail: { eventName, payload },
+              })
+            );
+          };
+
+          privateChannel.bind('sale-ready-alert', (payload: unknown) => {
+            forwardSaleReadyEvent('sale-ready-alert', payload);
+          });
+          privateChannel.bind('sale-ready-alert-updated', (payload: unknown) => {
+            forwardSaleReadyEvent('sale-ready-alert-updated', payload);
+          });
+          privateChannel.bind('sale-ready-alert-dismissed', (payload: unknown) => {
+            forwardSaleReadyEvent('sale-ready-alert-dismissed', payload);
           });
 
         } catch (err) {
@@ -588,6 +612,9 @@ export function Header() {
           ) : null}
         </div>
       </div>
+
+      {/* Persistent Global Top-Right Factory Ready SLA Popup Stack (0 extra sockets) */}
+      {sessionUserId && <GlobalFactoryReadyAlertStack userId={sessionUserId} />}
     </header>
   );
 }

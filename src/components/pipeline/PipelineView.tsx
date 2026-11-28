@@ -1,8 +1,10 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import dynamic from "next/dynamic";
+import { useSession } from "next-auth/react";
 import { SlidersHorizontal, Rows3, Rows2, GitBranch } from "lucide-react";
+import { isDealWaitingForDepartments } from "@/lib/progress/flow-engine";
 import { KanbanBoard } from "@/components/pipeline/KanbanBoard";
 import { PipelineSearch } from "@/components/pipeline/PipelineSearch";
 import { CreateDealButton } from "@/components/pipeline/CreateDealButton";
@@ -146,20 +148,70 @@ export function PipelineView({
     revenue: initialOpportunities?.reduce((sum, d) => sum + (d.value != null && Number(d.value) > 0 ? Number(d.value) : 0), 0) || 0,
   }));
 
-  const handleStatsChange = useCallback((newStats: { total: number; red: number; yellow: number; revenue?: number }) => {
-    setBoardStats((prev) => {
-      const newRev = newStats.revenue !== undefined ? newStats.revenue : prev.revenue;
+  const { data: session } = useSession();
+  const sessionUser = session?.user as
+    | { departmentIds?: string[]; departments?: string[] }
+    | undefined;
+  const userDeptIds = useMemo(
+    () => sessionUser?.departmentIds || [],
+    [sessionUser?.departmentIds]
+  );
+  const userDeptNames = useMemo(
+    () => sessionUser?.departments || [],
+    [sessionUser?.departments]
+  );
+
+  const [opsPendingCount, setOpsPendingCount] = useState<number>(0);
+
+  useEffect(() => {
+    if (tab === "completed" || !initialOpportunities) return;
+    if (userDeptIds.length === 0 && userDeptNames.length === 0) return;
+    let initialPending = 0;
+    for (const d of initialOpportunities) {
       if (
-        prev.total === newStats.total &&
-        prev.red === newStats.red &&
-        prev.yellow === newStats.yellow &&
-        prev.revenue === newRev
+        isDealWaitingForDepartments(d, userDeptIds, userDeptNames, {
+          id: userId,
+          role,
+        })
       ) {
-        return prev;
+        initialPending += 1;
       }
-      return { total: newStats.total, red: newStats.red, yellow: newStats.yellow, revenue: newRev };
-    });
-  }, []);
+    }
+    setOpsPendingCount((prev) => (prev === initialPending ? prev : initialPending));
+  }, [initialOpportunities, tab, userDeptIds, userDeptNames, userId, role]);
+
+  const handleStatsChange = useCallback(
+    (newStats: {
+      total: number;
+      red: number;
+      yellow: number;
+      revenue?: number;
+      opsPendingCount?: number;
+    }) => {
+      if (newStats.opsPendingCount !== undefined) {
+        setOpsPendingCount(newStats.opsPendingCount);
+      }
+      setBoardStats((prev) => {
+        const newRev =
+          newStats.revenue !== undefined ? newStats.revenue : prev.revenue;
+        if (
+          prev.total === newStats.total &&
+          prev.red === newStats.red &&
+          prev.yellow === newStats.yellow &&
+          prev.revenue === newRev
+        ) {
+          return prev;
+        }
+        return {
+          total: newStats.total,
+          red: newStats.red,
+          yellow: newStats.yellow,
+          revenue: newRev,
+        };
+      });
+    },
+    []
+  );
   const [activeStageTitleDepartmentId, setActiveStageTitleDepartmentId] = useState(
     () => stageTitleDepartments[0]?.id || ''
   );
@@ -552,10 +604,19 @@ export function PipelineView({
                     onClick={() => setBoardViewMode("operations")}
                     aria-label="Production Flow Board view"
                     aria-pressed={true}
-                    title="Production Flow Board"
-                    className="w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer bg-[#3A3B3C] text-[#C7F33C]"
+                    title={
+                      opsPendingCount > 0
+                        ? `Production Flow Board — มี ${opsPendingCount} งานรอแผนกคุณดำเนินการ`
+                        : "Production Flow Board"
+                    }
+                    className="relative w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer bg-[#3A3B3C] text-[#C7F33C]"
                   >
                     <GitBranch className="w-3.5 h-3.5 shrink-0" />
+                    {opsPendingCount > 0 && (
+                      <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center tabular-nums leading-none border border-[#252728]">
+                        {opsPendingCount > 99 ? "99+" : opsPendingCount}
+                      </span>
+                    )}
                   </button>
                 </div>
               )}
@@ -716,10 +777,23 @@ export function PipelineView({
                     onClick={() => setBoardViewMode("operations")}
                     aria-label="Production Flow Board view"
                     aria-pressed={false}
-                    title="Switch to Production Flow Board"
-                    className="w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer text-slate-400 hover:text-slate-200"
+                    title={
+                      opsPendingCount > 0
+                        ? `Switch to Production Flow Board — มี ${opsPendingCount} งานรอแผนกคุณดำเนินการ`
+                        : "Switch to Production Flow Board"
+                    }
+                    className={`relative w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                      opsPendingCount > 0
+                        ? "text-[#C7F33C] hover:bg-[#3A3B3C]"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
                   >
                     <GitBranch className="w-3.5 h-3.5 shrink-0" />
+                    {opsPendingCount > 0 && (
+                      <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center tabular-nums leading-none border border-[#252728]">
+                        {opsPendingCount > 99 ? "99+" : opsPendingCount}
+                      </span>
+                    )}
                   </button>
                 )}
               </div>
@@ -864,6 +938,7 @@ export function PipelineView({
           activeTab={tab}
           activeSearch={searchQuery}
           onTotalChange={setOpsTotal}
+          onPendingCountChange={setOpsPendingCount}
         />
       ) : (
         <KanbanBoard 
