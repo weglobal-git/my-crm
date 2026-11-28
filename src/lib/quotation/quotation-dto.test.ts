@@ -36,6 +36,8 @@ import {
   matchExtractedLineAgainstMemoryAndCatalog,
   normalizeAliasPhrase,
 } from "./quotation-ai-parser";
+import { groupQuotationsByAccount } from "./quotation-history-tree";
+import type { QuotationListItemDTO } from "./quotation-dto";
 
 describe("Formal Quotation / Invoice / Packing List DTO & Calculation Engine", () => {
   it("formats, parses, and sanitizes sequential PDF-format document numbers per document type", () => {
@@ -844,6 +846,12 @@ describe("Formal Quotation / Invoice / Packing List DTO & Calculation Engine", (
       "../../components/quotation/QuotationDocumentSelect.tsx",
       "../../components/quotation/QuotationFgProductPicker.tsx",
       "../../components/quotation/QuotationAiQuickQuoteModal.tsx",
+      "../../components/quotation/QuotationAiQuickQuoteWorkspace.tsx",
+      "../../components/quotation/QuotationDrawerHistoryList.tsx",
+      "../../components/quotation/QuotationHistorySidebar.tsx",
+      "../../components/quotation/QuotationHistoryActionBar.tsx",
+      "../../components/pipeline/DealQuotationTab.tsx",
+      "../../components/product/ProductAiQuickQuoteDrawer.tsx",
     ];
     for (const rel of files) {
       const src = readFileSync(new URL(rel, import.meta.url), "utf8");
@@ -997,5 +1005,85 @@ describe("Formal Quotation / Invoice / Packing List DTO & Calculation Engine", (
     assert.match(catalogModalSrc, /Unsaved Quotation Changes/);
     assert.match(catalogModalSrc, /Save Draft &amp; Close/);
     assert.match(catalogModalSrc, /QuotationAiQuickQuoteModal/);
+    assert.match(catalogModalSrc, /QuotationHistorySidebar/);
+    assert.match(catalogModalSrc, /QuotationHistoryActionBar/);
+    assert.match(catalogModalSrc, /View in History/);
+  });
+
+  it("groups quotation history into Account folders sorted by latest activity and supports search", () => {
+    const makeDoc = (
+      id: string,
+      companyId: string,
+      companyName: string,
+      quoteNumber: string,
+      documentDate: string,
+      previewProductNames: string[] = []
+    ): QuotationListItemDTO => ({
+      id,
+      quoteNumber,
+      documentType: "QUOTATION",
+      documentDate,
+      title: null,
+      status: "SENT",
+      currency: "THB",
+      incoterm: "FACTORY EX-WORK",
+      includeOrderQty: true,
+      totalCartons: 10,
+      totalPieces: 120,
+      subtotalAmount: 10000,
+      discountAmount: 0,
+      vatAmount: 0,
+      totalAmount: 10000,
+      totalNetWeight: 50,
+      totalWeight: 60,
+      totalCBM: 0.2,
+      companyId,
+      companyName,
+      contactId: null,
+      contactName: null,
+      country: "Laos",
+      opportunityId: null,
+      opportunityTopic: null,
+      creatorId: "u1",
+      creatorName: "Light",
+      creatorImage: null,
+      salesOwnerId: "u1",
+      salesOwnerName: "Light",
+      revisionOfId: null,
+      revisionOfQuoteNumber: null,
+      linkedChildren: [],
+      validUntil: null,
+      sentAt: null,
+      createdAt: documentDate,
+      updatedAt: documentDate,
+      itemCount: 1,
+      previewProductNames,
+    });
+
+    const records = [
+      makeDoc("d1", "c_anna", "Anna Trading", "QT112026-001", "2026-11-10T00:00:00.000Z", ["Goat Milk 1000g"]),
+      makeDoc("d2", "c_bopha", "Bopha Co.", "QT112026-002", "2026-11-25T00:00:00.000Z", ["Keratin Shampoo"]),
+      makeDoc("d3", "c_anna", "Anna Trading", "QT112026-007", "2026-11-28T00:00:00.000Z", ["Salt Scrub"]),
+    ];
+
+    const folders = groupQuotationsByAccount(records);
+    assert.equal(folders.length, 2);
+    // Anna Trading has the newest document (Nov 28), so its folder comes first
+    assert.equal(folders[0].companyId, "c_anna");
+    assert.deepEqual(
+      folders[0].documents.map((d) => d.quoteNumber),
+      ["QT112026-007", "QT112026-001"]
+    );
+    assert.equal(folders[1].companyId, "c_bopha");
+
+    // Search by document number narrows cleanly to matching account folder
+    const filteredByDoc = groupQuotationsByAccount(records, "002");
+    assert.equal(filteredByDoc.length, 1);
+    assert.equal(filteredByDoc[0].companyName, "Bopha Co.");
+
+    // Search by product name inside quotation
+    const filteredByProduct = groupQuotationsByAccount(records, "goat milk");
+    assert.equal(filteredByProduct.length, 1);
+    assert.equal(filteredByProduct[0].documents[0].quoteNumber, "QT112026-001");
   });
 });

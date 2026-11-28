@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg width="100%" height="100%" viewBox="0 0 100 100" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" xmlns:serif="http://www.serif.com/" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:1.5;">
+    <g id="HAIR-STYLE" serif:id="HAIR STYLE" transform="matrix(0.894773,0,0,0.912314,18.8838,10.6983)">
+        <g transform="matrix(1.13172,0,0,1.13172,-21.4797,-10.969)">
+            <path d="M77.744,37.678C77.744,37.678 84.316,46.783 84.316,59.416C84.316,72.048 74.492,89.514 50,89.514C25.508,89.514 15.684,72.048 15.684,59.416C15.684,46.783 22.256,37.678 22.256,37.678L77.744,37.678Z" style="fill:none;stroke:rgb(46,47,49);stroke-width:3.91px;"/>
+        </g>
+        <g transform="matrix(1.11057,0,0,1.13172,-20.0163,-20.4909)">
+            <path d="M83.178,63.596C83.178,63.596 78.5,58.985 62.637,65.1C46.774,71.214 41.255,66.92 35.304,63.596C29.601,60.411 23.811,59.143 15.684,62.804" style="fill:none;stroke:rgb(46,47,49);stroke-width:3.95px;"/>
+        </g>
+        <g transform="matrix(1.03988,0,0,1.10815,-15.5445,-12.8926)">
+            <g transform="matrix(1.07474,-0,-0,0.989139,-5.34684,1.05225)">
+            </g>
+            <path d="M49.8,5.29C49.8,5.29 59.579,16.126 55.797,22.697C53.309,27.018 51.067,26.686 49.704,35.864C49.704,35.864 35.361,27.775 44.876,18.071C48.31,14.569 49.043,11.746 49.8,5.29Z" style="fill:none;stroke:rgb(46,47,49);stroke-width:4.12px;"/>
+        </g>
+    </g>
+</svg>

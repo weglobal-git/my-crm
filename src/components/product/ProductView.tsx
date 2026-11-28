@@ -9,8 +9,19 @@ import { WorkspaceLayout } from "@/components/layout/WorkspaceLayout";
 import { useSidebar } from "@/components/layout/SidebarContext";
 import {
   ProductListItemDTO,
+  ProductOverviewDTO,
   getProductOverviewKey,
 } from "@/lib/product/product-dto";
+import { getRequotePayload } from "@/lib/actions/quotation";
+import type {
+  AiCatalogProductSummary,
+  AiQuickQuoteAppliedItem,
+} from "@/lib/quotation/quotation-ai-parser";
+import type {
+  QuotationDocumentType,
+  QuotationListItemDTO,
+  RequoteSeed,
+} from "@/lib/quotation/quotation-dto";
 import {
   getProductCardDensityStorageKey,
   getStoredProductCardDensityClient,
@@ -35,6 +46,10 @@ import { ProductFiltersDrawer, ProductFilterContent } from "./ProductFiltersDraw
 const loadProductCatalogPrintModal = () =>
   import("./ProductCatalogPrintModal").then((mod) => mod.ProductCatalogPrintModal);
 const ProductCatalogPrintModal = dynamic(loadProductCatalogPrintModal, { ssr: false });
+
+const loadProductAiQuickQuoteDrawer = () =>
+  import("./ProductAiQuickQuoteDrawer").then((mod) => mod.ProductAiQuickQuoteDrawer);
+const ProductAiQuickQuoteDrawer = dynamic(loadProductAiQuickQuoteDrawer, { ssr: false });
 
 const loadProductOverviewReportModal = () =>
   import("./ProductOverviewReportModal").then((mod) => mod.ProductOverviewReportModal);
@@ -138,11 +153,80 @@ export function ProductView({
     initialProducts[0]?.id || null
   );
 
-  // Print, Quotation, AI Quick Quote & Overview Report modal state
+  // Print, Quotation, AI Quick Quote Drawer & Overview Report modal state
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
+  const [printModalKey, setPrintModalKey] = useState(0);
   const [printModalLaunchMode, setPrintModalLaunchMode] = useState<
-    "catalog" | "quotation" | "ai_quick_quote"
+    "catalog" | "quotation" | "quotation_history"
   >("catalog");
+  const [isAiQuickQuoteDrawerOpen, setIsAiQuickQuoteDrawerOpen] = useState(false);
+  const [pendingAiModalItems, setPendingAiModalItems] = useState<{
+    items: AiQuickQuoteAppliedItem[];
+    catalogProducts: AiCatalogProductSummary[];
+  } | null>(null);
+  const [pendingHistoryDocId, setPendingHistoryDocId] = useState<string | null>(null);
+  const [pendingRequotePayload, setPendingRequotePayload] = useState<{
+    seed: RequoteSeed;
+    selectedProducts: ProductListItemDTO[];
+    initialOverviews: ProductOverviewDTO[];
+  } | null>(null);
+
+  const openCentralModal = useCallback(
+    (opts: {
+      mode: "catalog" | "quotation" | "quotation_history";
+      aiItems?: {
+        items: AiQuickQuoteAppliedItem[];
+        catalogProducts: AiCatalogProductSummary[];
+      } | null;
+      historyDocId?: string | null;
+      requote?: {
+        seed: RequoteSeed;
+        selectedProducts: ProductListItemDTO[];
+        initialOverviews: ProductOverviewDTO[];
+      } | null;
+    }) => {
+      void loadProductCatalogPrintModal();
+      setPrintModalLaunchMode(opts.mode);
+      setPendingAiModalItems(opts.aiItems ?? null);
+      setPendingHistoryDocId(opts.historyDocId ?? null);
+      setPendingRequotePayload(opts.requote ?? null);
+      setPrintModalKey((k) => k + 1);
+      setIsPrintModalOpen(true);
+    },
+    []
+  );
+
+  const handleRequoteFromProductDrawer = useCallback(
+    async (doc: QuotationListItemDTO, overrideDocType?: QuotationDocumentType) => {
+      try {
+        const payload = await getRequotePayload(doc.id, overrideDocType);
+        openCentralModal({
+          mode: "quotation",
+          requote: {
+            seed: payload.seed,
+            selectedProducts: payload.selectedProducts,
+            initialOverviews: payload.initialOverviews,
+          },
+        });
+      } catch (err) {
+        console.error("Failed to open re-quote from product drawer:", err);
+      }
+    },
+    [openCentralModal]
+  );
+
+  // Support deep-link /product?quotation=history (e.g. redirected from /quotations)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("quotation") === "history") {
+      openCentralModal({ mode: "quotation_history" });
+      params.delete("quotation");
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+      window.history.replaceState({}, "", nextUrl);
+    }
+  }, [openCentralModal]);
   const [isOverviewReportOpen, setIsOverviewReportOpen] = useState(false);
   const [selectedForPrintIds, setSelectedForPrintIds] = useState<Set<string>>(new Set());
   const [viewOnlySelected, setViewOnlySelected] = useState(false);
@@ -919,11 +1003,7 @@ export function ProductView({
                   {/* Product Catalog Button */}
                   <button
                     type="button"
-                    onClick={() => {
-                      void loadProductCatalogPrintModal();
-                      setPrintModalLaunchMode("catalog");
-                      setIsPrintModalOpen(true);
-                    }}
+                    onClick={() => openCentralModal({ mode: "catalog" })}
                     className={`hidden md:flex w-8 h-8 rounded-full items-center justify-center border transition-all cursor-pointer relative shrink-0 ${
                       selectedForPrintIds.size > 0
                         ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C] hover:bg-[#C7F33C]/20"
@@ -946,11 +1026,7 @@ export function ProductView({
                   {/* Quotation Builder Button */}
                   <button
                     type="button"
-                    onClick={() => {
-                      void loadProductCatalogPrintModal();
-                      setPrintModalLaunchMode("quotation");
-                      setIsPrintModalOpen(true);
-                    }}
+                    onClick={() => openCentralModal({ mode: "quotation" })}
                     className={`hidden md:flex w-8 h-8 rounded-full items-center justify-center border transition-all cursor-pointer relative shrink-0 ${
                       selectedForPrintIds.size > 0
                         ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C] hover:bg-[#C7F33C]/20"
@@ -970,16 +1046,15 @@ export function ProductView({
                     )}
                   </button>
 
-                  {/* AI Quick Quote Button */}
+                  {/* AI Quick Quote Drawer Button */}
                   <button
                     type="button"
                     onClick={() => {
-                      void loadProductCatalogPrintModal();
-                      setPrintModalLaunchMode("ai_quick_quote");
-                      setIsPrintModalOpen(true);
+                      void loadProductAiQuickQuoteDrawer();
+                      setIsAiQuickQuoteDrawerOpen(true);
                     }}
                     className="hidden md:flex w-8 h-8 rounded-full items-center justify-center border border-[#688523] bg-[#242D16] text-[#C7F33C] hover:bg-[#2E3A1C] transition-all cursor-pointer shrink-0"
-                    title="AI Quick Quote (Paste order text)"
+                    title="AI Quick Quote & History Drawer"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                   </button>
@@ -1153,13 +1228,42 @@ export function ProductView({
         />
       )}
 
-      {/* Product Catalog / Quotation / AI Quick Quote Modal */}
+      {/* Unified AI Quick Quote & History Drawer */}
+      {isAiQuickQuoteDrawerOpen && (
+        <ProductAiQuickQuoteDrawer
+          isOpen={isAiQuickQuoteDrawerOpen}
+          onClose={() => setIsAiQuickQuoteDrawerOpen(false)}
+          onApplyAiItems={(items, catalogProducts) =>
+            openCentralModal({
+              mode: "quotation",
+              aiItems: { items, catalogProducts },
+            })
+          }
+          onOpenBlankBuilder={() => openCentralModal({ mode: "quotation" })}
+          onOpenHistoryDocument={(doc) =>
+            openCentralModal({
+              mode: "quotation_history",
+              historyDocId: doc.id,
+            })
+          }
+          onRequoteHistoryDocument={(doc, docType) =>
+            void handleRequoteFromProductDrawer(doc, docType)
+          }
+        />
+      )}
+
+      {/* Shared Central Catalog / Quotation Builder Modal */}
       {isPrintModalOpen && (
         <ProductCatalogPrintModal
+          key={printModalKey}
           isOpen={isPrintModalOpen}
           onClose={() => setIsPrintModalOpen(false)}
           selectedProducts={
-            printModalLaunchMode === "catalog"
+            pendingRequotePayload
+              ? pendingRequotePayload.selectedProducts
+              : pendingAiModalItems
+              ? []
+              : printModalLaunchMode === "catalog"
               ? printTargetProducts
               : selectedForPrintIds.size > 0
               ? printTargetProducts
@@ -1168,9 +1272,15 @@ export function ProductView({
           allProducts={products}
           availableCategories={availableCategories}
           availableBrands={availableBrands}
-          isExplicitSelection={selectedForPrintIds.size > 0}
+          isExplicitSelection={selectedForPrintIds.size > 0 && !pendingAiModalItems && !pendingRequotePayload}
           initialMode={printModalLaunchMode === "catalog" ? "catalog" : "quotation"}
-          initialOpenAiQuickQuote={printModalLaunchMode === "ai_quick_quote"}
+          initialQuotationTab={
+            printModalLaunchMode === "quotation_history" ? "history" : "builder"
+          }
+          initialAiAppliedItems={pendingAiModalItems}
+          initialHistoryDocumentId={pendingHistoryDocId}
+          initialQuotationSeed={pendingRequotePayload?.seed ?? null}
+          initialOverviews={pendingRequotePayload?.initialOverviews}
         />
       )}
 

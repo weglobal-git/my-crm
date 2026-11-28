@@ -30,7 +30,6 @@ export const MENU_REGISTRY: MenuDefinition[] = [
   { key: "crm_overview", label: "Dashboard", level: 2, parentKey: "dashboard", iconName: "LayoutDashboard", href: "/dashboard/overview", sortOrder: 1 },
   { key: "pipeline",    label: "Pipeline",     level: 2, parentKey: "sales_ops", iconName: "MousePointer2",   href: "/pipeline",   sortOrder: 1 },
   { key: "contact",     label: "Account",      level: 2, parentKey: "sales_ops", iconName: "Users",           href: "/contact",    sortOrder: 2 },
-  { key: "quotation",   label: "Quotation",    level: 2, parentKey: "sales_ops", iconName: "FileText",        href: "/quotations", sortOrder: 3 },
   { key: "product",     label: "Product",      level: 2, parentKey: "marketing", iconName: "Package",         href: "/product",    sortOrder: 4 },
   { key: "calendar",    label: "Calendar",     level: 2, parentKey: "sales_ops", iconName: "Calendar",       href: "/calendar",   sortOrder: 5 },
 
@@ -58,6 +57,7 @@ export const MENU_REGISTRY: MenuDefinition[] = [
   { key: "pipeline.notes",       label: "To-Do",        level: 3, parentKey: "pipeline", iconName: "ListTodo",      sortOrder: 7, isLocked: false },
   { key: "pipeline.sharedMedia", label: "Shared Media", level: 3, parentKey: "pipeline", iconName: "Folder",       sortOrder: 8 },
   { key: "pipeline.summary",     label: "AI Summary",   level: 3, parentKey: "pipeline", iconName: "Bot",          sortOrder: 9 },
+  { key: "pipeline.quotation",   label: "Quotation",    description: "AI Quick Quote, Quotation Builder & Account History", level: 3, parentKey: "pipeline", iconName: "FileText", sortOrder: 10 },
 
   // Contact
   { key: "contact.account",     label: "Account",      level: 3, parentKey: "contact",  iconName: "Building2",     sortOrder: 1, isLocked: true },

@@ -23,7 +23,7 @@ export default async function RootPage() {
   }
 
   if (visibleKeys.includes("quotation")) {
-    redirect("/quotations");
+    redirect("/product?quotation=history");
   }
 
   if (visibleKeys.includes("contact")) {

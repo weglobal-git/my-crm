@@ -5,12 +5,14 @@ import { authOptions } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 import { Prisma, ProductStatus, QuoteStatus } from "@prisma/client";
 import { requireAnyMenuPermission } from "@/lib/access/menu-guard";
+import { notifyPrivatePipelineUpdate } from "@/lib/pipeline-security";
 import {
   CustomerLastQuotedPriceDTO,
   DEFAULT_BANK_ACCOUNT,
   DEFAULT_IMPORTANT_NOTES,
   DEFAULT_QUOTATION_LAYOUT_OPTIONS,
   LinkedDocumentSummaryDTO,
+  QUOTATION_DOCUMENT_TYPE_META,
   QuotationBankAccount,
   QuotationCurrency,
   QuotationCustomerOptionDTO,
@@ -29,6 +31,7 @@ import {
   RequoteWarningDTO,
   calculateQuotationTotals,
   formatDocumentNumber,
+  formatQuotationMoney,
   getDocumentNumberPrefix,
   normalizeDiscountType,
   normalizeDocumentType,
@@ -54,6 +57,7 @@ async function requireQuotationAccess() {
     "quotation",
     "product",
     "pipeline.information",
+    "pipeline.quotation",
   ]);
   return session;
 }
@@ -1233,6 +1237,46 @@ export async function createQuotation(
       where: { id: validOpportunityId, quotedAt: null },
       data: { quotedAt: now },
     });
+  }
+
+  // Automatic System Activity Log on the linked Deal card whenever a Quotation/PI/Invoice/Packing List is saved
+  if (validOpportunityId) {
+    const docLabel =
+      QUOTATION_DOCUMENT_TYPE_META[documentType]?.computerNoticeSubject || "Quotation";
+    const statusSuffix = status === QuoteStatus.DRAFT ? " (Draft)" : "";
+    const valueSummary =
+      documentType === "PACKING_LIST"
+        ? totals.totalCartons > 0
+          ? ` (${totals.totalCartons} CTN)`
+          : ""
+        : totals.totalAmount > 0
+        ? ` (${formatQuotationMoney(totals.totalAmount, input.currency === "USD" ? "USD" : "THB")})`
+        : "";
+    const systemContent = `Created ${docLabel} ${created.quoteNumber}${valueSummary}${statusSuffix}`;
+
+    try {
+      const createdLog = await prisma.activityLog.create({
+        data: {
+          opportunityId: validOpportunityId,
+          userId: creatorId,
+          type: "SYSTEM_UPDATE",
+          content: systemContent,
+        },
+        include: {
+          user: true,
+          replies: { include: { user: true }, orderBy: { createdAt: "asc" } },
+        },
+      });
+      void notifyPrivatePipelineUpdate(validOpportunityId, {
+        action: "ACTIVITY_ADDED",
+        dealId: validOpportunityId,
+        activityLog: createdLog,
+      }).catch((err) => {
+        console.warn("[createQuotation] Failed to push quotation activity log:", err);
+      });
+    } catch (logErr) {
+      console.warn("[createQuotation] Failed to create opportunity system log:", logErr);
+    }
   }
 
   // Bidirectional QT -> INV lifecycle sync: when an Invoice is created from a parent Quotation/PI,

@@ -665,7 +665,7 @@ export function QuotationSidebarControls({
         />
         <SidebarToggle
           icon={<Sparkles className="w-3 h-3" />}
-          label="Featured Brands Footer"
+          label="Product Categories Footer"
           checked={layoutOptions.showFeaturedBrands}
           onChange={(v) => onToggleOption("showFeaturedBrands", v)}
         />

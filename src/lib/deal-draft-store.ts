@@ -10,6 +10,18 @@ export interface ActivityDraft {
   lastUpdated?: number;
 }
 
+export interface QuotationAiDraft {
+  rawText: string;
+  reviewLines: unknown[];
+  catalogProducts: unknown[];
+  parseMeta: {
+    usedLlm: boolean;
+    fallbackNotice: string | null;
+    learnedAliasCount: number;
+  } | null;
+  lastUpdated?: number;
+}
+
 // Global in-memory storage keyed by dealId -> tabId -> Draft
 const draftStorage = new Map<string, Map<string, unknown>>();
 

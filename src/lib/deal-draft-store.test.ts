@@ -7,6 +7,7 @@ import {
   clearAllDraftsForDeal,
   resetAllDrafts,
   type ActivityDraft,
+  type QuotationAiDraft,
 } from './deal-draft-store';
 
 test.beforeEach(() => {
@@ -86,4 +87,19 @@ test('Draft Store: Multiple deals are completely isolated', () => {
   assert.equal(getDealDraft<ActivityDraft>('deal-alpha', 'activity')?.updateIntent, 'PROGRESS');
   assert.equal(getDealDraft<ActivityDraft>('deal-beta', 'activity')?.text, 'Beta text');
   assert.equal(getDealDraft<ActivityDraft>('deal-beta', 'activity')?.updateIntent, 'FOLLOWUP');
+});
+
+test('Draft Store: Retains Quotation AI Quick Quote draft independently from Activity tab', () => {
+  const dealId = 'deal-quote-1';
+  setDealDraft<ActivityDraft>(dealId, 'activity', { text: 'Activity note' });
+  setDealDraft<QuotationAiDraft>(dealId, 'quotation', {
+    rawText: 'Hair Color Shampoo 5 ctn',
+    reviewLines: [{ lineId: 'l1' }],
+    catalogProducts: [],
+    parseMeta: { usedLlm: true, fallbackNotice: null, learnedAliasCount: 4 },
+  });
+
+  clearDealDraft(dealId, 'quotation');
+  assert.equal(getDealDraft<QuotationAiDraft>(dealId, 'quotation'), undefined);
+  assert.equal(getDealDraft<ActivityDraft>(dealId, 'activity')?.text, 'Activity note');
 });

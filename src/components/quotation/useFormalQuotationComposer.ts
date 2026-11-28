@@ -93,6 +93,12 @@ interface UseFormalQuotationComposerParams {
   onEnsureProductOverview?: (productId: string) => void;
   preparedByDefault: string;
   preparedByUserId?: string | null;
+  defaultCompanyId?: string | null;
+  defaultOpportunityId?: string | null;
+  initialAiAppliedItems?: {
+    items: AiQuickQuoteAppliedItem[];
+    catalogProducts: AiCatalogProductSummary[];
+  } | null;
   initialQuotationSeed?: RequoteSeed | null;
   onQuotationSaved?: (quotation: QuotationDetailDTO) => void;
 }
@@ -117,9 +123,25 @@ export function useFormalQuotationComposer({
   onEnsureProductOverview,
   preparedByDefault,
   preparedByUserId = null,
+  defaultCompanyId = null,
+  defaultOpportunityId = null,
+  initialAiAppliedItems = null,
   initialQuotationSeed = null,
   onQuotationSaved,
 }: UseFormalQuotationComposerParams) {
+  // Revision lineage (supports both initial seed and live History -> Builder re-quotes)
+  const [activeRevision, setActiveRevision] = useState<{
+    id: string;
+    quoteNumber: string;
+  } | null>(
+    initialQuotationSeed?.revisionOfId
+      ? {
+          id: initialQuotationSeed.revisionOfId,
+          quoteNumber: initialQuotationSeed.revisionOfQuoteNumber,
+        }
+      : null
+  );
+
   // Document identity
   const [documentType, setDocumentType] = useState<QuotationDocumentType>(
     initialQuotationSeed?.documentType || "QUOTATION"
@@ -154,14 +176,16 @@ export function useFormalQuotationComposer({
   const customersLoadedRef = useRef(false);
   const [customerPickerFocusTick, setCustomerPickerFocusTick] = useState(0);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(
-    initialQuotationSeed?.companyId || null
+    initialQuotationSeed?.companyId || defaultCompanyId || null
   );
   const [selectedContactId, setSelectedContactId] = useState<string | null>(
     initialQuotationSeed?.contactId || null
   );
   const [selectedOpportunityId, setSelectedOpportunityId] = useState<string | null>(
-    initialQuotationSeed?.opportunityId || null
+    initialQuotationSeed?.opportunityId || defaultOpportunityId || null
   );
+  const didHydrateDefaultCustomerRef = useRef(false);
+  const didApplyInitialAiItemsRef = useRef(false);
   const [customerLastQuotedPrices, setCustomerLastQuotedPrices] = useState<
     CustomerLastQuotedPriceDTO[]
   >([]);
@@ -415,6 +439,40 @@ export function useFormalQuotationComposer({
       mounted = false;
     };
   }, [isActive, preparedByUserId, selectedSalesOwnerId]);
+
+  // Hydrate CRM Account details when launched with defaultCompanyId (e.g. from /pipeline Deal Drawer)
+  useEffect(() => {
+    if (
+      !defaultCompanyId ||
+      initialQuotationSeed ||
+      didHydrateDefaultCustomerRef.current ||
+      customers.length === 0
+    ) {
+      return;
+    }
+    const cust = customers.find((c) => c.id === defaultCompanyId);
+    if (!cust) return;
+    didHydrateDefaultCustomerRef.current = true;
+    const firstContact = cust.contacts[0] || null;
+    const displayName = cust.displayName || cust.name;
+    setSelectedCustomerId(cust.id);
+    setSelectedContactId(firstContact?.id || null);
+    if (defaultOpportunityId) {
+      setSelectedOpportunityId(defaultOpportunityId);
+    }
+    setCustomerFields({
+      companyName: displayName,
+      contactName: firstContact?.name || displayName,
+      email: firstContact?.email || cust.email || "",
+      phone: firstContact?.phone || cust.phone || "",
+      address: cust.address || "",
+      country: cust.country || "",
+      taxId: cust.taxId || "",
+    });
+    if (cust.country) {
+      setShippedTo((prev) => prev || cust.country || "");
+    }
+  }, [customers, defaultCompanyId, defaultOpportunityId, initialQuotationSeed]);
 
   // Hydrate selectedContactId from loaded CRM contacts when re-quoting an existing document
   useEffect(() => {
@@ -1716,6 +1774,23 @@ export function useFormalQuotationComposer({
     [onEnsureProductOverview, markDirty]
   );
 
+  // Hydrate initial AI Quick Quote items passed from Pipeline or Product drawers once on mount
+  useEffect(() => {
+    if (
+      !isActive ||
+      didApplyInitialAiItemsRef.current ||
+      !initialAiAppliedItems ||
+      initialAiAppliedItems.items.length === 0
+    ) {
+      return;
+    }
+    didApplyInitialAiItemsRef.current = true;
+    handleApplyAiQuickQuoteItems(
+      initialAiAppliedItems.items,
+      initialAiAppliedItems.catalogProducts
+    );
+  }, [isActive, initialAiAppliedItems, handleApplyAiQuickQuoteItems]);
+
   const handleToggleOption = useCallback(
     <K extends keyof QuotationLayoutOptions>(key: K, val: QuotationLayoutOptions[K]) => {
       setLayoutOptions((prev) => ({ ...prev, [key]: val }));
@@ -2062,7 +2137,7 @@ export function useFormalQuotationComposer({
           contactId: selectedContactId,
           opportunityId: selectedOpportunityId,
           salesOwnerId: selectedSalesOwnerId,
-          revisionOfId: initialQuotationSeed?.revisionOfId || null,
+          revisionOfId: activeRevision?.id || null,
           status: targetStatus,
           currency,
           exchangeRate: currency === "USD" ? exchangeRate : null,
@@ -2284,10 +2359,142 @@ export function useFormalQuotationComposer({
     ]
   );
 
+  // Load a saved document seed directly into Builder (Re-quote / Convert to Invoice from History tab)
+  const applyRequoteSeed = useCallback(
+    (seed: RequoteSeed, extraProducts: ProductListItemDTO[] = []) => {
+      if (extraProducts.length > 0) {
+        setExtraProductsById((prev) => {
+          const next = { ...prev };
+          for (const p of extraProducts) {
+            next[p.id] = p;
+          }
+          return next;
+        });
+      }
+
+      const todayStr = new Date().toISOString().slice(0, 10);
+      setActiveRevision(
+        seed.revisionOfId
+          ? { id: seed.revisionOfId, quoteNumber: seed.revisionOfQuoteNumber }
+          : null
+      );
+      setDocumentType(seed.documentType);
+      setDocumentDate(todayStr);
+      setIsCustomDocumentNumber(false);
+      setDocumentNumberConflict(null);
+      setTermOfDelivery(seed.incoterm || "FACTORY EX-WORK");
+      setShippedFrom(seed.shippedFrom || "Bangkok, Thailand");
+      setShippedTo(seed.shippedTo || "");
+      setPreparedBy(seed.preparedBy || preparedByDefault);
+      setSelectedSalesOwnerId(seed.salesOwnerId || preparedByUserId || null);
+      setSelectedCustomerId(seed.companyId || null);
+      setSelectedContactId(seed.contactId || null);
+      setSelectedOpportunityId(seed.opportunityId || null);
+      setRequoteWarnings(seed.warnings || []);
+      setCustomerFields({
+        companyName: seed.customerSnapshot.companyName,
+        contactName: seed.customerSnapshot.contactName,
+        email: seed.customerSnapshot.email,
+        phone: seed.customerSnapshot.phone,
+        address: seed.customerSnapshot.address,
+        country: seed.customerSnapshot.country,
+        taxId: seed.customerSnapshot.taxId || null,
+      });
+      setCurrency(seed.currency || "THB");
+      setExchangeRate(seed.exchangeRate || DEFAULT_USD_THB_RATE);
+      setUseCustomerPrices(false);
+      setDiscountType(seed.discountType || "NONE");
+      setDiscountValue(seed.discountValue || 0);
+      setDiscountLabel(seed.discountLabel || "");
+      setVatRate(seed.vatRate || 0);
+      setCountryOfOrigin(seed.countryOfOrigin || "Thailand");
+      setShippingMark(seed.shippingMark || "");
+      setPaymentTerm(seed.paymentTerm || "100% Before Loading");
+      setBankAccount(seed.bankAccount || DEFAULT_BANK_ACCOUNT);
+      setRemarks(seed.note || "");
+      setImportantNotes(
+        seed.importantNotes && seed.importantNotes.length > 0
+          ? [...seed.importantNotes]
+          : [...DEFAULT_IMPORTANT_NOTES]
+      );
+      setLayoutOptions(() => {
+        const base = seed.layoutOptions
+          ? { ...DEFAULT_QUOTATION_LAYOUT_OPTIONS, ...seed.layoutOptions }
+          : { ...DEFAULT_QUOTATION_LAYOUT_OPTIONS };
+        const docMeta = QUOTATION_DOCUMENT_TYPE_META[seed.documentType || "QUOTATION"];
+        if (docMeta.hidePricingByDefault && !seed.layoutOptions) {
+          return {
+            ...base,
+            showPricingColumns: false,
+            showPaymentTerms: false,
+            showBankAccount: false,
+          };
+        }
+        return base;
+      });
+      setRows(
+        seed.items.map((item, idx) => {
+          if (item.itemType === "FREE_KEY" || !item.productId) {
+            return {
+              rowKey: makeRowKey(`fk_${idx}`),
+              itemType: "FREE_KEY" as const,
+              freeKeyCategory: normalizeFreeKeyCategory(item.freeKeyCategory),
+              productId: null,
+              selectedVariantId: null,
+              customProductName: null,
+              customThaiDescription: null,
+              customHsCode: null,
+              customCartonDim: null,
+              cartons: item.quantity || 0,
+              directUnits: item.quantity > 0 ? 0 : item.units || 1,
+              manualNetWeightOverride: item.totalNetWeight ?? null,
+              manualWeightOverride: item.totalWeight ?? null,
+              manualCbmOverride: item.totalCBM ?? null,
+              priceMode: "MANUAL" as const,
+              manualUnitPrice: item.unitPrice,
+              freeKeyName: item.productNameSnapshot || "",
+              freeKeySubNote: item.thaiDescriptionSnapshot || "",
+            };
+          }
+          return {
+            rowKey: makeRowKey(`prod_${item.productId}_${idx}`),
+            itemType: "PRODUCT" as const,
+            freeKeyCategory: "CUSTOM" as const,
+            productId: item.productId,
+            selectedVariantId: item.variantId || null,
+            customProductName: null,
+            customThaiDescription: null,
+            customHsCode: null,
+            customCartonDim: null,
+            cartons: item.quantity || 0,
+            directUnits: item.quantity > 0 ? 0 : item.units || 0,
+            manualNetWeightOverride: null,
+            manualWeightOverride: null,
+            manualCbmOverride: null,
+            priceMode: item.isManualPrice ? ("MANUAL" as const) : ("AUTO" as const),
+            manualUnitPrice: item.isManualPrice ? item.unitPrice : null,
+            freeKeyName: "",
+            freeKeySubNote: "",
+          };
+        })
+      );
+      setSavedQuotation(null);
+      setSaveError(null);
+      setSyncPricesResult(null);
+      setSyncPricesError(null);
+      setHasEditedDraft(true);
+      setHasUnsavedChanges(false);
+      void fetchAutoNumber(seed.documentType, todayStr);
+    },
+    [preparedByDefault, preparedByUserId, fetchAutoNumber]
+  );
+
   return {
     documentData,
     editHandlers,
     // Sidebar props
+    revisionOfQuoteNumber: activeRevision?.quoteNumber || null,
+    applyRequoteSeed,
     documentType,
     documentNumber,
     isCustomDocumentNumber,

@@ -45,6 +45,7 @@ import {
   QuotationLayoutOptions,
   QuotationSalesRepOptionDTO,
   SB_DOCUMENT_COMPANY_INFO,
+  SB_PRODUCT_CATEGORY_LINKS,
   formatQuotationMoney,
   formatQuotationNumber,
   formatSpacedDimension,
@@ -1928,30 +1929,38 @@ export function QuotationFormalDocument({
         </div>
       )}
 
-      {/* ===================== SECTION 8: FEATURED BRANDS FOOTER STRIP ===================== */}
+      {/* ===================== SECTION 8: PRODUCT CATEGORIES FOOTER STRIP ===================== */}
       {opts.showFeaturedBrands && (
-        <div className="pt-1 flex flex-col items-center gap-1.5 print-avoid-break">
-          <a
-            href={SB_DOCUMENT_COMPANY_INFO.featuredBrandsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="block w-full max-w-[640px] hover:opacity-85 transition-opacity"
-            title="Explore SB Interlab Featured Brands"
-          >
-            <img
-              src={SB_DOCUMENT_COMPANY_INFO.featuredBrandsPath}
-              alt="SB Interlab Featured Brands"
-              className="w-full h-auto object-contain"
-              loading="eager"
-            />
-          </a>
+        <div className="pt-2 flex flex-col items-center gap-2 print-avoid-break">
+          <div className="grid grid-cols-7 gap-2 w-full max-w-[400px]">
+            {SB_PRODUCT_CATEGORY_LINKS.map((cat) => (
+              <a
+                key={cat.id}
+                href={cat.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="group flex flex-col items-center gap-1 py-1 px-1 rounded-md hover:bg-slate-50 transition-colors"
+                title={`Explore ${cat.label}`}
+              >
+                <img
+                  src={cat.iconPath}
+                  alt={cat.label}
+                  className="w-6 h-6 object-contain opacity-85 group-hover:opacity-100 transition-opacity"
+                  loading="eager"
+                />
+                <span className="text-[7.5px] font-medium text-[#1F2937] group-hover:text-[#006B63] print:text-black leading-tight text-center whitespace-nowrap transition-colors">
+                  {cat.label}
+                </span>
+              </a>
+            ))}
+          </div>
           <a
             href={SB_DOCUMENT_COMPANY_INFO.featuredBrandsUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-block px-3 py-0.5 rounded-full bg-slate-100 text-[#1F2937] text-[8.5px] font-medium hover:bg-[#E6F9F7] hover:text-[#006B63] transition-colors"
           >
-            Explore more products by clicking on our featured brands above
+            Explore more products by clicking on a category above
           </a>
         </div>
       )}

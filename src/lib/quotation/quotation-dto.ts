@@ -154,6 +154,58 @@ export function compareCustomerVsExportPrice(
   };
 }
 
+export interface QuotationProductCategoryLink {
+  id: string;
+  label: string;
+  iconPath: string;
+  url: string;
+}
+
+export const SB_PRODUCT_CATEGORY_LINKS: readonly QuotationProductCategoryLink[] = [
+  {
+    id: "all-product",
+    label: "All Products",
+    iconPath: "/category%20icons/all-products.svg",
+    url: "https://www.carebeau-enjoy.com/menu-categories/all-product",
+  },
+  {
+    id: "body-care",
+    label: "Body Care",
+    iconPath: "/category%20icons/body-care.svg",
+    url: "https://www.carebeau-enjoy.com/menu-categories/body-care",
+  },
+  {
+    id: "hair-care",
+    label: "Hair Care",
+    iconPath: "/category%20icons/hair-care.svg",
+    url: "https://www.carebeau-enjoy.com/menu-categories/hair-care",
+  },
+  {
+    id: "hair-style",
+    label: "Hair Style",
+    iconPath: "/category%20icons/hair-style.svg",
+    url: "https://www.carebeau-enjoy.com/menu-categories/hair-style",
+  },
+  {
+    id: "facial-care",
+    label: "Facial Care",
+    iconPath: "/category%20icons/facial-care.svg",
+    url: "https://www.carebeau-enjoy.com/menu-categories/facial-care",
+  },
+  {
+    id: "oral-care",
+    label: "Oral Care",
+    iconPath: "/category%20icons/oral-care.svg",
+    url: "https://www.carebeau-enjoy.com/menu-categories/oral-care",
+  },
+  {
+    id: "spa",
+    label: "Spa",
+    iconPath: "/category%20icons/spa.svg",
+    url: "https://www.carebeau-enjoy.com/menu-categories/spa",
+  },
+] as const;
+
 export const SB_DOCUMENT_COMPANY_INFO = {
   logoPath: "/sbinterlab%20logo.svg",
   featuredBrandsPath: "/sb-featured-brands.png",

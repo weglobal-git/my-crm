@@ -31,7 +31,12 @@ async function requireQuotationAiAccess() {
   const role = session.user.role || "GENERAL";
   if (role !== "ADMIN") {
     const visibleKeys = await getUserVisibleMenuKeys(session.user.id);
-    if (!visibleKeys.includes("quotation") && !visibleKeys.includes("product")) {
+    if (
+      !visibleKeys.includes("quotation") &&
+      !visibleKeys.includes("product") &&
+      !visibleKeys.includes("pipeline.quotation") &&
+      !visibleKeys.includes("pipeline.information")
+    ) {
       throw new Error("Forbidden");
     }
   }

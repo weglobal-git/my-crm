@@ -118,6 +118,17 @@ export function sharedMediaKey(
   return ['opportunity-shared-media', dealId];
 }
 
+/** On-Demand Tab Cache Key: only fetch Account Quotation History when viewing the Quotation -> History sub-tab */
+export function dealQuotationHistoryKey(
+  companyId: string | null | undefined,
+  activeTab: string,
+  subTab: string,
+  isOpen: boolean,
+): [string, string] | null {
+  if (!isOpen || !companyId || activeTab !== 'quotation' || subTab !== 'history') return null;
+  return ['deal-quotation-history', companyId];
+}
+
 /** On-Demand Tab Cache Key: only fetch Team Chat messages when Team Chat tab is active */
 export function teamChatKey(
   dealId: string | undefined,

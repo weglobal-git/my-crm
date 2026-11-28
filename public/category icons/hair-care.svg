@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg width="100%" height="100%" viewBox="0 0 100 100" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve" xmlns:serif="http://www.serif.com/" style="fill-rule:evenodd;clip-rule:evenodd;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:1.5;">
+    <g id="HAIR-CARE" serif:id="HAIR CARE" transform="matrix(1.06353,0,0,0.961338,-3.17672,1.93309)">
+        <g transform="matrix(1,0,0,1,-4.36922,-0.0609069)">
+            <path d="M45.535,11.323L66.781,11.323C66.781,11.323 78.947,12.456 64.766,4.97L48.783,4.97C48.783,4.97 42.382,6.518 45.535,11.323Z" style="fill:none;stroke:rgb(46,47,49);stroke-width:3.95px;"/>
+        </g>
+        <g transform="matrix(1,0,0,1,-0.540588,-0.0607336)">
+            <path d="M47.852,17.516L47.852,11.384L53.935,11.384L53.935,17.577L53.753,17.577" style="fill:none;stroke:rgb(46,47,49);stroke-width:3.95px;"/>
+        </g>
+        <g transform="matrix(0.954483,0,0,1,2.27604,0.32881)">
+            <path d="M39.83,29.786C40.291,20.836 44.794,18.241 47.852,17.516" style="fill:none;stroke:rgb(46,47,49);stroke-width:3.95px;"/>
+        </g>
+        <g transform="matrix(0.954483,0,0,1,1.73545,0.268077)">
+            <path d="M47.852,17.516C49.468,17.133 50.681,17.273 50.681,17.273C50.681,17.273 52.017,17.119 53.753,17.577" style="fill:none;stroke:rgb(46,47,49);stroke-width:3.95px;"/>
+        </g>
+        <g transform="matrix(0.954483,0,0,1,2.27604,0.32881)">
+            <path d="M53.753,17.577C56.866,18.398 61.266,21.185 61.556,30.351" style="fill:none;stroke:rgb(46,47,49);stroke-width:3.95px;"/>
+        </g>
+        <g transform="matrix(0.954483,0,0,1,2.27604,0.32881)">
+            <path d="M61.556,30.351C73.95,35.901 73.804,50 73.804,50L73.804,86.163C73.804,93.847 62.076,95.03 62.076,95.03L37.924,95.03C37.924,95.03 26.196,93.847 26.196,86.163L26.196,50C26.196,50 26.039,34.868 39.83,29.786" style="fill:none;stroke:rgb(46,47,49);stroke-width:3.95px;"/>
+        </g>
+        <g transform="matrix(0.954483,0,0,1,2.27604,0.32881)">
+            <path d="M39.83,29.786C42.613,28.76 45.964,28.144 50,28.144L50.141,28.144C54.805,28.161 58.549,29.004 61.556,30.351" style="fill:none;stroke:rgb(46,47,49);stroke-width:3.95px;"/>
+        </g>
+    </g>
+</svg>

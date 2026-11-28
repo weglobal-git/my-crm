@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
-import Link from "next/link";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { useSession } from "next-auth/react";
 import { QuoteStatus } from "@prisma/client";
 import {
@@ -27,11 +27,12 @@ import {
   FolderTree,
   Flame,
   Save,
-  ExternalLink,
   AlertCircle,
   AlertTriangle,
   RefreshCw,
   Loader2,
+  History,
+  CopyPlus,
 } from "lucide-react";
 import {
   ProductListItemDTO,
@@ -44,17 +45,37 @@ import {
 import { getBatchProductOverviews } from "@/lib/actions/product";
 import {
   QuotationDetailDTO,
+  QuotationDocumentType,
+  QuotationListItemDTO,
   RequoteSeed,
+  sanitizeDocumentNumber,
 } from "@/lib/quotation/quotation-dto";
+import {
+  AiCatalogProductSummary,
+  AiQuickQuoteAppliedItem,
+} from "@/lib/quotation/quotation-ai-parser";
+import {
+  deleteQuotation,
+  getQuotationById,
+  getQuotations,
+  getRequotePayload,
+  updateQuotationStatus,
+} from "@/lib/actions/quotation";
+import {
+  buildFormalDocumentDataFromDetail,
+  exportHistoryQuotationCsv,
+} from "@/lib/quotation/quotation-history-tree";
 import { getOptimizedCloudinaryUrl } from "@/lib/utils";
 import { SBHeader } from "@/components/common/SBHeader";
 import { QuotationFormalDocument } from "@/components/quotation/QuotationFormalDocument";
 import { QuotationSidebarControls } from "@/components/quotation/QuotationSidebarControls";
 import { QuotationFgProductPicker } from "@/components/quotation/QuotationFgProductPicker";
 import { QuotationAiQuickQuoteModal } from "@/components/quotation/QuotationAiQuickQuoteModal";
+import { QuotationHistorySidebar } from "@/components/quotation/QuotationHistorySidebar";
+import { QuotationHistoryActionBar } from "@/components/quotation/QuotationHistoryActionBar";
 import { useFormalQuotationComposer } from "@/components/quotation/useFormalQuotationComposer";
 
-interface ProductCatalogPrintModalProps {
+export interface ProductCatalogPrintModalProps {
   isOpen: boolean;
   onClose: () => void;
   selectedProducts: ProductListItemDTO[];
@@ -63,7 +84,17 @@ interface ProductCatalogPrintModalProps {
   availableBrands?: { id?: string; brand: string; count: number; order?: number; isDefault?: boolean }[];
   isExplicitSelection?: boolean;
   initialMode?: "catalog" | "quotation";
+  initialQuotationTab?: "builder" | "history";
   initialOpenAiQuickQuote?: boolean;
+  defaultCompanyId?: string | null;
+  defaultOpportunityId?: string | null;
+  initialAiAppliedItems?: {
+    items: AiQuickQuoteAppliedItem[];
+    catalogProducts: AiCatalogProductSummary[];
+  } | null;
+  initialHistoryDocumentId?: string | null;
+  initialHistoryCompanyId?: string | null;
+  initialHistoryCompanyName?: string | null;
   initialOverviews?: ProductOverviewDTO[];
   initialQuotationSeed?: RequoteSeed | null;
   onQuotationSaved?: (quotation: QuotationDetailDTO) => void;
@@ -226,24 +257,66 @@ export function ProductCatalogPrintModal({
   availableBrands = [],
   isExplicitSelection = false,
   initialMode,
+  initialQuotationTab = "builder",
   initialOpenAiQuickQuote = false,
+  defaultCompanyId = null,
+  defaultOpportunityId = null,
+  initialAiAppliedItems = null,
+  initialHistoryDocumentId = null,
+  initialHistoryCompanyId = null,
+  initialHistoryCompanyName = null,
   initialOverviews,
   initialQuotationSeed = null,
   onQuotationSaved,
 }: ProductCatalogPrintModalProps) {
   const { data: session } = useSession();
   const preparedByName = session?.user?.name || session?.user?.email || "SB Interlab Sales";
+  const currentUserId = session?.user?.id || "";
+  const currentUserRole = (session?.user as { role?: string } | undefined)?.role || "";
 
   // Direct selected products passed from the main product list
-  const effectiveSelectedProducts = selectedProducts;
+  const [dynamicCatalogProducts, setDynamicCatalogProducts] = useState<ProductListItemDTO[]>([]);
+  const effectiveSelectedProducts = useMemo(
+    () => (selectedProducts.length > 0 ? selectedProducts : dynamicCatalogProducts),
+    [selectedProducts, dynamicCatalogProducts]
+  );
 
-  // Document Mode: Catalog vs Formal Quotation
+  // Document Mode: Catalog vs Formal Quotation (and Builder vs History inside Quotation)
   const [docMode, setDocMode] = useState<"catalog" | "quotation">(
-    initialMode || (initialQuotationSeed || initialOpenAiQuickQuote ? "quotation" : "catalog")
+    initialMode ||
+      (initialQuotationSeed ||
+      initialOpenAiQuickQuote ||
+      initialAiAppliedItems ||
+      initialHistoryDocumentId ||
+      initialQuotationTab === "history"
+        ? "quotation"
+        : "catalog")
+  );
+  const [quotationSubTab, setQuotationSubTab] = useState<"builder" | "history">(
+    initialHistoryDocumentId ? "history" : initialQuotationTab
   );
   const [isAiQuickQuoteOpen, setIsAiQuickQuoteOpen] = useState<boolean>(
     Boolean(initialOpenAiQuickQuote)
   );
+
+  // On-demand Quotation History explorer state (only fetched when History tab is opened)
+  const [scopedHistoryCompanyId, setScopedHistoryCompanyId] = useState<string | null>(
+    initialHistoryCompanyId
+  );
+  const [historyQuotations, setHistoryQuotations] = useState<QuotationListItemDTO[]>([]);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [isRefreshingHistory, setIsRefreshingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(
+    initialHistoryDocumentId
+  );
+  const [selectedHistoryDetail, setSelectedHistoryDetail] =
+    useState<QuotationDetailDTO | null>(null);
+  const [loadingHistoryDetailId, setLoadingHistoryDetailId] = useState<string | null>(null);
+  const [isRequotingFromHistory, setIsRequotingFromHistory] = useState(false);
+  const [isDeletingHistory, setIsDeletingHistory] = useState(false);
+  const historyDetailCacheRef = useRef<Map<string, QuotationDetailDTO>>(new Map());
 
   // Details cache fetched from server
   const [detailsCache, setDetailsCache] = useState<Record<string, ProductOverviewDTO>>(() => {
@@ -326,6 +399,20 @@ export function ProductCatalogPrintModal({
     [detailsCache]
   );
 
+  const handleQuotationSaved = useCallback(
+    (saved: QuotationDetailDTO) => {
+      historyDetailCacheRef.current.set(saved.id, saved);
+      setHistoryQuotations((prev) => {
+        const exists = prev.some((q) => q.id === saved.id);
+        return exists
+          ? prev.map((q) => (q.id === saved.id ? saved : q))
+          : [saved, ...prev];
+      });
+      onQuotationSaved?.(saved);
+    },
+    [onQuotationSaved]
+  );
+
   // Formal Quotation / Invoice / Packing List Composer (isolated feature hook)
   const quotationComposer = useFormalQuotationComposer({
     isActive: isOpen && docMode === "quotation",
@@ -335,9 +422,261 @@ export function ProductCatalogPrintModal({
     onEnsureProductOverview: ensureProductOverview,
     preparedByDefault: preparedByName,
     preparedByUserId: session?.user?.id || null,
+    defaultCompanyId,
+    defaultOpportunityId,
+    initialAiAppliedItems,
     initialQuotationSeed,
-    onQuotationSaved,
+    onQuotationSaved: handleQuotationSaved,
   });
+
+  // When opened from /pipeline with no preselected products, sync quotation FG rows into Catalog mode on demand
+  useEffect(() => {
+    if (selectedProducts.length > 0 || docMode !== "catalog") return;
+    const fgIds = Array.from(
+      new Set(
+        quotationComposer.documentData.rows
+          .filter((r) => r.itemType === "PRODUCT" && Boolean(r.productId))
+          .map((r) => r.productId as string)
+      )
+    );
+    if (fgIds.length > 0) {
+      const byId = new Map(quotationComposer.availableFgProducts.map((p) => [p.id, p]));
+      const resolved = fgIds
+        .map((id) => byId.get(id))
+        .filter((p): p is ProductListItemDTO => Boolean(p));
+      if (resolved.length > 0) {
+        setDynamicCatalogProducts(resolved);
+        return;
+      }
+    }
+    if (quotationComposer.availableFgProducts.length > 0) {
+      setDynamicCatalogProducts(quotationComposer.availableFgProducts);
+    }
+  }, [
+    selectedProducts.length,
+    docMode,
+    quotationComposer.documentData.rows,
+    quotationComposer.availableFgProducts,
+  ]);
+
+  // Load full detail for a history document (with local session cache)
+  const handleSelectHistoryDocument = useCallback(async (id: string) => {
+    setSelectedHistoryId(id);
+    setHistoryError(null);
+
+    const cached = historyDetailCacheRef.current.get(id);
+    if (cached) {
+      setSelectedHistoryDetail(cached);
+      return;
+    }
+
+    setLoadingHistoryDetailId(id);
+    try {
+      const detail = await getQuotationById(id);
+      if (detail) {
+        historyDetailCacheRef.current.set(detail.id, detail);
+        setSelectedHistoryDetail(detail);
+      } else {
+        setHistoryError("Selected document could not be found.");
+      }
+    } catch (err) {
+      console.error("Failed to load quotation detail:", err);
+      setHistoryError("Failed to load document preview.");
+    } finally {
+      setLoadingHistoryDetailId((cur) => (cur === id ? null : cur));
+    }
+  }, []);
+
+  // Load history list on demand (supports optional Account scoping when launched from Pipeline)
+  const fetchHistoryList = useCallback(
+    async (opts?: { refresh?: boolean; selectId?: string; companyIdOverride?: string | null }) => {
+      if (opts?.refresh) {
+        setIsRefreshingHistory(true);
+      } else {
+        setIsLoadingHistory(true);
+      }
+      setHistoryError(null);
+      const effectiveCompanyFilter =
+        opts && "companyIdOverride" in opts ? opts.companyIdOverride : scopedHistoryCompanyId;
+      try {
+        const res = await getQuotations({
+          companyId: effectiveCompanyFilter || undefined,
+          limit: 200,
+        });
+        setHistoryQuotations(res.quotations);
+        setHistoryLoaded(true);
+
+        const targetId =
+          opts?.selectId ||
+          (selectedHistoryId && res.quotations.some((q) => q.id === selectedHistoryId)
+            ? selectedHistoryId
+            : res.quotations[0]?.id || null);
+
+        if (targetId) {
+          void handleSelectHistoryDocument(targetId);
+        } else {
+          setSelectedHistoryId(null);
+          setSelectedHistoryDetail(null);
+        }
+      } catch (err) {
+        console.error("Failed to load quotation history:", err);
+        setHistoryError("Failed to load quotation history.");
+      } finally {
+        setIsLoadingHistory(false);
+        setIsRefreshingHistory(false);
+      }
+    },
+    [scopedHistoryCompanyId, selectedHistoryId, handleSelectHistoryDocument]
+  );
+
+  // Trigger on-demand history load the first time History sub-tab becomes active
+  useEffect(() => {
+    if (!isOpen || docMode !== "quotation" || quotationSubTab !== "history") return;
+    if (!historyLoaded && !isLoadingHistory) {
+      void fetchHistoryList();
+    }
+  }, [isOpen, docMode, quotationSubTab, historyLoaded, isLoadingHistory, fetchHistoryList]);
+
+  const historyFormalData = useMemo(
+    () =>
+      selectedHistoryDetail
+        ? buildFormalDocumentDataFromDetail(selectedHistoryDetail)
+        : null,
+    [selectedHistoryDetail]
+  );
+
+  const handleHistoryStatusChange = useCallback(
+    async (id: string, nextStatus: QuoteStatus) => {
+      setHistoryError(null);
+      const prevList = historyQuotations;
+      const prevDetail = selectedHistoryDetail;
+
+      setHistoryQuotations((list) =>
+        list.map((item) => (item.id === id ? { ...item, status: nextStatus } : item))
+      );
+      setSelectedHistoryDetail((cur) =>
+        cur && cur.id === id ? { ...cur, status: nextStatus } : cur
+      );
+      const cached = historyDetailCacheRef.current.get(id);
+      if (cached) {
+        historyDetailCacheRef.current.set(id, { ...cached, status: nextStatus });
+      }
+
+      try {
+        const res = await updateQuotationStatus(id, nextStatus);
+        setHistoryQuotations((list) =>
+          list.map((item) =>
+            item.id === id
+              ? { ...item, status: res.status, sentAt: res.sentAt, updatedAt: res.updatedAt }
+              : item
+          )
+        );
+        setSelectedHistoryDetail((cur) =>
+          cur && cur.id === id
+            ? { ...cur, status: res.status, sentAt: res.sentAt, updatedAt: res.updatedAt }
+            : cur
+        );
+      } catch (err) {
+        console.error("Failed to update quotation status:", err);
+        setHistoryQuotations(prevList);
+        setSelectedHistoryDetail(prevDetail);
+        if (cached) historyDetailCacheRef.current.set(id, cached);
+        setHistoryError("Failed to update status.");
+      }
+    },
+    [historyQuotations, selectedHistoryDetail]
+  );
+
+  const handleHistoryDelete = useCallback(
+    async (id: string) => {
+      setIsDeletingHistory(true);
+      setHistoryError(null);
+      const prevList = historyQuotations;
+      const nextList = historyQuotations.filter((q) => q.id !== id);
+      setHistoryQuotations(nextList);
+      historyDetailCacheRef.current.delete(id);
+
+      try {
+        await deleteQuotation(id);
+        if (selectedHistoryId === id) {
+          const fallbackId = nextList[0]?.id || null;
+          if (fallbackId) {
+            void handleSelectHistoryDocument(fallbackId);
+          } else {
+            setSelectedHistoryId(null);
+            setSelectedHistoryDetail(null);
+          }
+        }
+      } catch (err) {
+        console.error("Failed to delete quotation:", err);
+        setHistoryQuotations(prevList);
+        setHistoryError(
+          err instanceof Error && err.message === "Forbidden"
+            ? "Only the creator or admin/management can delete this document."
+            : "Failed to delete document."
+        );
+      } finally {
+        setIsDeletingHistory(false);
+      }
+    },
+    [historyQuotations, selectedHistoryId, handleSelectHistoryDocument]
+  );
+
+  const handleHistoryRequote = useCallback(
+    async (id: string, overrideDocType?: QuotationDocumentType) => {
+      setIsRequotingFromHistory(true);
+      setHistoryError(null);
+      try {
+        const payload = await getRequotePayload(id, overrideDocType);
+        if (payload.selectedProducts.length === 0 && payload.seed.items.length === 0) {
+          setHistoryError("No line items found in this document.");
+          return;
+        }
+        if (payload.initialOverviews.length > 0) {
+          setDetailsCache((prev) => {
+            const next = { ...prev };
+            for (const dp of payload.initialOverviews) {
+              next[dp.id] = dp;
+            }
+            return next;
+          });
+        }
+        quotationComposer.applyRequoteSeed(payload.seed, payload.selectedProducts);
+        setQuotationSubTab("builder");
+      } catch (err) {
+        console.error("Failed to load re-quote payload:", err);
+        setHistoryError("Failed to open document in Builder.");
+      } finally {
+        setIsRequotingFromHistory(false);
+      }
+    },
+    [quotationComposer]
+  );
+
+  const handleHistoryPrint = useCallback(() => {
+    if (!selectedHistoryDetail) return;
+    const prevTitle = document.title;
+    const safeName = sanitizeDocumentNumber(selectedHistoryDetail.quoteNumber);
+    if (safeName) {
+      document.title = safeName;
+    }
+    window.print();
+    setTimeout(() => {
+      document.title = prevTitle;
+    }, 800);
+  }, [selectedHistoryDetail]);
+
+  const handleJumpToSavedHistory = useCallback(
+    (savedId: string) => {
+      setQuotationSubTab("history");
+      if (!historyLoaded) {
+        void fetchHistoryList({ selectId: savedId });
+      } else {
+        void handleSelectHistoryDocument(savedId);
+      }
+    },
+    [historyLoaded, fetchHistoryList, handleSelectHistoryDocument]
+  );
 
   // Unsaved quotation close confirmation guard
   const [showUnsavedCloseConfirm, setShowUnsavedCloseConfirm] = useState(false);
@@ -817,12 +1156,12 @@ export function ProductCatalogPrintModal({
     URL.revokeObjectURL(url);
   };
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === "undefined") return null;
 
-  return (
+  return createPortal(
     <div
       id="catalog-print-overlay"
-      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 z-[350] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-6 overflow-y-auto"
     >
       {/* High-Fidelity Print Stylesheet */}
       <style
@@ -1041,12 +1380,18 @@ export function ProductCatalogPrintModal({
                 <div className="flex items-center gap-2">
                   <SlidersHorizontal className="w-4 h-4 text-[#C7F33C]" />
                   <span className="text-xs font-bold uppercase tracking-wider text-slate-200">
-                    {docMode === "quotation" ? "Quotation Builder" : "Catalog Options"}
+                    {docMode === "quotation"
+                      ? quotationSubTab === "history"
+                        ? "Quotation History"
+                        : "Quotation Builder"
+                      : "Catalog Options"}
                   </span>
                 </div>
                 <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-[#C7F33C]/15 text-[#C7F33C] border border-[#C7F33C]/30 tabular-nums">
                   {docMode === "quotation"
-                    ? `${quotationComposer.rowCount} rows`
+                    ? quotationSubTab === "history"
+                      ? `${historyQuotations.length} docs`
+                      : `${quotationComposer.rowCount} rows`
                     : `${effectiveSelectedProducts.length} items`}
                 </span>
               </div>
@@ -1078,13 +1423,91 @@ export function ProductCatalogPrintModal({
                   <span>Quotation</span>
                 </button>
               </div>
+
+              {/* Sub-Tab under Quotation: Builder vs History */}
+              {docMode === "quotation" && (
+                <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#18191A] rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setQuotationSubTab("builder")}
+                    className={`py-1.5 px-2 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      quotationSubTab === "builder"
+                        ? "bg-[#323437] text-[#C7F33C]"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    <span>Builder</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuotationSubTab("history")}
+                    className={`py-1.5 px-2 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      quotationSubTab === "history"
+                        ? "bg-[#323437] text-[#C7F33C]"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    <History className="w-3 h-3" />
+                    <span>History</span>
+                  </button>
+                </div>
+              )}
             </div>
 
-            {/* Sidebar Options Area (Scrollable) */}
-            <div className="flex-1 overflow-y-auto p-3.5 space-y-4 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
-              {docMode === "quotation" ? (
+            {/* Sidebar Options Area (Scrollable; History keeps search pinned with internal tree scroll) */}
+            <div
+              className={`flex-1 min-h-0 ${
+                docMode === "quotation" && quotationSubTab === "history"
+                  ? "overflow-hidden flex flex-col p-3"
+                  : "overflow-y-auto p-3.5 space-y-4 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
+              }`}
+            >
+              {docMode === "quotation" && quotationSubTab === "history" ? (
+                <div className="flex flex-col h-full min-h-0 gap-2">
+                  {scopedHistoryCompanyId && (
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white/[0.04] text-[10.5px] text-slate-300 shrink-0">
+                      <span className="truncate">
+                        Account:{" "}
+                        <strong className="text-[#C7F33C]">
+                          {initialHistoryCompanyName || "Current Account"}
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScopedHistoryCompanyId(null);
+                          void fetchHistoryList({
+                            refresh: true,
+                            companyIdOverride: null,
+                          });
+                        }}
+                        className="text-slate-400 hover:text-white underline shrink-0 cursor-pointer"
+                      >
+                        Show all
+                      </button>
+                    </div>
+                  )}
+                  <div className="flex-1 min-h-0">
+                    <QuotationHistorySidebar
+                      quotations={historyQuotations}
+                      isLoading={isLoadingHistory}
+                      isRefreshing={isRefreshingHistory}
+                      error={historyError}
+                      selectedId={selectedHistoryId}
+                      loadingDetailId={loadingHistoryDetailId}
+                      onSelectDocument={(id) => void handleSelectHistoryDocument(id)}
+                      onRefresh={() => void fetchHistoryList({ refresh: true })}
+                    />
+                  </div>
+                </div>
+              ) : docMode === "quotation" ? (
                 <QuotationSidebarControls
-                  revisionOfQuoteNumber={initialQuotationSeed?.revisionOfQuoteNumber || null}
+                  revisionOfQuoteNumber={
+                    quotationComposer.revisionOfQuoteNumber ||
+                    initialQuotationSeed?.revisionOfQuoteNumber ||
+                    null
+                  }
                   documentType={quotationComposer.documentType}
                   documentNumber={quotationComposer.documentNumber}
                   isCustomDocumentNumber={quotationComposer.isCustomDocumentNumber}
@@ -1484,9 +1907,64 @@ export function ProductCatalogPrintModal({
               )}
             </div>
 
-            {/* Sidebar Sticky Bottom: Catalog Export OR 1-Click Quotation Save & Print */}
+            {/* Sidebar Sticky Bottom: History Actions, Catalog Export, OR 1-Click Quotation Save & Print */}
             <div className="sticky bottom-0 bg-[#202123] border-t border-[#353638] p-3 shrink-0 space-y-2">
-              {docMode === "quotation" ? (
+              {docMode === "quotation" && quotationSubTab === "history" ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleHistoryPrint}
+                    disabled={!selectedHistoryDetail || Boolean(loadingHistoryDetailId)}
+                    className="w-full py-2.5 px-3 bg-[#C7F33C] hover:bg-[#b0d635] disabled:opacity-45 disabled:cursor-not-allowed text-black font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    title="Print or Save selected document as A4 PDF"
+                  >
+                    <Printer className="w-4 h-4 text-black" />
+                    <span>
+                      {selectedHistoryDetail
+                        ? `Print ${selectedHistoryDetail.quoteNumber}`
+                        : "Print PDF (A4)"}
+                    </span>
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedHistoryDetail) {
+                          void handleHistoryRequote(selectedHistoryDetail.id);
+                        }
+                      }}
+                      disabled={!selectedHistoryDetail || isRequotingFromHistory}
+                      className="py-2 px-2 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-45 disabled:cursor-not-allowed text-slate-100 font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      title="Open copy in Builder to edit or re-quote"
+                    >
+                      {isRequotingFromHistory ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C7F33C]" />
+                      ) : (
+                        <CopyPlus className="w-3.5 h-3.5 text-[#C7F33C]" />
+                      )}
+                      <span>Re-quote</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedHistoryDetail && historyFormalData) {
+                          exportHistoryQuotationCsv(selectedHistoryDetail, historyFormalData);
+                        }
+                      }}
+                      disabled={!selectedHistoryDetail || !historyFormalData}
+                      className="py-2 px-2 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-45 disabled:cursor-not-allowed text-white font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      title="Export selected document items to CSV"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-[#C7F33C]" />
+                      <span>
+                        CSV ({selectedHistoryDetail ? selectedHistoryDetail.items.length : 0})
+                      </span>
+                    </button>
+                  </div>
+                </>
+              ) : docMode === "quotation" ? (
                 <>
                   {quotationComposer.saveError && (
                     <div className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-lg bg-red-900/30 border border-red-900/50 text-[10.5px] text-red-300 leading-tight">
@@ -1681,7 +2159,9 @@ export function ProductCatalogPrintModal({
               className="flex-1 min-w-0 min-h-0 overflow-y-auto p-4 sm:p-6 lg:p-8 flex flex-col items-center [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
             >
               {/* Re-quote Integrity Warnings Banner (Deleted products / Out-of-Stock formulas) */}
-              {docMode === "quotation" && quotationComposer.requoteWarnings.length > 0 && (
+              {docMode === "quotation" &&
+                quotationSubTab === "builder" &&
+                quotationComposer.requoteWarnings.length > 0 && (
                 <div className="w-full max-w-[820px] mb-4 px-4 py-3 rounded-xl bg-amber-950/40 border border-amber-700/60 flex items-start justify-between gap-3 print-hidden">
                   <div className="flex items-start gap-2.5 min-w-0">
                     <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
@@ -1723,7 +2203,9 @@ export function ProductCatalogPrintModal({
               )}
 
               {/* Saved Quotation Confirmation Banner + Controlled 1-Click Sync to CompanyPrice */}
-              {docMode === "quotation" && quotationComposer.savedQuotation && (
+              {docMode === "quotation" &&
+                quotationSubTab === "builder" &&
+                quotationComposer.savedQuotation && (
                 <div className="w-full max-w-[820px] mb-4 px-4 py-2.5 rounded-xl bg-[#252728] border border-[#C7F33C]/40 flex flex-wrap items-center justify-between gap-2 print-hidden">
                   <div className="flex items-center gap-2 text-xs text-slate-100 min-w-0">
                     <span className="w-5 h-5 rounded-full bg-[#C7F33C] text-black flex items-center justify-center shrink-0">
@@ -1778,14 +2260,16 @@ export function ProductCatalogPrintModal({
                         </span>
                       </button>
                     )}
-                    <Link
-                      href="/quotations"
-                      onClick={onClose}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#3A3B3C] hover:bg-[#4E4F50] border border-[#4E4F50] text-[11px] font-semibold text-[#C7F33C] transition-colors"
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleJumpToSavedHistory(quotationComposer.savedQuotation!.id)
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#3A3B3C] hover:bg-[#4E4F50] text-[11px] font-semibold text-[#C7F33C] transition-colors cursor-pointer"
                     >
-                      <span>View in Quotations</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </Link>
+                      <History className="w-3 h-3" />
+                      <span>View in History</span>
+                    </button>
                   </div>
                 </div>
               )}
@@ -1795,7 +2279,51 @@ export function ProductCatalogPrintModal({
               id="catalog-print-container"
               className="w-full flex flex-col items-center gap-8 print:gap-0"
             >
-              {docMode === "quotation" ? (
+              {docMode === "quotation" && quotationSubTab === "history" ? (
+                loadingHistoryDetailId && !selectedHistoryDetail ? (
+                  <div className="w-full max-w-[820px] my-auto py-24 flex flex-col items-center justify-center gap-3 text-slate-400">
+                    <Loader2 className="w-6 h-6 animate-spin text-[#C7F33C]" />
+                    <p className="text-xs">Loading document preview...</p>
+                  </div>
+                ) : selectedHistoryDetail && historyFormalData ? (
+                  <div className="w-full flex flex-col items-center">
+                    <QuotationHistoryActionBar
+                      quotation={selectedHistoryDetail}
+                      canDelete={
+                        selectedHistoryDetail.creatorId === currentUserId ||
+                        currentUserRole === "ADMIN" ||
+                        currentUserRole === "MANAGEMENT"
+                      }
+                      isRequoting={isRequotingFromHistory}
+                      isDeleting={isDeletingHistory}
+                      onStatusChange={handleHistoryStatusChange}
+                      onRequote={(id, docType) => void handleHistoryRequote(id, docType)}
+                      onOpenLinkedDocument={(id) => void handleSelectHistoryDocument(id)}
+                      onDelete={handleHistoryDelete}
+                    />
+                    <QuotationFormalDocument
+                      data={historyFormalData}
+                      editable={false}
+                    />
+                  </div>
+                ) : (
+                  <div className="w-full max-w-md my-auto text-center py-24 text-slate-400 space-y-2.5">
+                    <History className="w-10 h-10 mx-auto text-slate-600 stroke-[1.25]" />
+                    <p className="text-sm font-medium text-slate-300">
+                      {isLoadingHistory
+                        ? "Loading quotation history..."
+                        : historyQuotations.length > 0
+                        ? "Select a document from an account folder"
+                        : "No saved documents yet"}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {historyQuotations.length > 0
+                        ? "Expand any company folder on the left to preview, reprint, or re-quote."
+                        : "Switch to Builder to create and save your first quotation."}
+                    </p>
+                  </div>
+                )
+              ) : docMode === "quotation" ? (
                 <>
                   <QuotationFormalDocument
                     data={quotationComposer.documentData}
@@ -2521,6 +3049,7 @@ export function ProductCatalogPrintModal({
         </div>
       </div>
     </div>
-  </div>
+  </div>,
+  document.body
   );
 }

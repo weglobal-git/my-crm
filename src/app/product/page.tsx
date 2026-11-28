@@ -26,6 +26,7 @@ export default async function ProductPage() {
     const visibleKeys = await getUserVisibleMenuKeys(userId);
     if (
       !visibleKeys.includes("product") &&
+      !visibleKeys.includes("quotation") &&
       !visibleKeys.includes("pipeline.information")
     ) {
       redirect("/");

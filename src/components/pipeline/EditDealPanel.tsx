@@ -1,6 +1,6 @@
 "use client";
 
-import { MessageSquare, RefreshCw, Sparkles, Copy, Check, Bot, UserPlus, Save, Image as ImageIcon, Link2, FileText, ArrowRightLeft, ListTodo } from "lucide-react";
+import { MessageSquare, RefreshCw, Sparkles, Copy, Check, Bot, UserPlus, Save, Image as ImageIcon, Link2, FileText, ArrowRightLeft, ListTodo, Brain } from "lucide-react";
 import { OpportunityWithRelations } from "./KanbanCard";
 
 import { deleteActivityLog, getOpportunityActivityLogs, updateOpportunity, getOpportunitySharedMedia } from "@/lib/actions/opportunity";
@@ -57,6 +57,9 @@ const RewriteCommentModal = dynamic(() => import("./RewriteCommentModal").then((
 const DealImageLightbox = dynamic(() => import("./DealImageLightbox").then((m) => m.DealImageLightbox), {
   ssr: false,
 });
+const DealQuotationTab = dynamic(() => import("./DealQuotationTab").then((m) => m.DealQuotationTab), {
+  ssr: false,
+});
 import { clearAllDraftsForDeal } from "@/lib/deal-draft-store";
 import { applyOptimisticTopicPatch, rollbackTopicPatch, shouldAcceptRevision, normalizeRevision } from "@/lib/deal-topic-sync";
 import { rollbackDeletedPageItem } from "@/lib/pipeline-delete-rollback";
@@ -91,7 +94,7 @@ const formatDateTime = (date: Date | string) => {
   }).format(new Date(date));
 };
 
-export type TabType = 'activity' | 'system' | 'collaborate' | 'information' | 'cardInfo' | 'progress' | 'teamChat' | 'notes' | 'sharedMedia' | 'summary' | 'manager-call';
+export type TabType = 'activity' | 'system' | 'collaborate' | 'information' | 'cardInfo' | 'progress' | 'teamChat' | 'notes' | 'sharedMedia' | 'summary' | 'quotation' | 'manager-call';
 
 interface EditDealPanelProps {
   deal: OpportunityWithRelations;
@@ -313,6 +316,10 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   const [sharedMediaSubTab, setSharedMediaSubTab] = useState<"images" | "links" | "files">("images");
   const [notesSubTab, setNotesSubTab] = useState<'todo' | 'completed'>('todo');
   const [noteSearchQuery, setNoteSearchQuery] = useState("");
+  const [quotationSubTab, setQuotationSubTab] = useState<'builder' | 'history'>('builder');
+  const [showQuotationMemory, setShowQuotationMemory] = useState(false);
+  const [quotationMemoryCount, setQuotationMemoryCount] = useState(0);
+  const [quotationOpenBlankTick, setQuotationOpenBlankTick] = useState(0);
   const [isSearchingNotes, setIsSearchingNotes] = useState(false);
   const [progressSubTab, setProgressSubTab] = useState<'progress' | 'system'>('progress');
   const [progressSystemSearchQuery, setProgressSystemSearchQuery] = useState("");
@@ -1746,6 +1753,50 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               );
             }
 
+            if (activeTab === 'quotation') {
+              return (
+                <EditDealSubBar
+                  tabs={[
+                    { id: 'builder', label: 'Builder' },
+                    { id: 'history', label: 'History' },
+                  ]}
+                  activeTab={showQuotationMemory ? '' : quotationSubTab}
+                  onTabChange={(tabId) => {
+                    setShowQuotationMemory(false);
+                    setQuotationSubTab(tabId as 'builder' | 'history');
+                  }}
+                  customActionSlot={
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowQuotationMemory((prev) => !prev)}
+                        className={`h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                          showQuotationMemory
+                            ? 'bg-[#C7F33C] text-black'
+                            : 'bg-[#1C1C1D] text-slate-300 hover:text-white hover:bg-[#3A3B3C]'
+                        }`}
+                        title="Manage AI Product Memory & Nicknames"
+                      >
+                        <Brain className="w-3.5 h-3.5" />
+                        {quotationMemoryCount > 0 && (
+                          <span className="text-[10px] tabular-nums">{quotationMemoryCount}</span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setQuotationOpenBlankTick((n) => n + 1)}
+                        className="h-7 px-2.5 rounded-lg bg-[#1C1C1D] hover:bg-[#3A3B3C] text-[11px] font-semibold text-slate-200 hover:text-[#C7F33C] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                        title="Open blank Quotation Builder"
+                      >
+                        <FileText className="w-3 h-3" />
+                        <span>Open Builder</span>
+                      </button>
+                    </div>
+                  }
+                />
+              );
+            }
+
             if (activeTab === 'summary') {
               const summaryActions: SubBarActionItem[] = [
                 {
@@ -1810,6 +1861,15 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               onOpenPreview={handleOpenPreview}
               onShowRewriteModal={() => setShowRewriteModal(true)}
               toast={toast}
+            />
+          ) : activeTab === 'quotation' ? (
+            <DealQuotationTab
+              deal={deal}
+              subTab={quotationSubTab}
+              showMemory={showQuotationMemory}
+              openBlankBuilderTick={quotationOpenBlankTick}
+              isOpen={isOpen}
+              onMemoryCountChange={setQuotationMemoryCount}
             />
           ) : activeTab === 'teamChat' ? (
             <DealTeamChatTab
