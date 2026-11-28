@@ -19,7 +19,9 @@ export type PipelineCapability =
   | 'deal:comment'
   | 'deal:edit_own_comment'
   | 'deal:manage_members'
-  | 'deal:interact';
+  | 'deal:interact'
+  | 'deal:toggle_ai'
+  | 'deal:decide_ai_plan';
 
 export interface DealCapabilitySubject extends OpportunityAccessCheckSubject {
   status?: string;
@@ -135,7 +137,21 @@ export function can(
     }
 
     case 'deal:interact': {
-      // Notes, attachments, and AI accelerators require deal access
+      // Notes, attachments, and deal interactions require deal access
+      if (!subject) return false;
+      return evaluateOpportunityAccess(actor, subject);
+    }
+
+    case 'deal:toggle_ai': {
+      // Owner, Management (within department), or Admin can toggle AI Agent per card
+      if (!subject) return false;
+      if (!evaluateOpportunityAccess(actor, subject)) return false;
+      if (actor.role === 'MANAGEMENT') return true;
+      return subject.ownerId === actor.id || subject.owner?.id === actor.id;
+    }
+
+    case 'deal:decide_ai_plan': {
+      // Owner, Team Members, Management, Admin, or target intake dept member on unclaimed AI Agent cards
       if (!subject) return false;
       return evaluateOpportunityAccess(actor, subject);
     }

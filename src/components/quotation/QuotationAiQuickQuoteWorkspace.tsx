@@ -306,12 +306,19 @@ export function QuotationAiQuickQuoteWorkspace({
         ? [prod.variants[0].id]
         : [];
 
+      const shouldProtectGlobal =
+        Boolean(companyId) &&
+        line.matchedAliasScope === "GLOBAL" &&
+        line.matchedAliasUsageCount >= 3 &&
+        line.selectedProductId !== productId;
+
       return {
         ...line,
         itemIntent: "FG_PRODUCT",
         selectedProductId: productId,
         selectedVariantIds: nextVariantIds,
         rememberAlias: true,
+        rememberScope: shouldProtectGlobal ? "CUSTOMER" : line.rememberScope,
         rememberFormulaToo: line.selectAllFormulas ? false : line.rememberFormulaToo,
         wasUserChanged: true,
         showCatalogSearch: false,
@@ -337,15 +344,23 @@ export function QuotationAiQuickQuoteWorkspace({
   const handleSelectAllVariantsForLine = (lineId: string, productId: string) => {
     const prod = catalogById.get(productId);
     if (!prod || prod.variants.length === 0) return;
-    updateLine(lineId, (line) => ({
-      ...line,
-      selectedProductId: productId,
-      selectedVariantIds: prod.variants.map((v) => v.id),
-      rememberAlias: true,
-      rememberFormulaToo: false,
-      wasUserChanged: true,
-      showCatalogSearch: false,
-    }));
+    updateLine(lineId, (line) => {
+      const shouldProtectGlobal =
+        Boolean(companyId) &&
+        line.matchedAliasScope === "GLOBAL" &&
+        line.matchedAliasUsageCount >= 3 &&
+        line.selectedProductId !== productId;
+      return {
+        ...line,
+        selectedProductId: productId,
+        selectedVariantIds: prod.variants.map((v) => v.id),
+        rememberAlias: true,
+        rememberScope: shouldProtectGlobal ? "CUSTOMER" : line.rememberScope,
+        rememberFormulaToo: false,
+        wasUserChanged: true,
+        showCatalogSearch: false,
+      };
+    });
   };
 
   const summaryCounts = useMemo(() => {
@@ -441,7 +456,7 @@ export function QuotationAiQuickQuoteWorkspace({
             productId: line.selectedProductId,
             variantId: teachVariantId,
             scope: line.rememberScope === "CUSTOMER" && companyId ? "CUSTOMER" : "GLOBAL",
-            companyId: line.rememberScope === "CUSTOMER" ? companyId : null,
+            companyId: companyId || null,
             defaultUnitType:
               line.unitType === "CARTON" || line.unitType === "UNIT"
                 ? line.unitType

@@ -11,7 +11,7 @@ import {
 } from "@/lib/pusher";
 import { releaseAllChannels } from "@/lib/pusher-subscription-manager";
 import { mutate } from "swr";
-import { isPendingAcceleratorsKey } from "@/lib/deal-accelerators-sync";
+import { isAiActionPlanKey, isDealChannelsKey } from "@/lib/ai-agent/types";
 
 export const DORMANCY_TIMEOUT_MS = 45_000; // 45 seconds after tab is hidden
 export const NOTIFICATIONS_CHANGED_EVENT = "my-crm:notifications-changed";
@@ -102,10 +102,11 @@ export function triggerTargetedRecovery() {
     window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED_EVENT));
   }
 
-  // 2. Active Pipeline board, accelerators, mounted team chat & unread mention counters
+  // 2. Active Pipeline board, AI action plans, mounted channels, team chat & unread mention counters
   if (typeof window !== "undefined" && window.location.pathname.startsWith("/pipeline")) {
     void mutate((key) => Array.isArray(key) && key[0] === "pipeline-deals");
-    void mutate(isPendingAcceleratorsKey);
+    void mutate(isAiActionPlanKey);
+    void mutate(isDealChannelsKey);
     void mutate((key) => Array.isArray(key) && key[0] === "deal-team-chat");
     void mutate((key) => Array.isArray(key) && key[0] === "team-chat-unread-mentions");
   }

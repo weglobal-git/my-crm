@@ -1,6 +1,6 @@
 "use client";
 
-import { MessageSquare, RefreshCw, Sparkles, Copy, Check, Bot, UserPlus, Save, Image as ImageIcon, Link2, FileText, ArrowRightLeft, ListTodo, Brain } from "lucide-react";
+import { MessageSquare, RefreshCw, Copy, Check, Bot, UserPlus, Save, Image as ImageIcon, Link2, FileText, ArrowRightLeft, ListTodo, Brain } from "lucide-react";
 import { OpportunityWithRelations } from "./KanbanCard";
 
 import { deleteActivityLog, getOpportunityActivityLogs, updateOpportunity, getOpportunitySharedMedia } from "@/lib/actions/opportunity";
@@ -10,7 +10,20 @@ import { getAccountOverviewKey } from "@/lib/contact/account-cache-keys";
 import type { TeamMemberItem } from "./DealTeamMembersSection";
 import { useDealMembersMutation } from "@/hooks/useDealMembersMutation";
 import { getLatestDealSummary, generateDealSummary } from "@/lib/actions/deal-summary";
-import { getDealAccelerators, generateDealAccelerators, answerDealAccelerator, deleteDealAcceleratorQuestion, type DealAcceleratorsState, type AcceleratorQuestion } from "@/lib/actions/ai-accelerator";
+import {
+  getDealPendingAiActionPlan,
+  generateDealAiActionPlan,
+  approveDealAiActionPlan,
+  cancelDealAiActionPlan,
+  saveAiAdviceAsTodo,
+  markAiAdviceHelpful,
+} from "@/lib/actions/ai-agent";
+import {
+  dealAiActionPlanKey,
+  type AgentActionPlanDTO,
+  type AgentStepDecisionInput,
+  type AiCancelReasonTag,
+} from "@/lib/ai-agent/types";
 import dynamic from "next/dynamic";
 import { requestDealTransfer } from "@/lib/actions/notification";
 import { useEffect, useState, useRef, useCallback, useMemo, Fragment } from "react";
@@ -49,8 +62,6 @@ const loadDealSummaryTab = () => import("./DealSummaryTab").then((m) => m.DealSu
 const DealSummaryTab = dynamic(loadDealSummaryTab, { ssr: false });
 const loadDealSystemLogsTab = () => import("./DealSystemLogsTab").then((m) => m.DealSystemLogsTab);
 const DealSystemLogsTab = dynamic(loadDealSystemLogsTab, { ssr: false });
-const loadDealManagerCallTab = () => import("./DealManagerCallTab").then((m) => m.DealManagerCallTab);
-const DealManagerCallTab = dynamic(loadDealManagerCallTab, { ssr: false });
 const loadDealCollaborateTab = () => import("./DealCollaborateTab").then((m) => m.DealCollaborateTab);
 const DealCollaborateTab = dynamic(loadDealCollaborateTab, { ssr: false });
 
@@ -78,13 +89,6 @@ import { applyOptimisticTopicPatch, rollbackTopicPatch, shouldAcceptRevision, no
 import { rollbackDeletedPageItem } from "@/lib/pipeline-delete-rollback";
 import { dealSummaryKey } from "@/lib/pipeline-activity-cache";
 import { isDueDateFulfilled } from "@/lib/business-days";
-import {
-  isPendingAcceleratorsKey,
-  decrementPendingBadge,
-  incrementPendingBadge,
-  setPendingBadgeCount,
-  dealAcceleratorsKey,
-} from "@/lib/deal-accelerators-sync";
 import { renderCommentText } from "@/components/ui/HighlightText";
 export { renderCommentText };
 import { acquireChannelWhenConnected } from "@/lib/pusher-subscription-manager";
@@ -107,7 +111,7 @@ const formatDateTime = (date: Date | string) => {
   }).format(new Date(date));
 };
 
-export type TabType = 'activity' | 'system' | 'collaborate' | 'information' | 'cardInfo' | 'progress' | 'teamChat' | 'notes' | 'sharedMedia' | 'summary' | 'quotation' | 'manager-call';
+export type TabType = 'activity' | 'system' | 'collaborate' | 'information' | 'cardInfo' | 'progress' | 'teamChat' | 'notes' | 'sharedMedia' | 'summary' | 'quotation';
 
 interface EditDealPanelProps {
   deal: OpportunityWithRelations;
@@ -140,9 +144,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
 
   // Try to find the initial tab matching a visible right menu, fallback cleanly (never 'activity' if hidden)
   const allowedInitialTab: TabType =
-    initialTab === 'manager-call' && canSeeActivity
-      ? 'manager-call'
-      : rightMenus.find(m => m.key.endsWith(`.${initialTab}`))
+    rightMenus.find(m => m.key.endsWith(`.${initialTab}`))
       ? initialTab
       : (rightMenus.find(m => m.key === 'pipeline.progress')
           ? 'progress'
@@ -155,6 +157,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
 
   const { toast } = useDialog();
   const [showRewriteModal, setShowRewriteModal] = useState(false);
+  // Removed legacy copy-paste AI modal; Channels, Brief & Memory live inside the Bot tab
 
   // Lightbox Preview State (Supports multi-image gallery with Next/Prev)
   const [previewLightbox, setPreviewLightbox] = useState<{
@@ -296,7 +299,12 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   const hasCardActions = Boolean(canCloseDeal || canConvert || canConvertToInternal || canDelete);
   const canEditDueDate = (isOwner || isAdmin || userRole === "MANAGEMENT") && (isAdmin || canSeeActivity);
   const canEditTopic = isOwner || isAdmin || (isTeamMember && canSeeActivity);
-  const canUseManagerCall = Boolean((isAdmin || isManagerOfOwner) && (isAdmin || canSeeActivity));
+  const isAiVirtualOwner = Boolean(deal.owner?.isAiSystemUser);
+  const canDecideAiPlan = Boolean(
+    canSeeActivity &&
+      (isAdmin || isOwner || isTeamMember || isManagerOfOwner || isAiVirtualOwner)
+  );
+  const canManageAiMemory = Boolean(isAdmin || userRole === "MANAGEMENT");
 
 
   // Card Actions Drawer State (Standard Component)
@@ -389,8 +397,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       void loadDealQuotationTab();
     } else if (tabId === 'system') {
       void loadDealSystemLogsTab();
-    } else if (tabId === 'manager-call') {
-      void loadDealManagerCallTab();
     }
   }, [deal?.id, deal?.company?.id]);
 
@@ -431,6 +437,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
         emailVerified: null,
         image: l.user?.image ?? null,
         role: 'GENERAL' as Role,
+        isAiSystemUser: false,
         lineUserId: null,
         lineDisplayName: null,
         lineNotifyEnabled: false,
@@ -496,373 +503,217 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [isCopiedSummary, setIsCopiedSummary] = useState(false);
 
-  // AI Deal Accelerators State (strictly on-demand when Manager Call tab is active)
+  // AI Agent Action Plan State (on-demand ONLY when Activity tab is active AND deal has a pending AI plan)
+  const [localHasPendingAiPlan, setLocalHasPendingAiPlan] = useState(Boolean(deal.hasPendingAiPlan));
+  const [prevDealPendingSync, setPrevDealPendingSync] = useState(
+    `${deal.id}:${Boolean(deal.hasPendingAiPlan)}`
+  );
+  const nextDealPendingSync = `${deal.id}:${Boolean(deal.hasPendingAiPlan)}`;
+  if (nextDealPendingSync !== prevDealPendingSync) {
+    setPrevDealPendingSync(nextDealPendingSync);
+    setLocalHasPendingAiPlan(Boolean(deal.hasPendingAiPlan));
+  }
+
   const {
-    data: acceleratorsResponse,
-    mutate: mutateAccelerators,
+    data: aiPlanResponse,
+    mutate: mutateAiPlan,
   } = useSWR(
-    dealAcceleratorsKey(deal.id, activeTab, isOpen),
-    ([, id]) => getDealAccelerators(id),
+    dealAiActionPlanKey(deal.id, activeTab, isOpen, localHasPendingAiPlan),
+    ([, id]) => getDealPendingAiActionPlan(id),
     { revalidateOnFocus: false, dedupingInterval: 5000 }
   );
+  const pendingAiPlan: AgentActionPlanDTO | null = localHasPendingAiPlan
+    ? (aiPlanResponse?.data ?? null)
+    : null;
+  const [isGeneratingAiPlan, setIsGeneratingAiPlan] = useState(false);
+  const [isSubmittingAiPlan, setIsSubmittingAiPlan] = useState(false);
 
-  const acceleratorsState = acceleratorsResponse?.data;
-  const [isGeneratingAccelerators, setIsGeneratingAccelerators] = useState(false);
-  const [isAnsweringQuestionId, setIsAnsweringQuestionId] = useState<string | null>(null);
-  const [isDeletingQuestionId, setIsDeletingQuestionId] = useState<string | null>(null);
-  // Revalidate accelerators state when entering Manager tab only if data is not yet loaded
-  useEffect(() => {
-    if (isOpen && activeTab === 'manager-call' && !acceleratorsResponse?.data) {
-      void mutateAccelerators();
-    }
-  }, [isOpen, activeTab, mutateAccelerators, acceleratorsResponse?.data]);
-
-  // Deduplicate pending and answered questions so no duplicate cards ever render in the Manager tab
-  const { pendingQuestions, answeredQuestions } = useMemo(() => {
-    const rawQuestions = acceleratorsState?.questions || [];
-
-    // 1. Collect all answered question texts (trimmed, lowercased)
-    const answeredMap = new Map<string, AcceleratorQuestion>();
-    for (const q of rawQuestions) {
-      if (q.status === 'ANSWERED') {
-        const key = q.question.trim().toLowerCase();
-        if (!answeredMap.has(key) || new Date(q.answeredAt || q.createdAt || 0) > new Date(answeredMap.get(key)!.answeredAt || answeredMap.get(key)!.createdAt || 0)) {
-          answeredMap.set(key, q);
-        }
-      }
-    }
-
-    // 2. Pending questions: exclude any question text that was already answered, and keep only 1 pending per question text
-    const pendingMap = new Map<string, AcceleratorQuestion>();
-    for (const q of rawQuestions) {
-      if (q.status === 'PENDING') {
-        const key = q.question.trim().toLowerCase();
-        if (answeredMap.has(key)) continue;
-        if (!pendingMap.has(key) || new Date(q.createdAt || 0) > new Date(pendingMap.get(key)!.createdAt || 0)) {
-          pendingMap.set(key, q);
-        }
-      }
-    }
-
-    return {
-      pendingQuestions: Array.from(pendingMap.values()),
-      answeredQuestions: Array.from(answeredMap.values()),
-    };
-  }, [acceleratorsState?.questions]);
-  const pendingQuestionsCount = pendingQuestions.length;
-
-  // Pure clock state for live elapsed wait timer
-  const [currentTime, setCurrentTime] = useState(() => Date.now());
-  useEffect(() => {
-    if (pendingQuestions.length === 0) return;
-    const interval = setInterval(() => {
-      setCurrentTime(Date.now());
-    }, 30000);
-    return () => clearInterval(interval);
-  }, [pendingQuestions.length]);
-
-  const getElapsedWaitText = () => {
-    if (!pendingQuestions || pendingQuestions.length === 0) return '';
-    let earliestCreatedAt: Date | null = null;
-    for (const q of pendingQuestions) {
-      if (q.createdAt) {
-        const d = new Date(q.createdAt);
-        if (!earliestCreatedAt || d < earliestCreatedAt) {
-          earliestCreatedAt = d;
-        }
-      }
-    }
-    if (!earliestCreatedAt) return '';
-    const diffMs = Math.max(0, currentTime - earliestCreatedAt.getTime());
-    const diffSec = Math.floor(diffMs / 1000);
-    const days = Math.floor(diffSec / (24 * 3600));
-    const hours = Math.floor((diffSec % (24 * 3600)) / 3600);
-    const minutes = Math.floor((diffSec % 3600) / 60);
-    const pad = (n: number) => n.toString().padStart(2, '0');
-
-    if (days > 0) {
-      return `${days}DAY | ${pad(hours)}:${pad(minutes)}`;
-    }
-    return `${pad(hours)}:${pad(minutes)}`;
-  };
-
-  const handleAnswerAccelerator = async (questionId: string, answer: string) => {
-    if (!answer.trim() || isAnsweringQuestionId) return;
-    const cleanAnswer = answer.trim();
-    setIsAnsweringQuestionId(questionId);
-    const previousState = acceleratorsResponse;
-
-    // 1. Optimistic UI update (< 10ms)
-    if (acceleratorsState) {
-      const targetQ = acceleratorsState.questions?.find(q => q.id === questionId);
-      const targetText = targetQ?.question?.trim()?.toLowerCase();
-
-      const updatedQuestions = (acceleratorsState.questions || []).map(q => {
-        if (q.id === questionId || (targetText && q.question.trim().toLowerCase() === targetText)) {
-          return {
-            ...q,
-            status: 'ANSWERED' as const,
-            answer: cleanAnswer,
-            answeredBy: session?.user?.name || 'คุณ',
-            answeredByImage: session?.user?.image || null,
-            answeredAt: new Date().toISOString(),
-          };
-        }
-        return q;
-      });
-
-      // Deduplicate answered questions so only 1 entry per question text exists
-      const seen = new Set<string>();
-      const dedupedQuestions: AcceleratorQuestion[] = [];
-      for (const q of updatedQuestions) {
-        if (q.status === 'ANSWERED') {
-          const key = q.question.trim().toLowerCase();
-          if (seen.has(key)) continue;
-          seen.add(key);
-        }
-        dedupedQuestions.push(q);
-      }
-
-      const optimisticState = {
-        ...acceleratorsState,
-        questions: dedupedQuestions,
-        updatedAt: new Date().toISOString(),
-      };
-      void mutate(['deal-accelerators', deal.id], { success: true, data: optimisticState }, false);
-      void mutateAccelerators({ success: true, data: optimisticState }, false);
-
-      // Optimistically decrement pending counter on board preserving object structure
-      void mutate(
-        isPendingAcceleratorsKey,
-        (prevMap: Record<string, { count: number; earliestPendingAt: string | null }> | undefined) =>
-          decrementPendingBadge(prevMap, deal.id),
-        false
-      );
-
-      // Optimistically remove the urgent call log from local activity logs
-      if (loadActivityLogs) {
-        void loadActivityLogs(
-          (currentPages) => {
-            if (!currentPages) return currentPages;
-            return currentPages.map((page) => ({
-              ...page,
-              data: page.data.filter(l => {
-                if (l.content.startsWith(`[URGENT_CALL:${questionId}]`)) return false;
-                if (targetQ && l.content.startsWith(`[URGENT_CALL:${targetQ.id}]`)) return false;
-                if (targetText && l.content.startsWith('[URGENT_CALL:') && l.content.toLowerCase().includes(targetText)) return false;
-                return true;
-              }),
-            }));
-          },
-          false
-        );
-      }
-    }
-
-    const rollbackAnswerPendingBadge = () => {
-      void mutate(
-        isPendingAcceleratorsKey,
-        (prevMap: Record<string, { count: number; earliestPendingAt: string | null }> | undefined) =>
-          incrementPendingBadge(prevMap, deal.id),
-        false
-      );
-    };
-
-    // 2. Fire server action in background without blocking UI or triggering redundant GET re-fetches
+  const handlePrepareAiPlanFromContext = async () => {
+    if (isGeneratingAiPlan) return;
+    setIsGeneratingAiPlan(true);
     try {
-      const res = await answerDealAccelerator(deal.id, questionId, cleanAnswer);
+      const res = await generateDealAiActionPlan(deal.id);
       if (res.success && res.data) {
-        void mutate(['deal-accelerators', deal.id], { success: true, data: res.data }, false);
-        void mutateAccelerators({ success: true, data: res.data }, false);
-      } else {
-        console.error('Failed to answer accelerator:', res.error);
-        if (previousState) {
-          void mutate(['deal-accelerators', deal.id], previousState, false);
-          void mutateAccelerators(previousState, false);
-        }
-        rollbackAnswerPendingBadge();
-        void loadActivityLogs();
-        toast({ title: 'บันทึกคำตอบไม่สำเร็จ', description: res.error || 'เกิดข้อผิดพลาดในการบันทึกคำตอบ', type: 'error' });
-      }
-    } catch (err) {
-      console.error('Failed to answer accelerator:', err);
-      if (previousState) {
-        void mutate(['deal-accelerators', deal.id], previousState, false);
-        void mutateAccelerators(previousState, false);
-      }
-      rollbackAnswerPendingBadge();
-      void loadActivityLogs();
-      const errMsg = err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการบันทึกคำตอบ';
-      toast({ title: 'บันทึกคำตอบไม่สำเร็จ', description: errMsg, type: 'error' });
-    } finally {
-      setIsAnsweringQuestionId(null);
-    }
-  };
-
-  const handleDeleteAcceleratorQuestion = async (questionId: string) => {
-    if (isDeletingQuestionId) return;
-    setIsDeletingQuestionId(questionId);
-    const targetQ = acceleratorsState?.questions?.find(q => q.id === questionId);
-    const isPendingQ = targetQ?.status === 'PENDING';
-
-    const rollbackDeletePendingBadge = () => {
-      if (!isPendingQ) return;
-      void mutate(
-        isPendingAcceleratorsKey,
-        (prevMap: Record<string, { count: number; earliestPendingAt: string | null }> | undefined) =>
-          incrementPendingBadge(prevMap, deal.id),
-        false
-      );
-    };
-
-    try {
-      const previousState = acceleratorsResponse;
-
-      // 1. Optimistically remove question from Accelerators State
-      if (previousState?.data) {
-        const updatedQuestions = previousState.data.questions.filter(q => q.id !== questionId);
-        const newState = { ...previousState.data, questions: updatedQuestions };
-        void mutate(['deal-accelerators', deal.id], { success: true, data: newState }, false);
-        void mutateAccelerators({ success: true, data: newState }, false);
-      }
-
-      // 2. If it was pending, optimistically decrement badge count preserving object structure
-      if (isPendingQ) {
+        setLocalHasPendingAiPlan(true);
+        void mutate(['deal-ai-action-plan', deal.id], { success: true, data: res.data }, false);
+        void mutateAiPlan({ success: true, data: res.data }, false);
         void mutate(
-          isPendingAcceleratorsKey,
-          (prevMap: Record<string, { count: number; earliestPendingAt: string | null }> | undefined) =>
-            decrementPendingBadge(prevMap, deal.id),
-          false
+          (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
+          (current: OpportunityWithRelations[] | undefined) =>
+            current?.map((d) =>
+              d.id === deal.id ? { ...d, aiEnabled: true, hasPendingAiPlan: true } : d
+            ),
+          { revalidate: false }
         );
-      }
-
-      // 3. Optimistically remove from local activity logs
-      if (loadActivityLogs) {
-        void loadActivityLogs(
-          (currentPages) => {
-            if (!currentPages) return currentPages;
-            return currentPages.map((page) => ({
-              ...page,
-              data: page.data.filter(l => !l.content.startsWith(`[URGENT_CALL:${questionId}]`)),
-            }));
-          },
-          false
-        );
-      }
-
-      // 4. Fire server action in background without re-fetching all deals or logs
-      const res = await deleteDealAcceleratorQuestion(deal.id, questionId);
-      if (!res.success) {
-        console.error('Failed to delete question:', res.error);
-        if (previousState) {
-          void mutate(['deal-accelerators', deal.id], previousState, false);
-          void mutateAccelerators(previousState, false);
-        }
-        rollbackDeletePendingBadge();
-        void loadActivityLogs();
-        toast({ title: 'ลบคำถามไม่สำเร็จ', description: res.error || 'เกิดข้อผิดพลาดในการลบคำถาม', type: 'error' });
-      } else if (res.data) {
-        void mutate(['deal-accelerators', deal.id], { success: true, data: res.data }, false);
-        void mutateAccelerators({ success: true, data: res.data }, false);
+        setActiveTab('activity');
+        toast({
+          title: 'AI เตรียมแผนงานเรียบร้อย',
+          description: `วิเคราะห์บริบททั้งหมดและเสนอ ${res.data.steps.length} ขั้นตอนไว้ด้านบนแชทแล้ว`,
+          type: 'success',
+        });
+      } else {
+        toast({
+          title: 'สร้างแผน AI ไม่สำเร็จ',
+          description: res.error || 'ไม่สามารถวิเคราะห์แผนงานได้',
+          type: 'error',
+        });
       }
     } catch (err) {
-      console.error('Failed to delete question:', err);
-      if (acceleratorsResponse) {
-        void mutate(['deal-accelerators', deal.id], acceleratorsResponse, false);
-        void mutateAccelerators(acceleratorsResponse, false);
-      }
-      rollbackDeletePendingBadge();
-      void loadActivityLogs();
-      const errMsg = err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการลบคำถาม';
-      toast({ title: 'ลบคำถามไม่สำเร็จ', description: errMsg, type: 'error' });
+      toast({
+        title: 'สร้างแผน AI ไม่สำเร็จ',
+        description: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+        type: 'error',
+      });
     } finally {
-      setIsDeletingQuestionId(null);
+      setIsGeneratingAiPlan(false);
     }
   };
 
-  const handleRefreshAccelerators = async () => {
-    setIsGeneratingAccelerators(true);
+  const handleApproveAiPlan = async (decisions: AgentStepDecisionInput[]) => {
+    if (!pendingAiPlan || isSubmittingAiPlan) return;
+    setIsSubmittingAiPlan(true);
     try {
-      const res = await generateDealAccelerators(deal.id, acceleratorsState?.targetGoal);
-      if (res.success && res.data) {
-        const newAiQuestions = (res.data.questions || []).filter(q => q.source === 'AI' && q.status === 'PENDING');
-        const oldPendingAiIds = new Set(
-          (acceleratorsState?.questions || [])
-            .filter(q => q.source === 'AI' && q.status === 'PENDING')
-            .map(q => q.id)
-        );
-
-        // Optimistically synchronize ActivityLog in memory to prevent duplicate cards during DB roundtrip
-        if (loadActivityLogs) {
-          const newAiLogs = newAiQuestions.map(q => ({
-            id: `synth_log_${q.id}`,
-            content: `[URGENT_CALL:${q.id}] ${q.question}`,
-            type: 'COMMENT',
-            opportunityId: deal.id,
-            userId: session?.user?.id || '',
-            createdAt: new Date(),
-            updatedAt: new Date(),
-            isEdited: false,
-            parentId: null,
-            user: {
-              id: session?.user?.id || '',
-              name: 'AI Assistant',
-              image: null,
-              email: null,
-              role: 'ADMIN' as Role,
-            },
-            replies: [],
-          })) as unknown as ActivityLogWithRelations[];
-
+      const res = await approveDealAiActionPlan({
+        planId: pendingAiPlan.id,
+        decisions,
+      });
+      if (res.success) {
+        setLocalHasPendingAiPlan(false);
+        void mutate(['deal-ai-action-plan', deal.id], { success: true, data: null }, false);
+        void mutateAiPlan({ success: true, data: null }, false);
+        if (res.createdActivityLog && loadActivityLogs) {
+          const newLogItem = res.createdActivityLog as ActivityLogWithRelations;
           void loadActivityLogs(
-            (currentPages) => {
-              if (!currentPages || currentPages.length === 0) {
-                return [{ data: newAiLogs }];
-              }
-              const cleanedPages = currentPages.map(page => ({
-                ...page,
-                data: page.data.filter(l => {
-                  if (!l.content.startsWith('[URGENT_CALL:')) return true;
-                  const match = l.content.match(/^\[URGENT_CALL:([^\]]+)\]/);
-                  const id = match ? match[1] : '';
-                  return !oldPendingAiIds.has(id);
-                }),
-              }));
-              cleanedPages[0] = {
-                ...cleanedPages[0],
-                data: [...newAiLogs, ...cleanedPages[0].data],
-              };
-              return cleanedPages;
+            (pages) => {
+              if (!pages || pages.length === 0) return [{ data: [newLogItem] }];
+              return [{ ...pages[0], data: [newLogItem, ...pages[0].data] }, ...pages.slice(1)];
             },
-            false
+            { revalidate: false }
           );
         }
-
-        void mutate(['deal-accelerators', deal.id], { success: true, data: res.data }, false);
-        await mutateAccelerators({ success: true, data: res.data }, false);
-
-        const pendingCount = (res.data.questions || []).filter(q => q.status === 'PENDING').length;
-        void mutate(
-          isPendingAcceleratorsKey,
-          (prevMap: Record<string, { count: number; earliestPendingAt: string | null }> | undefined) =>
-            setPendingBadgeCount(prevMap, deal.id, pendingCount),
-          false
-        );
+        if (res.updatedDeal) {
+          const updated = res.updatedDeal as OpportunityWithRelations;
+          void mutate(
+            (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
+            (current: OpportunityWithRelations[] | undefined) =>
+              current?.map((d) => (d.id === deal.id ? { ...d, ...updated, hasPendingAiPlan: false } : d)),
+            { revalidate: false }
+          );
+        }
+        void mutate((key) => Array.isArray(key) && key[0] === 'dashboard:leaderboard');
+        toast({
+          title: res.claimedFromAi
+            ? 'อนุมัติแผนและรับดูแลการ์ดนี้แล้ว'
+            : 'อนุมัติแผน AI เรียบร้อย',
+          description: `ดำเนินการ ${res.approvedCount ?? 0} ขั้นตอน • AI บันทึกการเรียนรู้แล้ว`,
+          type: 'success',
+        });
       } else {
-        console.error('Failed to generate accelerators:', res.error);
-        toast({ title: 'AI Accelerator Error', description: res.error || 'ไม่สามารถสร้างคำถาม AI ได้', type: 'error' });
+        toast({
+          title: 'อนุมัติไม่สำเร็จ',
+          description: res.error || 'เกิดข้อผิดพลาดในการดำเนินการตามแผน',
+          type: 'error',
+        });
       }
     } catch (err) {
-      console.error('Failed to generate accelerators:', err);
-      const errMsg = err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อกับ AI ได้';
-      toast({ title: 'AI Accelerator Error', description: errMsg, type: 'error' });
+      toast({
+        title: 'อนุมัติไม่สำเร็จ',
+        description: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+        type: 'error',
+      });
     } finally {
-      setIsGeneratingAccelerators(false);
+      setIsSubmittingAiPlan(false);
+    }
+  };
+
+  const handleSaveAdviceAsTodo = async () => {
+    if (!pendingAiPlan || isSubmittingAiPlan) return;
+    setIsSubmittingAiPlan(true);
+    try {
+      const res = await saveAiAdviceAsTodo(pendingAiPlan.id);
+      if (res.success) {
+        setLocalHasPendingAiPlan(false);
+        void mutate(['deal-ai-action-plan', deal.id], { success: true, data: null }, false);
+        void mutateAiPlan({ success: true, data: null }, false);
+        void mutate(['deal-notes', deal.id]);
+        void mutate(
+          (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
+          (current: OpportunityWithRelations[] | undefined) =>
+            current?.map((d) => (d.id === deal.id ? { ...d, hasPendingAiPlan: false } : d)),
+          { revalidate: false }
+        );
+        toast({
+          title: 'บันทึกเป็น To-Do แล้ว',
+          description: 'เพิ่มโพยคำแนะนำลงแท็บ Notes / To-Do เรียบร้อยแล้ว',
+          type: 'success',
+        });
+      } else {
+        toast({
+          title: 'บันทึกไม่สำเร็จ',
+          description: res.error || 'เกิดข้อผิดพลาด',
+          type: 'error',
+        });
+      }
+    } finally {
+      setIsSubmittingAiPlan(false);
+    }
+  };
+
+  const handleMarkAdviceHelpful = async () => {
+    if (!pendingAiPlan) return;
+    const res = await markAiAdviceHelpful(pendingAiPlan.id);
+    if (res.success) {
+      toast({
+        title: 'บันทึกคะแนนให้ AI แล้ว (+2)',
+        type: 'success',
+      });
+    }
+  };
+
+  const handleCancelAiPlan = async (reasonTag?: AiCancelReasonTag, feedbackNote?: string) => {
+    if (!pendingAiPlan || isSubmittingAiPlan) return;
+    setIsSubmittingAiPlan(true);
+    try {
+      const res = await cancelDealAiActionPlan({
+        planId: pendingAiPlan.id,
+        cancelReasonTag: reasonTag,
+        feedbackNote,
+      });
+      if (res.success) {
+        setLocalHasPendingAiPlan(false);
+        void mutate(['deal-ai-action-plan', deal.id], { success: true, data: null }, false);
+        void mutateAiPlan({ success: true, data: null }, false);
+        void mutate(
+          (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
+          (current: OpportunityWithRelations[] | undefined) =>
+            current?.map((d) => (d.id === deal.id ? { ...d, hasPendingAiPlan: false } : d)),
+          { revalidate: false }
+        );
+        toast({
+          title: 'ยกเลิกแผนงาน AI แล้ว',
+          description: 'AI บันทึก feedback เพื่อปรับปรุงรอบถัดไปแล้ว',
+          type: 'info',
+        });
+      } else {
+        toast({
+          title: 'ยกเลิกไม่สำเร็จ',
+          description: res.error || 'เกิดข้อผิดพลาด',
+          type: 'error',
+        });
+      }
+    } catch (err) {
+      toast({
+        title: 'ยกเลิกไม่สำเร็จ',
+        description: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
+        type: 'error',
+      });
+    } finally {
+      setIsSubmittingAiPlan(false);
     }
   };
 
   // Deal Summary View Mode State ('summary' | 'prompt')
-  const [summaryViewMode, setSummaryViewMode] = useState<'summary' | 'prompt'>('summary');
+  const [summaryViewMode, setSummaryViewMode] = useState<'summary' | 'memory' | 'prompt'>('summary');
 
   const handleGenerateSummary = async () => {
     setIsGeneratingSummary(true);
@@ -938,13 +789,8 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     const handleUpdate = (data?: ActivityUpdateEvent & {
       dealId?: string;
       action?: string;
-      state?: DealAcceleratorsState;
-      pendingCount?: number;
-      question?: AcceleratorQuestion;
-      questions?: AcceleratorQuestion[];
-      deletedQuestionId?: string;
-      questionId?: string;
-      answeredQuestion?: AcceleratorQuestion;
+      hasPendingAiPlan?: boolean;
+      plan?: AgentActionPlanDTO | null;
       message?: DealTeamChatMessageDTO;
       messageId?: string;
       summary?: {
@@ -1090,118 +936,15 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           }
         } else if (data?.action === 'DEAL_SUMMARY_UPDATED') {
           void mutate(['deal-summary-on-demand', deal.id]);
-        } else if (data?.action === 'DEAL_ACCELERATORS_UPDATED') {
-          if (data?.state) {
-            void mutate(['deal-accelerators', deal.id], { success: true, data: data.state }, false);
-            void mutateAccelerators({ success: true, data: data.state }, false);
+        } else if (data?.action === 'AI_ACTION_PLAN_UPDATED') {
+          if (typeof data?.hasPendingAiPlan === 'boolean') {
+            setLocalHasPendingAiPlan(data.hasPendingAiPlan);
+          }
+          if (data?.plan !== undefined) {
+            void mutate(['deal-ai-action-plan', deal.id], { success: true, data: data.plan }, false);
+            void mutateAiPlan({ success: true, data: data.plan }, false);
           } else {
-            void mutate(['deal-accelerators', deal.id]);
-            void mutateAccelerators();
-          }
-
-          // Realtime in-memory Activity feed delta update (0ms sync across all connected clients)
-          if (loadActivityLogs) {
-            const questionToAdd = data?.question || (data?.questions && data.questions[0]);
-            const deletedQId = data?.deletedQuestionId || data?.questionId;
-
-            void loadActivityLogs(
-              (currentPages) => {
-                if (!currentPages || currentPages.length === 0) {
-                  if (questionToAdd && questionToAdd.status === 'PENDING') {
-                    const syntheticLog = {
-                      id: `pusher_log_${questionToAdd.id}`,
-                      content: `[URGENT_CALL:${questionToAdd.id}] ${questionToAdd.question}`,
-                      type: 'COMMENT',
-                      opportunityId: deal.id,
-                      userId: questionToAdd.askedByUserId || '',
-                      createdAt: questionToAdd.createdAt ? new Date(questionToAdd.createdAt) : new Date(),
-                      updatedAt: questionToAdd.createdAt ? new Date(questionToAdd.createdAt) : new Date(),
-                      isEdited: false,
-                      parentId: null,
-                      user: {
-                        id: questionToAdd.askedByUserId || '',
-                        name: questionToAdd.askedBy || (questionToAdd.source === 'MANAGER' ? 'Manager' : 'AI Assistant'),
-                        image: questionToAdd.askedByImage || null,
-                        email: null,
-                        role: (questionToAdd.source === 'MANAGER' ? 'MANAGEMENT' : 'ADMIN') as Role,
-                      },
-                      replies: [],
-                    } as unknown as ActivityLogWithRelations;
-                    return [{ data: [syntheticLog] }];
-                  }
-                  return currentPages;
-                }
-
-                let updatedPages = currentPages;
-                // 1. If a question was deleted or answered, remove its log immediately
-                if (deletedQId) {
-                  updatedPages = updatedPages.map(page => ({
-                    ...page,
-                    data: page.data.filter(l => !l.content.startsWith(`[URGENT_CALL:${deletedQId}]`)),
-                  }));
-                }
-                if (data?.answeredQuestion?.question) {
-                  const answeredText = data.answeredQuestion.question.trim().toLowerCase();
-                  updatedPages = updatedPages.map(page => ({
-                    ...page,
-                    data: page.data.filter(l => {
-                      if (data.answeredQuestion?.id && l.content.startsWith(`[URGENT_CALL:${data.answeredQuestion.id}]`)) return false;
-                      if (l.content.startsWith('[URGENT_CALL:') && l.content.toLowerCase().includes(answeredText)) return false;
-                      return true;
-                    }),
-                  }));
-                }
-
-                // 2. If a new pending question was received, prepend synthetic log if not present
-                if (questionToAdd && questionToAdd.status === 'PENDING') {
-                  const alreadyExists = updatedPages.some(page =>
-                    page.data.some(l => l.content.startsWith(`[URGENT_CALL:${questionToAdd.id}]`))
-                  );
-                  if (!alreadyExists) {
-                    const syntheticLog = {
-                      id: `pusher_log_${questionToAdd.id}`,
-                      content: `[URGENT_CALL:${questionToAdd.id}] ${questionToAdd.question}`,
-                      type: 'COMMENT',
-                      opportunityId: deal.id,
-                      userId: questionToAdd.askedByUserId || '',
-                      createdAt: questionToAdd.createdAt ? new Date(questionToAdd.createdAt) : new Date(),
-                      updatedAt: questionToAdd.createdAt ? new Date(questionToAdd.createdAt) : new Date(),
-                      isEdited: false,
-                      parentId: null,
-                      user: {
-                        id: questionToAdd.askedByUserId || '',
-                        name: questionToAdd.askedBy || (questionToAdd.source === 'MANAGER' ? 'Manager' : 'AI Assistant'),
-                        image: questionToAdd.askedByImage || null,
-                        email: null,
-                        role: (questionToAdd.source === 'MANAGER' ? 'MANAGEMENT' : 'ADMIN') as Role,
-                      },
-                      replies: [],
-                    } as unknown as ActivityLogWithRelations;
-
-                    updatedPages = [
-                      {
-                        ...updatedPages[0],
-                        data: [syntheticLog, ...updatedPages[0].data],
-                      },
-                      ...updatedPages.slice(1),
-                    ];
-                  }
-                }
-
-                return updatedPages;
-              },
-              false
-            );
-          }
-
-          if (typeof data?.pendingCount === 'number') {
-            const pendingCount = data.pendingCount;
-            void mutate(
-              isPendingAcceleratorsKey,
-              (prevMap: Record<string, { count: number; earliestPendingAt: string | null }> | undefined) =>
-                setPendingBadgeCount(prevMap, deal.id, pendingCount),
-              false
-            );
+            void mutateAiPlan();
           }
         } else if (data?.action === 'MEMBERS_ADDED' || data?.action === 'MEMBER_ADDED' || data?.action === 'MEMBER_REMOVED') {
           applyPusherMemberEvent(data);
@@ -1292,7 +1035,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       window.removeEventListener(PIPELINE_REALTIME_BRIDGE_EVENT, handleBridgeEvent);
     };
     });
-  }, [deal.id, isOpen, loadActivityLogs, mutate, mutateAccelerators, session?.user?.id, applyPusherMemberEvent]);
+  }, [deal.id, isOpen, loadActivityLogs, mutate, mutateAiPlan, session?.user?.id, applyPusherMemberEvent]);
   const uniqueLogsMap = new Map();
   allLogs.forEach(log => {
     if (!uniqueLogsMap.has(log.id)) {
@@ -1464,13 +1207,12 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           return;
         }
 
-        // Sub-tabs for Activity/System/Manager
-        const isActivityGroup = activeTab === 'activity' || activeTab === 'system' || activeTab === 'manager-call';
+        // Sub-tabs for Activity/System
+        const isActivityGroup = activeTab === 'activity' || activeTab === 'system';
         if (isActivityGroup) {
           e.preventDefault();
           if (isInputFocused) target?.blur();
           const activitySubTabs: TabType[] = ['activity', 'system'];
-          if (canUseManagerCall) activitySubTabs.push('manager-call');
           const currentIdx = activitySubTabs.indexOf(activeTab);
           const nextIdx = e.shiftKey
             ? (currentIdx - 1 + activitySubTabs.length) % activitySubTabs.length
@@ -1492,11 +1234,13 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           return;
         }
 
-        // Sub-tabs for Summary
-        if (activeTab === 'summary' && isAdmin) {
+        // Sub-tabs for AI Agent / Summary
+        if (activeTab === 'summary') {
           e.preventDefault();
           if (isInputFocused) target?.blur();
-          const summaryTabs: ("summary" | "prompt")[] = ['summary', 'prompt'];
+          const summaryTabs: ('summary' | 'memory' | 'prompt')[] = isAdmin
+            ? ['summary', 'memory', 'prompt']
+            : ['summary', 'memory'];
           const currentIdx = summaryTabs.indexOf(summaryViewMode);
           const nextIdx = (currentIdx + 1) % summaryTabs.length;
           setSummaryViewMode(summaryTabs[nextIdx]);
@@ -1514,8 +1258,8 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
         const sidebarTabs: TabType[] = rightMenus.map(m => m.key.split('.').pop() as TabType);
         if (sidebarTabs.length === 0) return;
 
-        // Current tab in sidebar (if system or manager-call, mapped to activity in sidebar)
-        const currentSidebarTab = (activeTab === 'system' || activeTab === 'manager-call') ? 'activity' : activeTab;
+        // Current tab in sidebar (if system, mapped to activity in sidebar)
+        const currentSidebarTab = activeTab === 'system' ? 'activity' : activeTab;
         const currentIdx = sidebarTabs.indexOf(currentSidebarTab);
 
         const nextIdx = e.key === 'ArrowDown'
@@ -1536,7 +1280,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     rightMenus,
     sharedMediaSubTab,
     summaryViewMode,
-    canUseManagerCall,
     isAdmin,
     previewLightbox,
     isActionsDrawerOpen,
@@ -1654,33 +1397,38 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
 
           {/* Sub Bar (Tab-specific navigation & actions) */}
           {(() => {
-            if (activeTab === 'activity' || activeTab === 'system' || activeTab === 'manager-call') {
-              const pendingCount = pendingQuestionsCount;
+            if (activeTab === 'activity' || activeTab === 'system') {
               const subTabs: SubBarTab[] = [
-                { id: 'activity', label: 'Activity' },
-                { id: 'system', label: 'System' },
                 {
-                  id: 'manager-call',
-                  label: 'Manager',
-                  badge: pendingCount > 0 ? (
-                    <span className="ml-1.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[#F59E0B] text-slate-950">
-                      {pendingCount}
-                    </span>
+                  id: 'activity',
+                  label: 'Activity',
+                  badge: pendingAiPlan ? (
+                    <span className="ml-1.5 w-2 h-2 rounded-full bg-rose-500 animate-pulse inline-block" />
                   ) : undefined,
                 },
+                { id: 'system', label: 'System' },
               ];
 
               const actions: SubBarActionItem[] = [];
-              if (canUseManagerCall) {
+              if (canDecideAiPlan) {
                 actions.push({
-                  id: 'recall',
-                  label: isGeneratingAccelerators ? 'Calling AI...' : 'Recall',
-                  icon: Sparkles,
-                  loading: isGeneratingAccelerators,
-                  disabled: isGeneratingAccelerators,
-                  onClick: handleRefreshAccelerators,
+                  id: 'ai-agent-plan',
+                  label: isGeneratingAiPlan ? 'AI Planning...' : 'AI เตรียมแผน Action',
+                  icon: Bot,
+                  loading: isGeneratingAiPlan,
+                  disabled: isGeneratingAiPlan,
+                  onClick: () => void handlePrepareAiPlanFromContext(),
                 });
               }
+              actions.push({
+                id: 'ai-agent-channels',
+                label: 'ช่องทาง AI & Brief',
+                icon: Link2,
+                onClick: () => {
+                  setSummaryViewMode('summary');
+                  setActiveTab('summary');
+                },
+              });
 
               return (
                 <EditDealSubBar
@@ -1688,14 +1436,14 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                   activeTab={activeTab}
                   onTabChange={(tabId) => setActiveTab(tabId as TabType)}
                   actions={actions.length > 0 ? actions : undefined}
-                  search={activeTab !== 'manager-call' ? {
+                  search={{
                     isActive: isSearching,
                     query: activitySearchQuery,
                     placeholder: 'Search updates...',
                     onToggle: () => setIsSearching(prev => !prev),
                     onChange: setActivitySearchQuery,
                     onClear: () => setActivitySearchQuery(''),
-                  } : undefined}
+                  }}
                 />
               );
             }
@@ -1918,7 +1666,8 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               ];
 
               const summaryTabs: SubBarTab[] = [
-                { id: 'summary', label: 'Summary' },
+                { id: 'summary', label: 'Brief' },
+                { id: 'memory', label: 'Memory' },
               ];
               if (isAdmin) {
                 summaryTabs.push({ id: 'prompt', label: 'Prompt' });
@@ -1928,7 +1677,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                 <EditDealSubBar
                   tabs={summaryTabs}
                   activeTab={summaryViewMode}
-                  onTabChange={(tabId) => setSummaryViewMode(tabId as "summary" | "prompt")}
+                  onTabChange={(tabId) => setSummaryViewMode(tabId as 'summary' | 'memory' | 'prompt')}
                   actions={summaryViewMode === 'summary' ? summaryActions : undefined}
                 />
               );
@@ -1947,19 +1696,19 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               isLoadingMore={isLoadingMore}
               lastLogElementRef={lastLogElementRef}
               rawLocalActivityPages={rawLocalActivityPages}
-              acceleratorsState={acceleratorsState}
-              acceleratorsResponse={acceleratorsResponse}
-              mutateAccelerators={mutateAccelerators}
               mutateDealSummary={mutateDealSummary}
-              pendingQuestions={pendingQuestions}
-              getElapsedWaitText={getElapsedWaitText}
+              pendingAiPlan={pendingAiPlan}
+              isAiVirtualOwner={isAiVirtualOwner}
+              canDecideAiPlan={canDecideAiPlan}
+              isSubmittingAiPlan={isSubmittingAiPlan}
+              onApproveAiPlan={handleApproveAiPlan}
+              onCancelAiPlan={handleCancelAiPlan}
+              onSaveAdviceAsTodo={handleSaveAdviceAsTodo}
+              onMarkAdviceHelpful={handleMarkAdviceHelpful}
               setActiveTab={setActiveTab}
               session={session}
               activitySearchQuery={activitySearchQuery}
               canEditDueDate={canEditDueDate}
-              canUseManagerCall={canUseManagerCall}
-              onAnswerAccelerator={handleAnswerAccelerator}
-              onDeleteAcceleratorQuestion={handleDeleteAcceleratorQuestion}
               onOpenPreview={handleOpenPreview}
               onShowRewriteModal={() => setShowRewriteModal(true)}
               toast={toast}
@@ -2013,13 +1762,25 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               {activeTab === 'summary' && (
                 <DealSummaryTab
                   dealId={deal.id}
+                  companyId={deal.company?.id ?? null}
+                  companyName={deal.company?.displayName || deal.company?.name || null}
                   summaryViewMode={summaryViewMode}
                   dealSummaryResponse={dealSummaryResponse}
                   isLoadingDealSummary={isLoadingDealSummary}
                   isGeneratingSummary={isGeneratingSummary}
+                  isGeneratingAiPlan={isGeneratingAiPlan}
                   summaryError={summaryError}
                   isAdmin={isAdmin}
+                  canManageChannels={Boolean(
+                    isAdmin ||
+                      userRole === 'MANAGEMENT' ||
+                      deal.ownerId === session?.user?.id ||
+                      isAiVirtualOwner
+                  )}
+                  canManageAiMemory={canManageAiMemory}
+                  canDecideAiPlan={canDecideAiPlan}
                   onGenerateSummary={handleGenerateSummary}
+                  onPrepareActionPlan={handlePrepareAiPlanFromContext}
                   toast={toast}
                 />
               )}
@@ -2032,24 +1793,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                   activitySearchQuery={activitySearchQuery}
                   session={session}
                   onDeleteSystemLog={handleDeleteSystemLog}
-                />
-              )}
-
-              {activeTab === 'manager-call' && (
-                <DealManagerCallTab
-                  dealId={deal.id}
-                  dealTopic={deal.topic}
-                  acceleratorsState={acceleratorsState}
-                  mutateAccelerators={mutateAccelerators}
-                  pendingQuestions={pendingQuestions}
-                  answeredQuestions={answeredQuestions}
-                  isOwner={isOwner}
-                  isAdmin={isAdmin}
-                  canUseManagerCall={canUseManagerCall}
-                  onAnswerAccelerator={handleAnswerAccelerator}
-                  onDeleteAcceleratorQuestion={handleDeleteAcceleratorQuestion}
-                  isAnsweringQuestionId={isAnsweringQuestionId}
-                  isDeletingQuestionId={isDeletingQuestionId}
                 />
               )}
 

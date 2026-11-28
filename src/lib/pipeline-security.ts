@@ -144,12 +144,13 @@ export async function requireOpportunityAccess(
       select: {
         id: true,
         ownerId: true,
+        aiInboxDepartmentId: true,
         type: true,
         status: true,
         updatedAt: true,
         owner: isManagement
-          ? { select: { id: true, departments: { select: { id: true, name: true } } } }
-          : { select: { id: true } },
+          ? { select: { id: true, isAiSystemUser: true, departments: { select: { id: true, name: true } } } }
+          : { select: { id: true, isAiSystemUser: true } },
         teamMembers: isManagement
           ? { select: { id: true, departments: { select: { id: true, name: true } } } }
           : { select: { id: true } },
@@ -234,7 +235,8 @@ export async function getPipelineRecipientUserIds(opportunityId: string): Promis
     where: { id: opportunityId },
     select: {
       ownerId: true,
-      owner: { select: { departments: { select: { id: true } } } },
+      aiInboxDepartmentId: true,
+      owner: { select: { isAiSystemUser: true, departments: { select: { id: true } } } },
       teamMembers: {
         select: { id: true, departments: { select: { id: true } } },
       },
@@ -253,6 +255,12 @@ export async function getPipelineRecipientUserIds(opportunityId: string): Promis
       if (d.id) departmentIds.add(d.id);
     }
   }
+  const isUnclaimedAiInbox = Boolean(
+    opportunity.owner?.isAiSystemUser && opportunity.aiInboxDepartmentId
+  );
+  if (isUnclaimedAiInbox && opportunity.aiInboxDepartmentId) {
+    departmentIds.add(opportunity.aiInboxDepartmentId);
+  }
 
   const directUserIds = [
     ...(opportunity.ownerId ? [opportunity.ownerId] : []),
@@ -265,14 +273,18 @@ export async function getPipelineRecipientUserIds(opportunityId: string): Promis
     // broadcast to all users authorized to view the Pipeline workspace.
     userIds = await resolvePipelineAudience();
   } else {
-    // Include ADMINs, direct deal owners/members, and MANAGEMENT colleagues in the deal's departments
-    // (Matches buildOpportunityAccessWhere: GENERAL colleagues who are not owner/teamMember must NOT receive private deal events)
+    // Include ADMINs, direct deal owners/members, MANAGEMENT colleagues in the deal's departments,
+    // and target intake department members while the deal is still held by AI Agent
     const users = await prisma.user.findMany({
       where: {
+        isAiSystemUser: false,
         OR: [
           { role: 'ADMIN' },
           ...(directUserIds.length > 0 ? [{ id: { in: directUserIds } }] : []),
           { role: 'MANAGEMENT', departments: { some: { id: { in: [...departmentIds] } } } },
+          ...(isUnclaimedAiInbox && opportunity.aiInboxDepartmentId
+            ? [{ departments: { some: { id: opportunity.aiInboxDepartmentId } } }]
+            : []),
         ],
       },
       select: { id: true },
@@ -290,6 +302,7 @@ const ACTIVITY_ONLY_ACTIONS = new Set([
   'ACTIVITY_DELETED',
   'DEAL_ACCELERATORS_UPDATED',
   'ACCELERATORS_UPDATED',
+  'AI_ACTION_PLAN_UPDATED',
   'HOT_NOTE_UPDATED',
 ]);
 const NOTES_ONLY_ACTIONS = new Set(['NOTE_ADDED', 'NOTE_UPDATED', 'NOTE_DELETED']);

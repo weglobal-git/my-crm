@@ -41,6 +41,7 @@ model User {
   emailVerified         DateTime?
   image                 String?
   role                  Role                     @default(GENERAL)
+  isAiSystemUser        Boolean                  @default(false)
   lineUserId            String?                  @unique
   lineDisplayName       String?
   lineNotifyEnabled     Boolean                  @default(true)
@@ -76,6 +77,9 @@ model User {
   teamChatMentionsSent     DealTeamChatMention[]  @relation("TeamChatMentionedBy")
   teamChatLikes            DealTeamChatLike[]     @relation("TeamChatMessageLikes")
   saleReadyAckAlerts       SaleReadyAckAlert[]    @relation("SaleReadyAckAlertOwner")
+  decidedAiActionPlans     AgentActionPlan[]      @relation("AiPlanDecider")
+  createdAiLearningRules   AgentLearningRule[]    @relation("AiLearningRuleCreator")
+  sentExternalMessages     ExternalMessage[]      @relation("ExternalMessageStaffSender")
 }
 
 model VerificationToken {
@@ -114,6 +118,8 @@ model Department {
   calendarTags           CalendarTag[]
   progressTemplateGroups ProgressFlowTemplateGroup[]
   dealProgressSteps      DealProgressStep[]
+  aiInboxOpportunities   Opportunity[]                @relation("OpportunityAiInboxDepartment")
+  aiLearningRules        AgentLearningRule[]
 }
 
 model MenuItem {
@@ -173,6 +179,8 @@ model Company {
   logs           CompanyLog[]
   saleTargets    CompanySaleTarget[]
   productAliases QuotationProductAlias[]
+  channelThreads ChannelThread[]
+  aiLearningRules AgentLearningRule[]
 
   @@index([status])
   @@index([starRating])
@@ -317,6 +325,10 @@ model Opportunity {
   progressSlaDueAt               DateTime?
   factoryConfirmedReadyDate      DateTime?
   factoryReadyDateAcknowledgedAt DateTime?
+  aiEnabled                      Boolean                @default(false)
+  aiInboxDepartmentId            String?
+  hasPendingAiPlan               Boolean                @default(false)
+  aiRiskLevel                    String?
   activityLogs                   ActivityLog[]
   attachments                    Attachment[]
   notes                          Note[]
@@ -324,6 +336,11 @@ model Opportunity {
   teamChatMentions               DealTeamChatMention[]
   progressFlow                   DealProgressFlow?
   saleReadyAckAlerts             SaleReadyAckAlert[]
+  pinnedChannelThreads           ChannelThread[]        @relation("ChannelThreadPinnedOpportunity")
+  externalMessages               ExternalMessage[]
+  aiIntelligence                 DealIntelligenceState?
+  aiActionPlans                  AgentActionPlan[]
+  aiInboxDepartment              Department?            @relation("OpportunityAiInboxDepartment", fields: [aiInboxDepartmentId], references: [id], onDelete: SetNull)
   company                        Company?               @relation(fields: [companyId], references: [id])
   owner                          User                   @relation("OpportunityOwner", fields: [ownerId], references: [id])
   stage                          PipelineStage?         @relation(fields: [pipelineStageId], references: [id])
@@ -339,6 +356,9 @@ model Opportunity {
   @@index([goodsReadyDate])
   @@index([goodsLoadingDate])
   @@index([progressBoardBucket])
+  @@index([aiEnabled, status])
+  @@index([hasPendingAiPlan, status])
+  @@index([aiInboxDepartmentId])
 }
 
 enum AttachmentScope {
@@ -1067,4 +1087,256 @@ model SaleReadyAckAlert {
   @@index([ownerId, dismissedAt, createdAt])
   @@index([status, scheduledAutoAckAt])
   @@index([opportunityId, status])
+}
+
+
+// ============================================================================
+// Pipeline AI Agent, Channel Ingestion & Self-Learning Memory (Slice 1+)
+// ============================================================================
+
+enum ChannelPlatform {
+  LINE_GROUP
+  LINE_1TO1_STAFF
+  WHATSAPP_COEX
+  EMAIL
+  PHONE_OFFLINE
+}
+
+enum ChannelThreadStatus {
+  ACTIVE
+  IGNORED
+  ARCHIVED
+}
+
+enum ExternalMessageDirection {
+  INBOUND
+  OUTBOUND_ECHO
+  OUTBOUND_CRM
+}
+
+enum ExternalMessageSenderType {
+  CUSTOMER
+  STAFF
+  SYSTEM
+}
+
+enum ExternalMessageType {
+  TEXT
+  IMAGE
+  FILE
+  AUDIO
+  OTHER
+}
+
+enum ExternalMessageBatchStatus {
+  PENDING
+  BATCHED
+  PROCESSED
+  SKIPPED
+}
+
+enum AgentActionPlanStatus {
+  PENDING
+  EXECUTING
+  APPROVED
+  PARTIALLY_APPROVED
+  CANCELLED
+  SUPERSEDED
+}
+
+enum AgentActionStepType {
+  LOG_ACTIVITY
+  SET_DUE_DATE
+  CREATE_TODO
+  MOVE_STAGE
+  DRAFT_QUOTATION
+  CREATE_DEAL
+  SEND_EXTERNAL_REPLY
+}
+
+enum AgentActionStepStatus {
+  PENDING
+  APPROVED
+  EDITED_APPROVED
+  SKIPPED
+  REJECTED
+  FAILED
+}
+
+enum AgentLearningRuleCategory {
+  ACTIVITY_SUMMARY
+  DUE_DATE_RULE
+  TODO_RULE
+  STAGE_RULE
+  QUOTATION_RULE
+  REPLY_STYLE
+  ROUTING_RULE
+  RISK_RULE
+}
+
+enum AgentLearningRuleStatus {
+  ACTIVE
+  PROPOSED
+  SUPERSEDED
+  ARCHIVED
+}
+
+model ChannelThread {
+  id                    String              @id @default(cuid())
+  platform              ChannelPlatform
+  externalThreadId      String
+  displayName           String?
+  phoneE164             String?
+  companyId             String?
+  pinnedOpportunityId   String?
+  status                ChannelThreadStatus @default(ACTIVE)
+  lastMessageAt         DateTime?
+  lastCustomerMessageAt DateTime?
+  lastStaffMessageAt    DateTime?
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+  company               Company?            @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  pinnedOpportunity     Opportunity?        @relation("ChannelThreadPinnedOpportunity", fields: [pinnedOpportunityId], references: [id], onDelete: SetNull)
+  messages              ExternalMessage[]
+  actionPlans           AgentActionPlan[]
+
+  @@unique([platform, externalThreadId])
+  @@index([phoneE164])
+  @@index([companyId])
+  @@index([pinnedOpportunityId])
+  @@index([status, lastMessageAt(sort: Desc)])
+}
+
+model ExternalMessage {
+  id                String                     @id @default(cuid())
+  threadId          String
+  externalMessageId String
+  direction         ExternalMessageDirection
+  senderType        ExternalMessageSenderType
+  senderExternalId  String?
+  senderDisplayName String?
+  senderUserId      String?
+  messageType       ExternalMessageType        @default(TEXT)
+  textContent       String?                    @db.Text
+  mediaUrl          String?                    @db.Text
+  mediaMimeType     String?
+  transcriptOrOcr   String?                    @db.Text
+  opportunityId     String?
+  batchStatus       ExternalMessageBatchStatus @default(PENDING)
+  occurredAt        DateTime                   @default(now())
+  createdAt         DateTime                   @default(now())
+  thread            ChannelThread              @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  senderUser        User?                      @relation("ExternalMessageStaffSender", fields: [senderUserId], references: [id], onDelete: SetNull)
+  opportunity       Opportunity?               @relation(fields: [opportunityId], references: [id], onDelete: SetNull)
+
+  @@unique([threadId, externalMessageId])
+  @@index([threadId, batchStatus, occurredAt])
+  @@index([opportunityId, occurredAt(sort: Desc)])
+  @@index([batchStatus, occurredAt])
+}
+
+model DealIntelligenceState {
+  id                    String      @id @default(cuid())
+  opportunityId         String      @unique
+  summaryText           String?     @db.Text
+  commercialSnapshotJson Json       @default("{}")
+  openCommitmentsJson   Json        @default("[]")
+  riskFlagsJson         Json        @default("[]")
+  lastAnalyzedMessageId String?
+  lastCustomerMsgAt     DateTime?
+  lastStaffReplyAt      DateTime?
+  version               Int         @default(1)
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+  opportunity           Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+
+  @@index([lastCustomerMsgAt])
+}
+
+model AgentActionPlan {
+  id               String                @id @default(cuid())
+  opportunityId    String
+  threadId         String?
+  triggerSource    String                @default("MANUAL_TEST")
+  sourceMessageIds String[]              @default([])
+  sourcePreviewJson Json                 @default("[]")
+  humanAdviceJson  Json?
+  summaryHeadline  String
+  status           AgentActionPlanStatus @default(PENDING)
+  confidence       Float?
+  decidedById      String?
+  decidedAt        DateTime?
+  cancelReasonTag  String?
+  consolidatedAt   DateTime?
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+  opportunity      Opportunity           @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  thread           ChannelThread?        @relation(fields: [threadId], references: [id], onDelete: SetNull)
+  decidedBy        User?                 @relation("AiPlanDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+  steps            AgentActionStep[]
+
+  @@index([opportunityId, status, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+  @@index([consolidatedAt, status])
+}
+
+model AgentActionStep {
+  id                   String                @id @default(cuid())
+  planId               String
+  stepOrder            Int
+  actionType           AgentActionStepType
+  requiresHumanConfirm Boolean               @default(true)
+  title                String
+  proposedPayloadJson  Json                  @default("{}")
+  finalPayloadJson     Json?
+  status               AgentActionStepStatus @default(PENDING)
+  feedbackScore        Int?
+  appliedRuleIds       String[]              @default([])
+  executedResultJson   Json?
+  errorMessage         String?               @db.Text
+  consolidatedAt       DateTime?
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+  plan                 AgentActionPlan       @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@unique([planId, stepOrder])
+  @@index([planId])
+  @@index([actionType, status])
+  @@index([consolidatedAt, status])
+}
+
+model AgentLearningRule {
+  id                   String                    @id @default(cuid())
+  scopeKey             String                    @default("GLOBAL") // "GLOBAL" | "DEPT:<id>" | "COMPANY:<id>"
+  companyId            String?
+  departmentId         String?
+  category             AgentLearningRuleCategory
+  status               AgentLearningRuleStatus   @default(ACTIVE)
+  normalizedPattern    String
+  instructionText      String                    @db.Text
+  sourceSummary        String?                   @db.Text
+  supersedesRuleId     String?
+  preferredPayloadJson Json?
+  rawExamples          Json                      @default("[]")
+  approveCount         Int                       @default(0)
+  editCount            Int                       @default(0)
+  rejectCount          Int                       @default(0)
+  isPinned             Boolean                   @default(false)
+  autoExecuteEnabled   Boolean                   @default(false)
+  createdById          String?
+  reviewedById         String?
+  reviewedAt           DateTime?
+  lastUsedAt           DateTime                  @default(now())
+  createdAt            DateTime                  @default(now())
+  updatedAt            DateTime                  @updatedAt
+  company              Company?                  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  department           Department?               @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  createdBy            User?                     @relation("AiLearningRuleCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([scopeKey, category, normalizedPattern])
+  @@index([scopeKey, category])
+  @@index([status, scopeKey, category])
+  @@index([companyId])
+  @@index([departmentId])
+  @@index([lastUsedAt(sort: Desc)])
 }

@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import {
   extractSixDigitLinkCode,
@@ -9,22 +9,17 @@ import {
   getLineUserProfile,
   replyLineText,
 } from "@/lib/line/line-messaging";
-
-interface LineWebhookEvent {
-  type: string;
-  replyToken?: string;
-  source?: {
-    type?: string;
-    userId?: string;
-  };
-  message?: {
-    type?: string;
-    text?: string;
-  };
-}
+import {
+  processLineGroupJoin,
+  processLineGroupLeave,
+  processLineGroupMessage,
+  processLinePlanPostback,
+  processLineStaffCopilotMessage,
+  type IncomingLineWebhookEvent,
+} from "@/lib/ai-agent/line-ingestion";
 
 export async function GET() {
-  return NextResponse.json({ ok: true, service: "SB CRM LINE Webhook" });
+  return NextResponse.json({ ok: true, service: "SB CRM LINE Webhook (Dual-Mode)" });
 }
 
 export async function POST(request: NextRequest) {
@@ -45,9 +40,9 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
   }
 
-  let payload: { events?: LineWebhookEvent[] };
+  let payload: { events?: IncomingLineWebhookEvent[] };
   try {
-    payload = JSON.parse(rawBody || "{}") as { events?: LineWebhookEvent[] };
+    payload = JSON.parse(rawBody || "{}") as { events?: IncomingLineWebhookEvent[] };
   } catch {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
@@ -58,16 +53,42 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
+  const backgroundTasks: Array<() => Promise<void>> = [];
+
   for (const event of events) {
     try {
+      const sourceType = event.source?.type;
       const lineUserId = event.source?.userId;
+      const groupId = event.source?.groupId || event.source?.roomId;
       const replyToken = event.replyToken;
 
+      // =====================================================================
+      // MODE 1: LINE GROUP / ROOM SILENT OBSERVER (NEVER auto-reply to group)
+      // =====================================================================
+      if (sourceType === "group" || sourceType === "room") {
+        if (event.type === "join" && groupId) {
+          backgroundTasks.push(() => processLineGroupJoin(groupId));
+          continue;
+        }
+        if (event.type === "leave" && groupId) {
+          backgroundTasks.push(() => processLineGroupLeave(groupId));
+          continue;
+        }
+        if (event.type === "message" && groupId) {
+          backgroundTasks.push(() => processLineGroupMessage(event));
+          continue;
+        }
+        continue;
+      }
+
+      // =====================================================================
+      // MODE 2: 1:1 USER CHAT (Account Linking + Staff AI Copilot)
+      // =====================================================================
       if (event.type === "follow" && lineUserId) {
         if (replyToken) {
           await replyLineText(
             replyToken,
-            `ยินดีต้อนรับสู่ SB CRM ครับ\n\nวิธีเชื่อมต่อเพื่อรับแจ้งเตือน Production Flow:\n1. เข้าหน้า Profile → Notifications ในระบบ CRM\n   ${appPublicUrl}/profile\n2. กดปุ่ม "สร้างรหัสเชื่อมต่อ 6 หลัก"\n3. ส่งรหัส 6 หลักนั้นมาในแชทนี้ได้เลยครับ`
+            `ยินดีต้อนรับสู่ SB CRM ครับ\n\nวิธีเชื่อมต่อเพื่อรับแจ้งเตือนและใช้งาน AI Agent:\n1. เข้าหน้า Profile → Notifications ในระบบ CRM\n   ${appPublicUrl}/profile\n2. กดปุ่ม "สร้างรหัสเชื่อมต่อ 6 หลัก"\n3. ส่งรหัส 6 หลักนั้นมาในแชทนี้ได้เลยครับ`
           );
         }
         continue;
@@ -84,99 +105,154 @@ export async function POST(request: NextRequest) {
         continue;
       }
 
-      if (
-        event.type === "message" &&
-        event.message?.type === "text" &&
-        lineUserId
-      ) {
-        const text = (event.message.text || "").trim();
-        const code = extractSixDigitLinkCode(text);
+      if (event.type === "postback" && lineUserId && event.postback?.data) {
+        const linkedStaff = await prisma.user.findUnique({
+          where: { lineUserId },
+          select: {
+            id: true,
+            name: true,
+            role: true,
+            lineUserId: true,
+            departments: { select: { id: true, name: true } },
+          },
+        });
+        if (linkedStaff && linkedStaff.lineUserId) {
+          const staffSnapshot = {
+            ...linkedStaff,
+            lineUserId: linkedStaff.lineUserId,
+          };
+          backgroundTasks.push(() =>
+            processLinePlanPostback(event, staffSnapshot)
+          );
+        } else if (replyToken) {
+          await replyLineText(
+            replyToken,
+            `กรุณาเชื่อมต่อบัญชี SB CRM ที่หน้า Profile ก่อนกดอนุมัติครับ:\n${appPublicUrl}/profile`
+          );
+        }
+        continue;
+      }
 
-        if (code) {
-          const matchedUser = await prisma.user.findUnique({
-            where: { lineLinkCode: code },
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              lineLinkCodeExpiresAt: true,
-            },
-          });
+      if (event.type === "message" && lineUserId) {
+        // 1. Always check 6-digit account linking code first (text messages)
+        if (event.message?.type === "text") {
+          const text = (event.message.text || "").trim();
+          const code = extractSixDigitLinkCode(text);
 
-          if (
-            !matchedUser ||
-            !matchedUser.lineLinkCodeExpiresAt ||
-            matchedUser.lineLinkCodeExpiresAt.getTime() < Date.now()
-          ) {
+          if (code) {
+            const matchedUser = await prisma.user.findUnique({
+              where: { lineLinkCode: code },
+              select: {
+                id: true,
+                name: true,
+                email: true,
+                lineLinkCodeExpiresAt: true,
+              },
+            });
+
+            if (
+              !matchedUser ||
+              !matchedUser.lineLinkCodeExpiresAt ||
+              matchedUser.lineLinkCodeExpiresAt.getTime() < Date.now()
+            ) {
+              if (replyToken) {
+                await replyLineText(
+                  replyToken,
+                  `รหัสเชื่อมต่อ "${code}" ไม่ถูกต้องหรือหมดอายุแล้วครับ\n\nกรุณากดสร้างรหัส 6 หลักใหม่ที่หน้า Profile → Notifications แล้วส่งเข้ามาอีกครั้งภายใน 10 นาที:\n${appPublicUrl}/profile`
+                );
+              }
+              continue;
+            }
+
+            const profile = await getLineUserProfile(lineUserId);
+
+            await prisma.$transaction(async (tx) => {
+              await tx.user.updateMany({
+                where: {
+                  lineUserId,
+                  id: { not: matchedUser.id },
+                },
+                data: {
+                  lineUserId: null,
+                  lineDisplayName: null,
+                },
+              });
+
+              await tx.user.update({
+                where: { id: matchedUser.id },
+                data: {
+                  lineUserId,
+                  lineDisplayName: profile.displayName || null,
+                  lineNotifyEnabled: true,
+                  lineLinkCode: null,
+                  lineLinkCodeExpiresAt: null,
+                },
+              });
+            });
+
             if (replyToken) {
               await replyLineText(
                 replyToken,
-                `รหัสเชื่อมต่อ "${code}" ไม่ถูกต้องหรือหมดอายุแล้วครับ\n\nกรุณากดสร้างรหัส 6 หลักใหม่ที่หน้า Profile → Notifications แล้วส่งเข้ามาอีกครั้งภายใน 10 นาที:\n${appPublicUrl}/profile`
+                `เชื่อมต่อบัญชี SB CRM สำเร็จแล้วครับ!\n\nบัญชี CRM: ${
+                  matchedUser.name || matchedUser.email || "User"
+                }\n\nนอกจากแจ้งเตือน Production Flow แล้ว คุณสามารถส่งข้อความหรือภาพแคปแชทมาในแชทนี้เพื่อให้ AI Agent อัปเดตการ์ดงานใน Pipeline และกดอนุมัติแผนงานใน 1 คลิกได้ทันทีครับ`
               );
             }
             continue;
           }
+        }
 
-          const profile = await getLineUserProfile(lineUserId);
+        // 2. Check if sender is a linked CRM staff -> Staff AI Copilot (text / audio / image)
+        const linkedStaff = await prisma.user.findUnique({
+          where: { lineUserId },
+          select: {
+            id: true,
+            name: true,
+            role: true,
+            lineUserId: true,
+            departments: { select: { id: true, name: true } },
+          },
+        });
 
-          await prisma.$transaction(async (tx) => {
-            // Release lineUserId if previously bound to another CRM account
-            await tx.user.updateMany({
-              where: {
-                lineUserId,
-                id: { not: matchedUser.id },
-              },
-              data: {
-                lineUserId: null,
-                lineDisplayName: null,
-              },
-            });
-
-            await tx.user.update({
-              where: { id: matchedUser.id },
-              data: {
-                lineUserId,
-                lineDisplayName: profile.displayName || null,
-                lineNotifyEnabled: true,
-                lineLinkCode: null,
-                lineLinkCodeExpiresAt: null,
-              },
-            });
-          });
-
-          if (replyToken) {
-            await replyLineText(
-              replyToken,
-              `เชื่อมต่อบัญชี SB CRM สำเร็จแล้วครับ!\n\nบัญชี CRM: ${
-                matchedUser.name || matchedUser.email || "User"
-              }\n\nระบบจะส่งแจ้งเตือนความคืบหน้า Production Flow (เปิดใบจอง / ลงแผนผลิต / ยืนยันวันเข้าคลัง / รอบขอแก้ไข) ให้คุณทันทีผ่านช่องทางนี้ครับ`
+        if (linkedStaff && linkedStaff.lineUserId) {
+          const msgType = event.message?.type;
+          // Text & image only (voice notes disabled per user preference)
+          if (msgType === "text" || msgType === "image") {
+            const staffSnapshot = {
+              ...linkedStaff,
+              lineUserId: linkedStaff.lineUserId,
+            };
+            backgroundTasks.push(() =>
+              processLineStaffCopilotMessage(event, staffSnapshot)
             );
           }
           continue;
         }
 
-        // Plain non-code text message (FREE Reply API)
-        if (replyToken) {
-          const linked = await prisma.user.findUnique({
-            where: { lineUserId },
-            select: { name: true },
-          });
-          if (linked) {
-            await replyLineText(
-              replyToken,
-              `บัญชีของคุณ (${linked.name || "SB CRM User"}) เชื่อมต่ออยู่แล้วครับ\n\nเปิดดูงาน Pipeline ได้ที่:\n${appPublicUrl}/pipeline`
-            );
-          } else {
-            await replyLineText(
-              replyToken,
-              `ยังไม่ได้เชื่อมต่อบัญชี SB CRM ครับ\n\nกรุณาไปที่หน้า Profile → Notifications เพื่อสร้างรหัสเชื่อมต่อ 6 หลัก แล้วส่งตัวเลข 6 หลักมาในแชทนี้:\n${appPublicUrl}/profile`
-            );
-          }
+        // Unlinked 1:1 user: guide to link account (FREE Reply API)
+        if (replyToken && event.message?.type === "text") {
+          await replyLineText(
+            replyToken,
+            `ยังไม่ได้เชื่อมต่อบัญชี SB CRM ครับ\n\nกรุณาไปที่หน้า Profile → Notifications เพื่อสร้างรหัสเชื่อมต่อ 6 หลัก แล้วส่งตัวเลข 6 หลักมาในแชทนี้:\n${appPublicUrl}/profile`
+          );
         }
       }
     } catch (err) {
       console.error("[LINE-WEBHOOK-EVENT-ERROR]", err);
     }
+  }
+
+  // Execute heavy Gemini / LINE media / debounced batch tasks after returning HTTP 200
+  if (backgroundTasks.length > 0) {
+    after(async () => {
+      await Promise.allSettled(
+        backgroundTasks.map((fn) =>
+          fn().catch((err) => {
+            console.error("[LINE-WEBHOOK-AFTER-ERROR]", err);
+          })
+        )
+      );
+    });
   }
 
   return NextResponse.json({ ok: true });

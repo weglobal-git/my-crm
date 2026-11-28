@@ -5,15 +5,25 @@ import { requireOpportunityAccess, notifyPrivatePipelineUpdate } from "@/lib/pip
 import { requireAnyMenuPermission } from "@/lib/access/menu-guard";
 import { aiGateway } from "@/lib/ai/gateway";
 import { GoogleGeminiAdapter } from "@/lib/ai/adapters/gemini";
+import {
+  buildDealIntelligenceContext,
+  formatDealContextForPrompt,
+} from "@/lib/ai-agent/context";
+import type { Prisma } from "@prisma/client";
 
 // Ensure Gemini adapter is registered
 aiGateway.registerAdapter("GOOGLE_GEMINI", new GoogleGeminiAdapter());
 
 export interface DealSummaryData {
+  urgencyLevel?: "CRITICAL" | "WARNING" | "NORMAL";
+  ballInCourt?: "US" | "COUNTERPARTY" | "BOTH" | "WAITING_SCHEDULE";
+  ballInCourtLabel?: string;
+  silenceBusinessDays?: number;
   overview?: string;
   keyHighlights?: string[];
   blockers?: string[];
   nextSteps?: string[];
+  keyContactsOrRefs?: string[];
   [key: string]: unknown;
 }
 
@@ -122,49 +132,89 @@ async function checkAiBudget(): Promise<{ allowed: boolean; monthlyCostUsd: numb
 const DEFAULT_DEAL_SUMMARY_SCHEMA = {
   type: "object",
   properties: {
+    urgencyLevel: {
+      type: "string",
+      enum: ["CRITICAL", "WARNING", "NORMAL"],
+      description:
+        "CRITICAL = การ์ดแดง/เลยกำหนด/เงียบเกิน 5 วันทำการ/ลูกค้าเร่งหรือบ่น, WARNING = การ์ดเหลือง/เงียบ 3-5 วันทำการ/ต้องตามเร็วๆ นี้, NORMAL = ปกติและยังอยู่ในรอบเวลา",
+    },
+    ballInCourt: {
+      type: "string",
+      enum: ["US", "COUNTERPARTY", "BOTH", "WAITING_SCHEDULE"],
+      description:
+        "US = ฝั่งเรายังค้างทำหรือค้างตอบ, COUNTERPARTY = รอฝั่งลูกค้า/หน่วยงานตอบกลับ, BOTH = ต้องประสานงานร่วมกัน, WAITING_SCHEDULE = รอถึงกำหนดนัดหรือวันผลิต/ส่งมอบ",
+    },
+    ballInCourtLabel: {
+      type: "string",
+      description:
+        "สรุปสั้น 1 บรรทัดว่าตอนนี้ติดอยู่ที่ใครและเงียบมากี่วันแล้ว (อ้างอิงตัวเลขวันทำการจริงจากข้อมูลเวลาปัจจุบัน)",
+    },
     overview: {
       type: "string",
-      description: "สรุปภาพรวม 2-4 บรรทัด ว่าปัจจุบันดีลนี้กำลังดำเนินถึงขั้นไหน มีความคืบหน้าอย่างไร"
+      description:
+        "สรุปสถานการณ์ปัจจุบัน 2-3 บรรทัดแบบตรงประเด็น ระบุว่าเรื่องถึงขั้นตอนไหน ล่าสุดเกิดอะไรขึ้นเมื่อวันที่เท่าไหร่ และเทียบกับวันนี้ถือว่าล่าช้าหรือยัง",
     },
     keyHighlights: {
       type: "array",
       items: { type: "string" },
-      description: "ข้อตกลง ตัวเลข หรือประเด็นสำคัญล่าสุด 2-4 ข้อ"
+      description:
+        "ข้อเท็จจริงสำคัญล่าสุด 2-4 ข้อ (ระบุตัวเลขจริง เช่น สูตร/สินค้า, MOQ, ยอดใบเสนอราคา, วันลงทะเบียน, แพลตฟอร์ม, วันผลิต/ส่งมอบ)",
     },
     blockers: {
       type: "array",
       items: { type: "string" },
-      description: "ปัญหา อุปสรรค หรือสิ่งที่กำลังรอคอย (ถ้าไม่มีให้ระบุข้อความว่าไม่มีข้อติดขัดสำคัญ)"
+      description:
+        "ปัญหา อุปสรรค ความล่าช้า หรือความเสี่ยงที่เกิดขึ้นจริงตอนนี้ (ระบุระยะเวลาที่ค้างจริง ห้ามเขียนกว้างๆ)",
     },
     nextSteps: {
       type: "array",
       items: { type: "string" },
-      description: "สิ่งที่เซลล์หรือทีมควรดำเนินการต่อไป 2-3 ข้อ"
-    }
+      description:
+        "แอ็กชันถัดไปที่ลงมือทำได้ทันที 1-3 ข้อ โดยระบุช่องทาง/เบอร์โทร/ชื่อผู้ติดต่อ และประเด็นที่ต้องถามหรือส่งให้ชัดเจน (ห้ามเขียนคำกว้างๆ อย่าง 'ติดตามอย่างต่อเนื่อง')",
+    },
+    keyContactsOrRefs: {
+      type: "array",
+      items: { type: "string" },
+      description:
+        "ข้อมูลอ้างอิงที่ต้องใช้ทันที เช่น เบอร์โทร, อีเมล, ช่องทางแชทที่ผูกไว้, เลขใบเสนอราคา, เลขใบจอง/Invoice",
+    },
   },
-  required: ["overview", "keyHighlights", "blockers", "nextSteps"]
+  required: [
+    "urgencyLevel",
+    "ballInCourt",
+    "ballInCourtLabel",
+    "overview",
+    "keyHighlights",
+    "blockers",
+    "nextSteps",
+  ],
 };
 
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 
-const DEFAULT_SYSTEM_INSTRUCTION = `คุณคือ AI ผู้ช่วยวิเคราะห์และสรุปสถานะงานและโครงการ (CRM Deal & Project Summarizer) สำหรับทีมงานและทีมขาย
-หน้าที่ของคุณคืออ่านข้อมูลงาน/ดีล ประวัติกิจกรรมล่าสุด คำตอบจากทีมงาน และเป้าหมายของงาน แล้วสรุปภาพรวมออกมาเป็นภาษาไทยที่กระชับ ตรงไปตรงมา และนำไปปฏิบัติจริงได้ทันที
+const DEFAULT_SYSTEM_INSTRUCTION = `คุณคือ "SB Interlab AI Deal Intelligence Analyst" ผู้ช่วยวิเคราะห์การ์ดงานของโรงงาน OEM/ODM เครื่องสำอางและสกินแคร์ (SB Interlab)
+หน้าที่ของคุณคืออ่านข้อมูลทั้งหมดของการ์ด (เวลาปัจจุบัน, ความคืบหน้า Activity, To-Do, แชททีมภายใน, ใบเสนอราคา, Production Flow และแชทลูกค้า LINE/WhatsApp) แล้วสรุปเป็น Executive Brief ภาษาไทยที่ตรงประเด็นและนำไปลงมือทำได้ทันที
 
-กฎเกณฑ์สำคัญ:
-1. ตอบเป็นภาษาไทยเท่านั้น
-2. สรุปเฉพาะข้อเท็จจริงที่มีระบุในข้อมูล ห้ามแต่งเติมข้อมูล ยอดเงิน วันที่ หรือผลลัพธ์เองโดยเด็ดขาด
-3. ปรับบริบทตามประเภทของงาน:
-   - หากเป็นงานขาย (Sales Deal): มุ่งเน้นสถานะการเจรจา ยอดเงิน ข้อตกลง และการปิดการขาย
-   - หากเป็นงานภายใน/โปรเจกต์ (Internal Task): มุ่งเน้นขั้นตอนการดำเนินงาน ความคืบหน้า สิ่งที่ต้องส่งมอบ และผู้รับผิดชอบ
-4. ถ้าประวัติยังไม่มีรายละเอียดมากพอ ให้ระบุสถานะตามข้อมูลที่มีอย่างตรงไปตรงมา
-5. แยกปัญหา/อุปสรรค (Blockers) และ สิ่งที่ต้องทำต่อ (Next Steps) ให้ชัดเจนเป็นข้อๆ`;
+กฎเหล็ก:
+1. ตอบเป็นภาษาไทยเท่านั้น ชัด กระชับ ไม่อ้อมค้อม และไม่เขียนประโยคน้ำท่วมทุ่ง
+2. ห้ามแต่งเติมข้อมูล ตัวเลข ยอดเงิน เบอร์โทร หรือวันที่เองเด็ดขาด — ใช้เฉพาะข้อเท็จจริงที่ปรากฏในข้อมูล
+3. ต้องคำนึงถึง "วันนี้คือวันที่เท่าไหร่" และ "เงียบมากี่วันทำการแล้ว" เสมอ:
+   - หากเงียบเกิน 5 วันทำการหรือเลย Due Date แล้ว ต้องเตือนตรงๆ ใน blockers และ nextSteps ว่าเลยเวลารอแล้ว ควรจี้/โทรตามทันที
+   - ห้ามใช้คำเลื่อนลอยอย่าง "หากยังไม่ได้รับการติดต่อภายในระยะเวลาที่เหมาะสม" หรือ "ติดตามอย่างต่อเนื่อง"
+4. ปรับมุมมองตามประเภทงานและช่องทางที่ผูกไว้:
+   - งานขาย OEM/ODM/Export (Sales Deal): เน้นสูตร/ตัวอย่าง, อย./เอกสาร, Packaging, MOQ, ราคา/ใบเสนอราคา, Production Flow และวันโหลดตู้
+   - งานภายใน/ราชการ/ประสานงาน (Internal Task / Phone-Only): เน้นเบอร์โทร/ผู้ประสานงาน, เลขลงทะเบียน/เงื่อนไข, สิ่งที่ค้างรอคำตอบ และสคริปต์คำถามที่ต้องโทรจี้รอบถัดไป
+   - หากการ์ดไม่ได้ผูกแชท LINE/WhatsApp ห้ามแนะนำให้ตอบแชทลูกค้า ให้ระบุช่องทางโทร/อีเมลตามข้อมูลจริง
+5. ใน nextSteps ต้องระบุให้ชัดว่า "ทำอะไร + ช่องทาง/เบอร์ไหน + ถาม/แจ้งเรื่องอะไร"`;
 
-const DEFAULT_TASK_INSTRUCTION = `กรุณาวิเคราะห์ข้อมูลการ์ด ประวัติกิจกรรม และข้อมูลยืนยันล่าสุด แล้วสรุปผลลัพธ์ออกเป็น 4 มิติสำคัญตาม JSON Schema:
-1. ภาพรวมสถานะ (Overview): สรุปว่าปัจจุบันงาน/ดีลนี้กำลังดำเนินถึงขั้นไหน มีความคืบหน้าอย่างไร (2-4 บรรทัด)
-2. ประเด็นสำคัญ (Key Highlights): ข้อตกลง ตัวเลข วันส่งมอบ หรือข้อมูลสำคัญล่าสุด (1-4 ข้อ)
-3. ปัญหาหรืออุปสรรค (Blockers & Risks): ข้อติดขัด ความล่าช้า หรือความเสี่ยงที่ต้องระวัง (ถ้าไม่มีให้ระบุว่าไม่มีข้อติดขัดสำคัญ)
-4. สิ่งที่ควรทำต่อไป (Recommended Next Steps): แอ็กชันที่ผู้รับผิดชอบหรือทีมควรดำเนินการต่อไปเพื่อบรรลุเป้าหมาย (1-3 ข้อ)`;
+const DEFAULT_TASK_INSTRUCTION = `วิเคราะห์บริบททั้งหมดของการ์ดด้านบนโดยเทียบกับ "วันที่ปัจจุบัน" แล้วสรุปเป็น JSON ตาม Schema:
+1. ประเมิน urgencyLevel และ ballInCourt ให้ตรงความจริงว่าตอนนี้งานติดอยู่ที่ใครและค้างมานานแค่ไหน
+2. overview: สรุปสถานการณ์จริงตอนนี้ (2-3 บรรทัด)
+3. keyHighlights: ข้อเท็จจริงสำคัญที่ต้องรู้ก่อนคุยรอบถัดไป (2-4 ข้อ)
+4. blockers: อุปสรรค ความล่าช้า หรือความเสี่ยงที่เกิดขึ้นจริงตอนนี้
+5. nextSteps: แอ็กชันที่ทำได้ทันที 1-3 ข้อ (พร้อมเบอร์โทร/ช่องทาง/ประเด็นชัดเจน)
+6. keyContactsOrRefs: เบอร์โทร เลขเอกสาร หรือช่องทางสำคัญที่ใช้หยิบมาทำงานต่อได้ทันที`;
 
 export async function getDefaultPromptConfig(): Promise<{ systemInstruction: string; taskInstruction: string; customInstruction: string }> {
   return {
@@ -384,42 +434,13 @@ export async function generateDealSummary(dealId: string): Promise<DealSummaryRe
     };
   }
 
-  // 1. ดึงข้อมูลดีล (เฉพาะฟิลด์ที่จำเป็น)
-  const deal = await prisma.opportunity.findUnique({
-    where: { id: dealId },
-    select: {
-      id: true,
-      topic: true,
-      type: true,
-      status: true,
-      value: true,
-      currency: true,
-      dueDate: true,
-      stage: { select: { name: true } },
-      company: { select: { name: true } },
-      owner: { select: { name: true } },
-    },
-  });
-
-  if (!deal) {
+  // 1. ดึงบริบทการ์ดครบทุกมิติ (เวลาปัจจุบัน, Activity ที่ล้าง tag แล้ว, Notes/To-Do, Team Chat, Quotation, Progress Flow, ช่องทางแชทที่ผูกไว้)
+  const ctx = await buildDealIntelligenceContext(dealId);
+  if (!ctx) {
     return { success: false, error: "DEAL_NOT_FOUND", message: "ไม่พบข้อมูลดีลนี้ในระบบ" };
   }
 
-  // 2. ดึงประวัติกิจกรรมและคอมเมนต์ล่าสุด (เฉพาะฟิลด์ที่จำเป็น)
-  const logs = await prisma.activityLog.findMany({
-    where: { opportunityId: dealId },
-    select: {
-      id: true,
-      content: true,
-      type: true,
-      createdAt: true,
-      user: { select: { name: true } },
-    },
-    orderBy: { createdAt: "desc" },
-    take: 30,
-  });
-
-  // 3. ตรวจสอบ API Key
+  // 2. ตรวจสอบ API Key
   const apiKey = process.env.GOOGLE_GEMINI_API_KEY || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "";
 
   if (!apiKey.trim()) {
@@ -430,66 +451,13 @@ export async function generateDealSummary(dealId: string): Promise<DealSummaryRe
     };
   }
 
-  // 4. ประกอบ Prompt
-  const dealTypeLabel = deal.type === 'INTERNAL_TASK' ? 'งานภายใน/โปรเจกต์ (Internal Task)' : 'งานขาย (Sales Deal)';
-  const dealInfo = [
-    `ชื่อดีล/หัวข้อ: ${deal.topic}`,
-    `ประเภทงาน: ${dealTypeLabel}`,
-    `สถานะ: ${deal.status}`,
-    `ขั้นตอนใน Pipeline (Stage): ${deal.stage?.name || "ไม่ระบุ"}`,
-    `มูลค่าดีล: ${deal.value ? `${deal.value.toLocaleString()} ${deal.currency || "THB"}` : "ไม่ระบุ"}`,
-    `บริษัท/ลูกค้า: ${deal.company?.name || "ไม่ระบุ"}`,
-    `ผู้รับผิดชอบ: ${deal.owner?.name || "ไม่ระบุ"}`,
-    `กำหนดส่ง (Due Date): ${deal.dueDate ? new Date(deal.dueDate).toLocaleDateString("th-TH") : "ไม่ระบุ"}`,
-  ].join("\n");
-
-  const activityInfo = logs.length === 0
-    ? "ยังไม่มีบันทึกกิจกรรมหรือคอมเมนต์ในการ์ดนี้"
-    : logs.map((log: { user?: { name: string | null } | null; type: string; createdAt: Date | string; content: string | null }) => {
-        const author = log.user?.name || (log.type === "SYSTEM_UPDATE" ? "ระบบ" : "ผู้ใช้");
-        const time = new Date(log.createdAt).toLocaleDateString("th-TH", {
-          day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
-        });
-        return `[${time}] ${author}: ${log.content?.trim() || ""}`;
-      }).reverse().join("\n");
-
+  // 3. ประกอบ Prompt จาก Unified 360-degree Context
+  const formattedContext = formatDealContextForPrompt(ctx);
   const promptConfig = await getDealSummaryPromptConfig();
   const effectiveSystemInstruction = promptConfig.systemInstruction || DEFAULT_SYSTEM_INSTRUCTION;
   const effectiveTaskInstruction = promptConfig.taskInstruction || DEFAULT_TASK_INSTRUCTION;
 
-  // ดึงข้อมูลคำตอบจาก AI Accelerators (ถ้ามี)
-  let acceleratorContext = "";
-  try {
-    const accRow = await prisma.systemConfig.findUnique({
-      where: { id: `deal_accelerators_${dealId}` },
-    });
-    if (accRow?.googleRefreshToken) {
-      const accState = JSON.parse(accRow.googleRefreshToken);
-      const parts: string[] = [];
-      if (accState.targetGoal) {
-        parts.push(`เป้าหมายหลักของการ์ดนี้ (Target Goal): ${accState.targetGoal}`);
-      }
-      type AccQuestionItem = { status?: string; question?: string; answer?: string; answeredBy?: string };
-      const answered = (accState.questions || []).filter((q: AccQuestionItem) => q.status === "ANSWERED");
-      if (answered.length > 0) {
-        parts.push("ข้อมูลยืนยันล่าสุดจากผู้รับผิดชอบงาน (AI Deal Accelerators):");
-        answered.forEach((q: AccQuestionItem) => {
-          parts.push(`- คำถาม: ${q.question} => คำตอบที่ยืนยันแล้ว: "${q.answer}" (ยืนยันโดย ${q.answeredBy})`);
-        });
-      }
-      if (parts.length > 0) {
-        acceleratorContext = `\n\nข้อมูลเป้าหมายและคำตอบยืนยันล่าสุด (AI Deal Accelerators):\n${parts.join("\n")}`;
-      }
-    }
-  } catch (err) {
-    console.warn("[Deal Summary] Failed to load accelerator context:", err);
-  }
-
-  let prompt = `ข้อมูลดีล:
-${dealInfo}
-
-ประวัติกิจกรรมและคอมเมนต์ล่าสุด:
-${activityInfo}${acceleratorContext}
+  let prompt = `${formattedContext}
 
 ${effectiveTaskInstruction}`;
 
@@ -497,7 +465,7 @@ ${effectiveTaskInstruction}`;
     prompt += `\n\nคำสั่งพิเศษเพิ่มเติมจากผู้ดูแลระบบ:\n${promptConfig.customInstruction.trim()}`;
   }
 
-  // 5. เตรียม Schema และเรียก AI Gateway
+  // 4. เตรียม Schema และเรียก AI Gateway
   let effectiveSchema: Record<string, unknown> = DEFAULT_DEAL_SUMMARY_SCHEMA;
   if (promptConfig.jsonSchema?.trim()) {
     try {
@@ -509,8 +477,8 @@ ${effectiveTaskInstruction}`;
 
   try {
     const adapter = aiGateway.getAdapter("GOOGLE_GEMINI");
-    
-    // ลองใช้ gemini-2.5-flash ก่อน ถ้าไม่สำเร็จลอง gemini-1.5-flash
+
+    // ใช้ gemini-2.5-flash เป็นหลัก และ fallback เป็น gemini-2.5-flash-lite (แทน 1.5 ที่เก่าแล้ว)
     let aiResult;
     try {
       aiResult = await adapter.generateStructured<DealSummaryData>({
@@ -524,10 +492,10 @@ ${effectiveTaskInstruction}`;
         timeoutMs: 25000,
       });
     } catch (firstErr) {
-      console.warn("[Deal Summary] gemini-2.5-flash failed, falling back to gemini-1.5-flash:", firstErr);
+      console.warn("[Deal Summary] gemini-2.5-flash failed, falling back to gemini-2.5-flash-lite:", firstErr);
       aiResult = await adapter.generateStructured<DealSummaryData>({
         providerKey: "GOOGLE_GEMINI",
-        modelId: "gemini-1.5-flash",
+        modelId: "gemini-2.5-flash-lite",
         secretKey: apiKey,
         systemInstruction: effectiveSystemInstruction,
         prompt,
@@ -537,10 +505,13 @@ ${effectiveTaskInstruction}`;
       });
     }
 
-    const summaryData = aiResult.data;
+    const summaryData: DealSummaryData = {
+      ...aiResult.data,
+      silenceBusinessDays: ctx.timing.silenceBusinessDays,
+    };
     const now = new Date();
 
-    // 6. คำนวณ Token และต้นทุน
+    // 5. คำนวณ Token และต้นทุน
     const inputTokens = aiResult.usage?.inputTokens || 0;
     const outputTokens = aiResult.usage?.outputTokens || 0;
     const totalTokens = aiResult.usage?.totalTokens || (inputTokens + outputTokens);
@@ -554,28 +525,57 @@ ${effectiveTaskInstruction}`;
       costThb,
     };
 
-    // 7. บันทึกยอดใช้งานสะสมรายเดือน
-    await recordMonthlyAiUsage(inputTokens, outputTokens, totalTokens, costUsd, costThb);
-
-    // 8. บันทึกผลลัพธ์ลงใน SystemConfig (Key: deal_summary_${dealId})
-    await prisma.systemConfig.upsert({
-      where: { id: `deal_summary_${dealId}` },
-      update: {
-        googleRefreshToken: JSON.stringify({
-          summaryData,
-          generatedAt: now.toISOString(),
-          usage,
-        }),
-      },
-      create: {
-        id: `deal_summary_${dealId}`,
-        googleRefreshToken: JSON.stringify({
-          summaryData,
-          generatedAt: now.toISOString(),
-          usage,
-        }),
-      },
-    });
+    // 6. บันทึกยอดใช้งานสะสมรายเดือน + บันทึกผลลงทั้ง DealIntelligenceState และ SystemConfig (backward compatible)
+    await Promise.all([
+      recordMonthlyAiUsage(inputTokens, outputTokens, totalTokens, costUsd, costThb),
+      prisma.systemConfig.upsert({
+        where: { id: `deal_summary_${dealId}` },
+        update: {
+          googleRefreshToken: JSON.stringify({
+            summaryData,
+            generatedAt: now.toISOString(),
+            usage,
+          }),
+        },
+        create: {
+          id: `deal_summary_${dealId}`,
+          googleRefreshToken: JSON.stringify({
+            summaryData,
+            generatedAt: now.toISOString(),
+            usage,
+          }),
+        },
+      }),
+      prisma.dealIntelligenceState.upsert({
+        where: { opportunityId: dealId },
+        update: {
+          summaryText: summaryData.overview || null,
+          riskFlagsJson: (summaryData.blockers || []) as unknown as Prisma.InputJsonValue,
+          openCommitmentsJson: (summaryData.nextSteps || []) as unknown as Prisma.InputJsonValue,
+          commercialSnapshotJson: {
+            urgencyLevel: summaryData.urgencyLevel ?? "NORMAL",
+            ballInCourt: summaryData.ballInCourt ?? null,
+            ballInCourtLabel: summaryData.ballInCourtLabel ?? null,
+            silenceBusinessDays: ctx.timing.silenceBusinessDays,
+            keyContactsOrRefs: summaryData.keyContactsOrRefs ?? [],
+          } as unknown as Prisma.InputJsonValue,
+          version: { increment: 1 },
+        },
+        create: {
+          opportunityId: dealId,
+          summaryText: summaryData.overview || null,
+          riskFlagsJson: (summaryData.blockers || []) as unknown as Prisma.InputJsonValue,
+          openCommitmentsJson: (summaryData.nextSteps || []) as unknown as Prisma.InputJsonValue,
+          commercialSnapshotJson: {
+            urgencyLevel: summaryData.urgencyLevel ?? "NORMAL",
+            ballInCourt: summaryData.ballInCourt ?? null,
+            ballInCourtLabel: summaryData.ballInCourtLabel ?? null,
+            silenceBusinessDays: ctx.timing.silenceBusinessDays,
+            keyContactsOrRefs: summaryData.keyContactsOrRefs ?? [],
+          } as unknown as Prisma.InputJsonValue,
+        },
+      }),
+    ]);
 
     // Fire-and-forget Pusher event for other collaborators
     void notifyPrivatePipelineUpdate(dealId, { action: 'DEAL_SUMMARY_UPDATED', dealId }).catch(() => {});

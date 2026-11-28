@@ -4,23 +4,20 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link";
 import {
   Check,
-  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   ExternalLink,
-  FilePlus2,
   Loader2,
+  Package,
   X,
   Zap,
-  ChevronDown,
-  ChevronUp,
-  CalendarCheck2,
 } from "lucide-react";
 import {
   acknowledgeSaleReadyAlert,
   dismissSaleReadyAlert,
   getMyPendingSaleReadyAlerts,
-  logSaleReadyAlertToActivity,
   markSaleReadyAlertCopied,
 } from "@/lib/actions/sale-ready-ack";
 import {
@@ -71,7 +68,36 @@ function playSubtleAlertChime() {
       void ctx.close().catch(() => {});
     }, 450);
   } catch {
-    // Ignore autoplay restriction errors silently
+    // Ignore autoplay restrictions silently
+  }
+}
+
+function copyTextSynchronously(text: string) {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      void navigator.clipboard.writeText(text).catch(() => {
+        fallbackCopy(text);
+      });
+      return;
+    }
+  } catch {
+    // Fallback below
+  }
+  fallbackCopy(text);
+}
+
+function fallbackCopy(text: string) {
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
+  } catch {
+    // Ignore clipboard fallback error
   }
 }
 
@@ -86,15 +112,13 @@ export function GlobalFactoryReadyAlertStack({
   userId,
 }: GlobalFactoryReadyAlertStackProps) {
   const [alerts, setAlerts] = useState<SaleReadyAckAlertDTO[]>([]);
+  const [activeIndex, setActiveIndex] = useState(0);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [busyActionById, setBusyActionById] = useState<Record<string, string>>(
     {}
   );
+  const [justDoneId, setJustDoneId] = useState<string | null>(null);
   const [copiedJustNowId, setCopiedJustNowId] = useState<string | null>(null);
-  const [expandedPreviewIds, setExpandedPreviewIds] = useState<
-    Record<string, boolean>
-  >({});
-  const [showAllStacked, setShowAllStacked] = useState(false);
   const [errorById, setErrorById] = useState<Record<string, string>>({});
   const syncInFlightRef = useRef(false);
 
@@ -111,7 +135,7 @@ export function GlobalFactoryReadyAlertStack({
     }
   }, [userId]);
 
-  // Initial load + recover whenever notifications sync (tab visible, online, subscription_succeeded)
+  // Initial load + recover on tab focus, online, or Pusher subscription sync
   useEffect(() => {
     if (!userId) {
       setAlerts([]);
@@ -152,6 +176,7 @@ export function GlobalFactoryReadyAlertStack({
           return [incoming, ...prev];
         });
         if (detail.eventName === "sale-ready-alert") {
+          setActiveIndex(0);
           playSubtleAlertChime();
           if (
             typeof window !== "undefined" &&
@@ -160,8 +185,8 @@ export function GlobalFactoryReadyAlertStack({
             document.visibilityState === "hidden"
           ) {
             try {
-              new Notification("โรงงานยืนยันวันสินค้าเข้าคลังแล้ว", {
-                body: `${incoming.dealTopic} · พร้อมเข้าคลัง ${formatFriendlyEnglishDate(
+              new Notification("Order Ready Date Confirmed", {
+                body: `${incoming.dealTopic} · Ready ${formatFriendlyEnglishDate(
                   incoming.confirmedReadyDate
                 )}`,
                 tag: `sale-ready-${incoming.id}`,
@@ -197,12 +222,16 @@ export function GlobalFactoryReadyAlertStack({
     };
   }, [userId, syncAlerts]);
 
-  // 1-second live SLA countdown ONLY while there is at least one PENDING alert visible
+  // Clamp activeIndex cleanly whenever stack size changes
+  const safeActiveIndex =
+    alerts.length === 0 ? 0 : Math.min(activeIndex, alerts.length - 1);
+
   const pendingAlerts = useMemo(
     () => alerts.filter((a) => a.status === "PENDING"),
     [alerts]
   );
 
+  // Live 1s countdown ONLY while a PENDING alert exists
   useEffect(() => {
     if (pendingAlerts.length === 0) return;
     setNowMs(Date.now());
@@ -212,7 +241,7 @@ export function GlobalFactoryReadyAlertStack({
     return () => clearInterval(id);
   }, [pendingAlerts.length]);
 
-  // Single scheduled safety-net trigger at earliest `scheduledAutoAckAt + 1.5s` (zero interval polling)
+  // Single non-polling safety-net timer aligned to earliest scheduledAutoAckAt
   const earliestScheduledAtMs = useMemo(() => {
     if (pendingAlerts.length === 0) return null;
     let earliest = Infinity;
@@ -226,7 +255,6 @@ export function GlobalFactoryReadyAlertStack({
   useEffect(() => {
     if (earliestScheduledAtMs === null) return;
     const delayMs = Math.max(1500, earliestScheduledAtMs - Date.now() + 1500);
-    // Cap timeout safely to 24h for long weekend spans; visibilitychange handles morning wake-up
     const cappedDelayMs = Math.min(delayMs, 24 * 60 * 60 * 1000);
     const timer = setTimeout(() => {
       if (document.visibilityState === "visible") {
@@ -247,55 +275,56 @@ export function GlobalFactoryReadyAlertStack({
     });
   };
 
-  const handleAcknowledge = async (alert: SaleReadyAckAlertDTO) => {
+  /**
+   * Single-click "Acknowledged" button:
+   * 1) Immediately copies customer English message to clipboard (within user gesture)
+   * 2) Updates Production Flow (Stage 4 + factoryReadyDateAcknowledgedAt + goodsReadyDate)
+   * 3) Logs full customer message to Deal Activity
+   * 4) Briefly flashes "Copied & Acknowledged ✓" then slides card off the stack
+   */
+  const handleOneClickAcknowledged = async (alert: SaleReadyAckAlertDTO) => {
+    const customerMessage = buildCustomerLoadingChatMessage({
+      companyName: alert.companyName,
+      confirmedReadyDate: alert.confirmedReadyDate,
+    });
+    copyTextSynchronously(customerMessage);
+
     setBusy(alert.id, "ack");
     setErrorById((prev) => ({ ...prev, [alert.id]: "" }));
     try {
-      const res = await acknowledgeSaleReadyAlert(alert.id);
-      setAlerts((prev) =>
-        prev.map((a) => (a.id === res.alert.id ? res.alert : a))
-      );
+      await acknowledgeSaleReadyAlert(alert.id);
+      setJustDoneId(alert.id);
       broadcastEventAcrossTabs(
         `private-user-${userId}`,
-        "sale-ready-alert-updated",
-        res.alert
+        "sale-ready-alert-dismissed",
+        { id: alert.id, opportunityId: alert.opportunityId }
       );
+      setTimeout(() => {
+        setAlerts((prev) => prev.filter((a) => a.id !== alert.id));
+        setJustDoneId((cur) => (cur === alert.id ? null : cur));
+      }, 900);
     } catch (err) {
       setErrorById((prev) => ({
         ...prev,
         [alert.id]:
-          err instanceof Error ? err.message : "ไม่สามารถกดรับทราบได้",
+          err instanceof Error ? err.message : "Failed to acknowledge alert",
       }));
     } finally {
       setBusy(alert.id, null);
     }
   };
 
-  const handleCopyMessage = async (alert: SaleReadyAckAlertDTO) => {
-    const message = buildCustomerLoadingChatMessage({
+  const handleCopyOnly = async (alert: SaleReadyAckAlertDTO) => {
+    const customerMessage = buildCustomerLoadingChatMessage({
       companyName: alert.companyName,
       confirmedReadyDate: alert.confirmedReadyDate,
-      freeStorageUntilDate: alert.freeStorageUntilDate,
     });
-
-    try {
-      await navigator.clipboard.writeText(message);
-    } catch {
-      // Fallback textarea copy
-      const ta = document.createElement("textarea");
-      ta.value = message;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-    }
+    copyTextSynchronously(customerMessage);
 
     setCopiedJustNowId(alert.id);
     setTimeout(() => {
       setCopiedJustNowId((cur) => (cur === alert.id ? null : cur));
-    }, 2500);
+    }, 2200);
 
     try {
       const res = await markSaleReadyAlertCopied(alert.id);
@@ -308,32 +337,7 @@ export function GlobalFactoryReadyAlertStack({
         res.alert
       );
     } catch {
-      // Clipboard copy already succeeded locally
-    }
-  };
-
-  const handleLogActivity = async (alert: SaleReadyAckAlertDTO) => {
-    if (alert.activityLoggedAt) return;
-    setBusy(alert.id, "activity");
-    setErrorById((prev) => ({ ...prev, [alert.id]: "" }));
-    try {
-      const res = await logSaleReadyAlertToActivity(alert.id);
-      setAlerts((prev) =>
-        prev.map((a) => (a.id === res.alert.id ? res.alert : a))
-      );
-      broadcastEventAcrossTabs(
-        `private-user-${userId}`,
-        "sale-ready-alert-updated",
-        res.alert
-      );
-    } catch (err) {
-      setErrorById((prev) => ({
-        ...prev,
-        [alert.id]:
-          err instanceof Error ? err.message : "ไม่สามารถบันทึกลง Activity ได้",
-      }));
-    } finally {
-      setBusy(alert.id, null);
+      // Clipboard copy already succeeded
     }
   };
 
@@ -353,7 +357,7 @@ export function GlobalFactoryReadyAlertStack({
       setErrorById((prev) => ({
         ...prev,
         [alert.id]:
-          err instanceof Error ? err.message : "ไม่สามารถปิดแจ้งเตือนได้",
+          err instanceof Error ? err.message : "Failed to dismiss alert",
       }));
     } finally {
       setBusy(alert.id, null);
@@ -362,322 +366,277 @@ export function GlobalFactoryReadyAlertStack({
 
   if (alerts.length === 0) return null;
 
-  const visibleAlerts = showAllStacked ? alerts : alerts.slice(0, 3);
-  const hiddenCount = Math.max(0, alerts.length - visibleAlerts.length);
+  // Order deck starting from activeIndex so user can cycle stacked cards smoothly
+  const orderedDeck = [
+    ...alerts.slice(safeActiveIndex),
+    ...alerts.slice(0, safeActiveIndex),
+  ];
+  const frontAlert = orderedDeck[0];
+  const backCards = orderedDeck.slice(1, 3); // up to 2 layered depth cards behind front card
+
+  const isPending = frontAlert.status === "PENDING";
+  const isAutoAck = frontAlert.status === "AUTO_ACK";
+  const isJustDone = justDoneId === frontAlert.id;
+  const busyAction = busyActionById[frontAlert.id];
+  const errMsg = errorById[frontAlert.id];
+
+  const slaStartMs = new Date(frontAlert.slaStartedAt).getTime();
+  const slaDeadlineMs = new Date(frontAlert.slaDeadlineAt).getTime();
+  const isWaitingWorkHours = isPending && nowMs < slaStartMs;
+  const remainingMs = Math.max(0, slaDeadlineMs - nowMs);
+  const readyDateLabel = formatFriendlyEnglishDate(frontAlert.confirmedReadyDate);
+  const customerLabel = frontAlert.companyName?.trim() || "Customer";
+
+  const stackBottomPad = backCards.length === 2 ? "pb-7" : backCards.length === 1 ? "pb-4" : "";
 
   return (
     <div
-      className="fixed top-[62px] right-4 z-[60] w-[392px] max-w-[calc(100vw-2rem)] flex flex-col gap-2.5 pointer-events-none"
+      className="fixed top-[70px] right-4 z-[60] w-[356px] max-w-[calc(100vw-2rem)] pointer-events-none select-none"
       role="region"
-      aria-label="แจ้งเตือนโรงงานยืนยันวันสินค้าเข้าคลัง"
+      aria-label="Order Ready Alerts"
     >
-      {visibleAlerts.map((alert) => {
-        const isPending = alert.status === "PENDING";
-        const isAutoAck = alert.status === "AUTO_ACK";
-        const isManualAck = alert.status === "MANUAL_ACK";
-        const busyAction = busyActionById[alert.id];
-        const slaStartMs = new Date(alert.slaStartedAt).getTime();
-        const slaDeadlineMs = new Date(alert.slaDeadlineAt).getTime();
-        const isWaitingWorkHours = isPending && nowMs < slaStartMs;
-        const remainingMs = Math.max(0, slaDeadlineMs - nowMs);
-        const isUrgent =
-          isPending && !isWaitingWorkHours && remainingMs <= 5 * 60 * 1000;
-        const isPreviewOpen = Boolean(expandedPreviewIds[alert.id]);
-        const errMsg = errorById[alert.id];
-        const chatPreview = isPreviewOpen
-          ? buildCustomerLoadingChatMessage({
-              companyName: alert.companyName,
-              confirmedReadyDate: alert.confirmedReadyDate,
-              freeStorageUntilDate: alert.freeStorageUntilDate,
-            })
-          : "";
+      {/* True Stacked Card Deck Container */}
+      <div className={`relative ${stackBottomPad}`}>
+        {/* Back Depth Cards (peeking beneath front card) */}
+        {backCards
+          .slice()
+          .reverse()
+          .map((bgAlert, revIdx) => {
+            const depth = backCards.length - revIdx; // 1 = directly behind, 2 = further behind
+            const offsetStyle =
+              depth === 1
+                ? "translate-y-3 scale-[0.95] opacity-85 z-20 bg-[#323436] border-[#EF4444]/65"
+                : "translate-y-6 scale-[0.90] opacity-55 z-10 bg-[#2B2D2F] border-[#EF4444]/35";
 
-        return (
-          <div
-            key={alert.id}
-            className={`pointer-events-auto rounded-2xl bg-[#252728] border overflow-hidden transition-all ${
-              isPending
-                ? "border-[#C7F33C]/70"
-                : isAutoAck
-                ? "border-amber-400/60"
-                : "border-[#4E4F50]"
-            }`}
-            style={{
-              boxShadow: "0 14px 36px rgba(0,0,0,0.45)",
-            }}
-          >
-            {/* Top Status Stripe */}
+            return (
+              <div
+                key={bgAlert.id}
+                onClick={() => {
+                  const idx = alerts.findIndex((a) => a.id === bgAlert.id);
+                  if (idx >= 0) setActiveIndex(idx);
+                }}
+                title={`Switch to: ${bgAlert.dealTopic}`}
+                className={`pointer-events-auto absolute inset-0 rounded-[24px] border-2 transition-all duration-200 cursor-pointer hover:opacity-100 ${offsetStyle}`}
+              />
+            );
+          })}
+
+        {/* Front Active Card — matching Clear Today KanbanCard DNA with Red Border */}
+        <div
+          key={frontAlert.id}
+          className={`pointer-events-auto relative z-30 rounded-[24px] bg-[#3A3B3C] border-2 transition-all duration-200 pt-5 pb-3.5 px-4 ${
+            isJustDone
+              ? "border-emerald-400"
+              : "border-[#EF4444]"
+          }`}
+          style={{
+            boxShadow: "0 16px 36px rgba(0, 0, 0, 0.48)",
+          }}
+        >
+          {/* Floating Top Capsule Pill (mirrors KanbanCard Quick Note capsule) */}
+          <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 z-40">
             <div
-              className={`h-1 w-full ${
-                isPending
-                  ? "bg-[#C7F33C]"
+              className={`h-7 px-3.5 rounded-full border border-[#3A3B3C] shadow-md inline-flex items-center gap-1.5 text-xs font-bold whitespace-nowrap ${
+                isJustDone
+                  ? "bg-emerald-300 text-slate-900"
                   : isAutoAck
-                  ? "bg-amber-400"
-                  : "bg-emerald-400"
+                  ? "bg-amber-200 text-slate-900"
+                  : "bg-slate-200 text-slate-900"
               }`}
-            />
-
-            <div className="p-3.5 space-y-2.5">
-              {/* Row 1: Badge + Countdown / Ack Timestamp + Open Deal Link */}
-              <div className="flex items-center justify-between gap-2">
-                {isPending ? (
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#C7F33C]">
-                    <CalendarCheck2 className="w-3.5 h-3.5 shrink-0" />
-                    โรงงานยืนยันวันสินค้าเข้าคลัง
-                  </span>
-                ) : isAutoAck ? (
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
-                    <Zap className="w-3.5 h-3.5 shrink-0" />
-                    ระบบรับทราบให้แล้ว
-                    {alert.acknowledgedAt
-                      ? ` (${formatBangkokTimeHM(alert.acknowledgedAt)} น.)`
-                      : ""}
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
-                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    รับทราบและอัปเดตขั้นตอนแล้ว
-                    {alert.acknowledgedAt
-                      ? ` (${formatBangkokTimeHM(alert.acknowledgedAt)} น.)`
-                      : ""}
-                  </span>
-                )}
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {isPending && (
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
-                        isWaitingWorkHours
-                          ? "bg-[#3A3B3C] text-slate-300"
-                          : isUrgent
-                          ? "bg-amber-500/20 text-amber-300"
-                          : "bg-[#C7F33C]/15 text-[#C7F33C]"
-                      }`}
-                    >
-                      <Clock className="w-3 h-3" />
-                      {isWaitingWorkHours
-                        ? "เริ่มนับ 08:00"
-                        : formatCountdown(remainingMs)}
-                    </span>
-                  )}
-
-                  <Link
-                    href={`/pipeline?dealId=${encodeURIComponent(
-                      alert.opportunityId
-                    )}&tab=progress`}
-                    className="w-6 h-6 rounded-full flex items-center justify-center text-slate-400 hover:text-white hover:bg-[#3A3B3C] transition-colors"
-                    title="เปิดดูการ์ดใน Production Flow"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </Link>
-
-                  {!isPending && (
-                    <button
-                      type="button"
-                      disabled={busyAction === "dismiss"}
-                      onClick={() => void handleDismiss(alert)}
-                      className="w-6 h-6 rounded-full flex items-center justify-center text-slate-400 hover:text-white hover:bg-[#3A3B3C] transition-colors cursor-pointer disabled:opacity-40"
-                      title="ปิดแจ้งเตือน (Dismiss)"
-                      aria-label="ปิดแจ้งเตือน"
-                    >
-                      {busyAction === "dismiss" ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <X className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Row 2: Deal Title + Code Name + Customer */}
-              <div className="min-w-0">
-                <div className="text-[13px] font-semibold text-white leading-snug truncate">
-                  {alert.dealTopic}
-                  {alert.codeName ? (
-                    <span className="ml-1.5 text-xs font-mono font-normal text-slate-300">
-                      ({alert.codeName})
-                    </span>
-                  ) : null}
-                </div>
-                <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                  {alert.companyName || "—"}
-                  {alert.actorName ? ` · ยืนยันโดย ${alert.actorName}` : ""}
-                </div>
-              </div>
-
-              {/* Row 3: Ready Date & 15-Day Free Storage Strip */}
-              <div className="rounded-xl bg-[#1C1C1D] border border-[#3A3B3C] px-3 py-2 grid grid-cols-2 gap-2">
-                <div>
-                  <div className="text-[10px] text-slate-400">
-                    วันสินค้าเข้าคลัง
-                  </div>
-                  <div className="text-xs font-bold text-[#C7F33C] tabular-nums mt-0.5">
-                    {formatFriendlyEnglishDate(alert.confirmedReadyDate)}
-                  </div>
-                </div>
-                <div className="border-l border-[#3A3B3C] pl-2.5">
-                  <div className="text-[10px] text-slate-400">
-                    ฟรีฝากคลัง 15 วันถึง
-                  </div>
-                  <div className="text-xs font-semibold text-slate-200 tabular-nums mt-0.5">
-                    {formatFriendlyEnglishDate(alert.freeStorageUntilDate)}
-                  </div>
-                </div>
-              </div>
-
-              {/* Auto-Ack Reminder Banner */}
-              {isAutoAck && (
-                <div className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-400/25 rounded-lg px-2.5 py-1.5 leading-relaxed">
-                  ระบบอัปเดตขั้นตอนให้แล้วเพื่อรักษา SLA — กรุณาคัดลอกข้อความแจ้งลูกค้าและบันทึกลง Activity ก่อนกดปิดครับ
-                </div>
-              )}
-
-              {/* Optional Collapsible English Chat Message Preview */}
-              <div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setExpandedPreviewIds((prev) => ({
-                      ...prev,
-                      [alert.id]: !prev[alert.id],
-                    }))
-                  }
-                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
-                >
-                  {isPreviewOpen ? (
-                    <ChevronUp className="w-3 h-3" />
-                  ) : (
-                    <ChevronDown className="w-3 h-3" />
-                  )}
+            >
+              {isJustDone ? (
+                <>
+                  <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                  <span>Copied &amp; Acknowledged</span>
+                </>
+              ) : isAutoAck ? (
+                <>
+                  <Zap className="w-3.5 h-3.5 text-amber-700" />
                   <span>
-                    {isPreviewOpen
-                      ? "ซ่อนตัวอย่างข้อความ (EN)"
-                      : "ดูตัวอย่างข้อความแจ้งลูกค้า (EN)"}
+                    Auto-Acknowledged
+                    {frontAlert.acknowledgedAt
+                      ? ` · ${formatBangkokTimeHM(frontAlert.acknowledgedAt)}`
+                      : ""}
                   </span>
-                </button>
-                {isPreviewOpen && (
-                  <pre className="mt-1.5 rounded-lg bg-[#1C1C1D] border border-[#3A3B3C] p-2.5 text-[11px] text-slate-300 whitespace-pre-wrap font-sans leading-relaxed max-h-40 overflow-y-auto">
-                    {chatPreview}
-                  </pre>
-                )}
-              </div>
-
-              {errMsg && (
-                <div className="text-[11px] text-red-400">{errMsg}</div>
+                </>
+              ) : (
+                <>
+                  <Clock className="w-3.5 h-3.5 text-red-600" />
+                  <span>
+                    {isWaitingWorkHours
+                      ? "Order Ready · 08:00"
+                      : `Order Ready · ${formatCountdown(remainingMs)}`}
+                  </span>
+                </>
               )}
-
-              {/* Action Buttons */}
-              <div className="flex flex-col gap-2 pt-0.5">
-                {isPending && (
-                  <button
-                    type="button"
-                    disabled={busyAction === "ack"}
-                    onClick={() => void handleAcknowledge(alert)}
-                    className="w-full h-9 rounded-xl bg-[#C7F33C] hover:bg-[#b8e234] text-[#1C1C1D] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    {busyAction === "ack" ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Check className="w-3.5 h-3.5" />
-                    )}
-                    <span>กดรับทราบ (อัปเดต Production Flow)</span>
-                  </button>
-                )}
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyMessage(alert)}
-                    className={`h-8 px-2.5 rounded-xl text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer border ${
-                      !isPending && !alert.copiedMessageAt
-                        ? "bg-[#C7F33C] text-[#1C1C1D] border-[#C7F33C] hover:bg-[#b8e234]"
-                        : copiedJustNowId === alert.id || alert.copiedMessageAt
-                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/20"
-                        : "bg-[#3A3B3C] text-white border-[#4E4F50] hover:bg-[#4E4F50]"
-                    }`}
-                  >
-                    {copiedJustNowId === alert.id ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 shrink-0" />
-                        <span>คัดลอกแล้ว!</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          {alert.copiedMessageAt
-                            ? "Copy อีกครั้ง"
-                            : "Copy ข้อความ (EN)"}
-                        </span>
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={
-                      Boolean(alert.activityLoggedAt) ||
-                      busyAction === "activity"
-                    }
-                    onClick={() => void handleLogActivity(alert)}
-                    className={`h-8 px-2.5 rounded-xl text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors border ${
-                      alert.activityLoggedAt
-                        ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/35 cursor-default"
-                        : "bg-[#3A3B3C] text-white border-[#4E4F50] hover:bg-[#4E4F50] cursor-pointer disabled:opacity-50"
-                    }`}
-                  >
-                    {busyAction === "activity" ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                    ) : alert.activityLoggedAt ? (
-                      <Check className="w-3.5 h-3.5 shrink-0" />
-                    ) : (
-                      <FilePlus2 className="w-3.5 h-3.5 shrink-0" />
-                    )}
-                    <span>
-                      {alert.activityLoggedAt
-                        ? "บันทึก Activity แล้ว"
-                        : "บันทึกลง Activity"}
-                    </span>
-                  </button>
-                </div>
-
-                {(isAutoAck || isManualAck) && (
-                  <button
-                    type="button"
-                    disabled={busyAction === "dismiss"}
-                    onClick={() => void handleDismiss(alert)}
-                    className="w-full h-8 rounded-xl bg-transparent border border-[#4E4F50] hover:bg-[#3A3B3C] text-[11px] font-medium text-slate-300 hover:text-white inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-                  >
-                    {busyAction === "dismiss" && (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    )}
-                    <span>ปิดแจ้งเตือน (Dismiss)</span>
-                  </button>
-                )}
-              </div>
             </div>
           </div>
-        );
-      })}
 
-      {hiddenCount > 0 && (
-        <button
-          type="button"
-          onClick={() => setShowAllStacked(true)}
-          className="pointer-events-auto self-end px-3 py-1.5 rounded-full bg-[#252728] border border-[#4E4F50] text-[11px] font-semibold text-[#C7F33C] hover:bg-[#3A3B3C] transition-colors cursor-pointer"
-        >
-          +{hiddenCount} รายการที่รอยืนยัน
-        </button>
-      )}
-      {showAllStacked && alerts.length > 3 && (
-        <button
-          type="button"
-          onClick={() => setShowAllStacked(false)}
-          className="pointer-events-auto self-end px-3 py-1.5 rounded-full bg-[#252728] border border-[#4E4F50] text-[11px] font-medium text-slate-300 hover:text-white hover:bg-[#3A3B3C] transition-colors cursor-pointer"
-        >
-          ย่อเหลือ 3 รายการล่าสุด
-        </button>
+          {/* Card Header: Deal Title + Code Name + Open Deal Shortcut */}
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="text-[15px] font-bold text-white leading-snug truncate">
+                {frontAlert.dealTopic}
+                {frontAlert.codeName ? (
+                  <span className="ml-1.5 text-xs font-mono font-normal text-slate-300">
+                    ({frontAlert.codeName})
+                  </span>
+                ) : null}
+              </div>
+              {frontAlert.actorName && (
+                <div className="text-[11px] text-slate-400 truncate mt-0.5">
+                  Confirmed by {frontAlert.actorName}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <Link
+                href={`/pipeline?dealId=${encodeURIComponent(
+                  frontAlert.opportunityId
+                )}&tab=progress`}
+                className="w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:text-white hover:bg-[#4E4F50] transition-colors"
+                title="Open card in Production Flow"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+              </Link>
+              {!isPending && !isJustDone && (
+                <button
+                  type="button"
+                  disabled={busyAction === "dismiss"}
+                  onClick={() => void handleDismiss(frontAlert)}
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:text-white hover:bg-[#4E4F50] transition-colors cursor-pointer disabled:opacity-40"
+                  title="Dismiss"
+                  aria-label="Dismiss alert"
+                >
+                  {busyAction === "dismiss" ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <X className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Clean Body: Order Ready Date + Concise English Copy */}
+          <div className="mt-3 space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
+              <Package className="w-3.5 h-3.5 text-[#EF4444] shrink-0" />
+              <span className="text-slate-300 font-medium">Ready Date:</span>
+              <span className="text-white font-bold tabular-nums">
+                {readyDateLabel}
+              </span>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {isJustDone
+                ? "Production Flow & Activity updated. Message copied — ready to paste to customer."
+                : isAutoAck
+                ? "Flow & Activity already updated automatically. Copy the message to notify the customer, then dismiss."
+                : "Factory confirmed readiness. Click Acknowledged to update Flow, log Activity & copy customer message."}
+            </p>
+          </div>
+
+          {errMsg && (
+            <div className="mt-2 text-[11px] text-red-300 font-medium">
+              {errMsg}
+            </div>
+          )}
+
+          {/* Bottom Pill Row (mirrors Clear Today KanbanCard bottom bar) */}
+          <div className="mt-4 flex items-center justify-between gap-2">
+            {/* Customer Name Pill */}
+            <span
+              className="h-7 px-3 rounded-full bg-[#252728] text-slate-200 text-xs font-medium inline-flex items-center truncate max-w-[140px]"
+              title={customerLabel}
+            >
+              {customerLabel}
+            </span>
+
+            {/* Right Action Pill(s) */}
+            {isPending ? (
+              <button
+                type="button"
+                disabled={busyAction === "ack" || isJustDone}
+                onClick={() => void handleOneClickAcknowledged(frontAlert)}
+                className="h-8 px-4 rounded-full bg-[#EF4444] hover:bg-[#DC2626] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 shrink-0"
+              >
+                {busyAction === "ack" ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                )}
+                <span>Acknowledged</span>
+              </button>
+            ) : (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyOnly(frontAlert)}
+                  className={`h-7 px-3 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    copiedJustNowId === frontAlert.id
+                      ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/50"
+                      : "bg-[#EF4444] hover:bg-[#DC2626] text-white"
+                  }`}
+                >
+                  {copiedJustNowId === frontAlert.id ? (
+                    <>
+                      <Check className="w-3 h-3" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAction === "dismiss"}
+                  onClick={() => void handleDismiss(frontAlert)}
+                  className="h-7 px-3 rounded-full bg-[#252728] hover:bg-[#4E4F50] text-slate-200 border border-[#4E4F50] text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-40"
+                >
+                  <span>Dismiss</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Compact Stack Navigator Pill (only when 2+ cards are stacked) */}
+      {alerts.length > 1 && (
+        <div className="mt-1.5 flex items-center justify-end">
+          <div className="pointer-events-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#252728]/95 border border-[#4E4F50] text-[11px] font-semibold text-slate-200 shadow-md">
+            <button
+              type="button"
+              onClick={() =>
+                setActiveIndex(
+                  (prev) => (prev - 1 + alerts.length) % alerts.length
+                )
+              }
+              className="w-5 h-5 rounded-full flex items-center justify-center text-slate-400 hover:text-white hover:bg-[#3A3B3C] cursor-pointer"
+              aria-label="Previous alert"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <span className="px-1 tabular-nums text-[11px]">
+              {safeActiveIndex + 1} / {alerts.length}
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                setActiveIndex((prev) => (prev + 1) % alerts.length)
+              }
+              className="w-5 h-5 rounded-full flex items-center justify-center text-slate-400 hover:text-white hover:bg-[#3A3B3C] cursor-pointer"
+              aria-label="Next alert"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

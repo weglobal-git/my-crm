@@ -11,8 +11,10 @@ import type { PipelineActor } from '@/lib/pipeline-security';
 export interface OpportunityAccessCheckSubject {
   id: string;
   ownerId?: string | null;
+  aiInboxDepartmentId?: string | null;
   owner?: {
     id: string;
+    isAiSystemUser?: boolean;
     departments?: Array<{ id?: string; name: string }>;
   } | null;
   teamMembers?: Array<{
@@ -52,6 +54,7 @@ export function buildOpportunityAccessWhere(actor: PipelineActor): Prisma.Opport
         OR: [
           { owner: { departments: { some: { id: { in: actor.departmentIds } } } } },
           { teamMembers: { some: { departments: { some: { id: { in: actor.departmentIds } } } } } },
+          { owner: { isAiSystemUser: true }, aiInboxDepartmentId: { in: actor.departmentIds } },
         ],
       };
     }
@@ -59,6 +62,7 @@ export function buildOpportunityAccessWhere(actor: PipelineActor): Prisma.Opport
       OR: [
         { owner: { departments: { some: { name: { in: actor.departments } } } } },
         { teamMembers: { some: { departments: { some: { name: { in: actor.departments } } } } } },
+        { owner: { isAiSystemUser: true }, aiInboxDepartment: { name: { in: actor.departments } } },
       ],
     };
   }
@@ -67,6 +71,11 @@ export function buildOpportunityAccessWhere(actor: PipelineActor): Prisma.Opport
     OR: [
       { ownerId: actor.id },
       { teamMembers: { some: { id: actor.id } } },
+      ...(hasDeptIds
+        ? [{ owner: { isAiSystemUser: true }, aiInboxDepartmentId: { in: actor.departmentIds } }]
+        : hasDeptNames
+        ? [{ owner: { isAiSystemUser: true }, aiInboxDepartment: { name: { in: actor.departments } } }]
+        : []),
     ],
   };
 }
@@ -103,12 +112,24 @@ export function evaluateOpportunityAccess(
       return true;
     }
 
+    // 3. Unclaimed AI Agent inbox lead assigned to manager's department
+    if (opp.owner?.isAiSystemUser && opp.aiInboxDepartmentId && managerDeptIds.has(opp.aiInboxDepartmentId)) {
+      return true;
+    }
+
     return false;
   }
 
-  // GENERAL (or MANAGEMENT without departments): only direct owner or team member
+  // GENERAL (or MANAGEMENT without departments): direct owner, team member, or unclaimed AI Agent lead in actor's department
   if (opp.ownerId === actor.id || opp.owner?.id === actor.id) return true;
   if (opp.teamMembers && opp.teamMembers.some(tm => tm.id === actor.id)) return true;
+  if (
+    opp.owner?.isAiSystemUser &&
+    opp.aiInboxDepartmentId &&
+    actor.departmentIds?.includes(opp.aiInboxDepartmentId)
+  ) {
+    return true;
+  }
 
   return false;
 }

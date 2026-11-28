@@ -55,8 +55,10 @@ export async function getMyPendingSaleReadyAlerts(): Promise<
 }
 
 /**
- * Manually acknowledges a SaleReadyAckAlert directly from the global top-right popup,
- * advancing Production Flow Stage 4 without opening the deal drawer.
+ * One-click Acknowledged action directly from the top-right Stacked Card UI:
+ * 1) Updates Production Flow (Stage 4 COMPLETED + factoryReadyDateAcknowledgedAt + goodsReadyDate)
+ * 2) Logs the full customer notification message to Deal Activity
+ * 3) Marks alert dismissed across all tabs (client copies customer message synchronously on click)
  */
 export async function acknowledgeSaleReadyAlert(
   alertId: string
@@ -66,7 +68,7 @@ export async function acknowledgeSaleReadyAlert(
     where: { id: alertId },
     select: { id: true, ownerId: true },
   });
-  if (!target) throw new Error("ไม่พบรายการแจ้งเตือนนี้");
+  if (!target) throw new Error("Alert not found");
   if (target.ownerId !== user.id && user.role !== "ADMIN") {
     throw new Error("Forbidden");
   }
@@ -75,8 +77,10 @@ export async function acknowledgeSaleReadyAlert(
     alertId,
     mode: "MANUAL",
     actorId: user.id,
+    alsoLogActivity: true,
+    alsoDismiss: true,
   });
-  if (!res.alert) throw new Error("ไม่พบรายการแจ้งเตือนนี้");
+  if (!res.alert) throw new Error("Alert not found");
   return { alert: res.alert };
 }
 

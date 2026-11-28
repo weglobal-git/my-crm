@@ -244,6 +244,9 @@ export function DealProgressTab({
   const [stage4LoadDateByStep, setStage4LoadDateByStep] = useState<
     Record<string, string>
   >({});
+  const [editingStage4LoadStepId, setEditingStage4LoadStepId] = useState<
+    string | null
+  >(null);
 
   // Group 3 Pre-Step-4 Inline Revision states
   const [revisingStepId, setRevisingStepId] = useState<string | null>(null);
@@ -1223,7 +1226,7 @@ export function DealProgressTab({
               );
 
               return (
-                <div key={step.id}>
+                <div key={step.id} id={`progress-step-${step.id}`}>
                   {/* ===== FIXED-POSITION ROW HEADER (Left Dept Icon -> Middle Title -> Right Date/Time) ===== */}
                   <div
                     role={canToggleRow ? "button" : undefined}
@@ -1333,11 +1336,62 @@ export function DealProgressTab({
 
                       {isCompleted &&
                         step.code === "SALE_CONFIRM_LOADING" &&
-                        step.data.confirmedLoadingDate && (
+                        step.data.confirmedLoadingDate &&
+                        (!isFlowEnded && canEditOwner ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedStepOverrides((prev) => ({
+                                ...prev,
+                                [step.id]: true,
+                              }));
+                              setStage4LoadDateByStep((prev) => ({
+                                ...prev,
+                                [step.id]:
+                                  prev[step.id] ??
+                                  step.data.confirmedLoadingDate ??
+                                  "",
+                              }));
+                              setEditingStage4LoadStepId(step.id);
+                            }}
+                            title="คลิกเพื่อแก้ไขวันลูกค้า Confirm โหลด"
+                            className="inline-flex items-center gap-1 text-[11px] text-[#C7F33C] hover:bg-[#C7F33C]/10 px-1.5 py-0.5 rounded-full tabular-nums transition-colors cursor-pointer"
+                          >
+                            <CalendarCheck2 className="w-3 h-3" />
+                            {formatCompactDate(step.data.confirmedLoadingDate)}
+                          </button>
+                        ) : (
                           <span className="inline-flex items-center gap-1 text-[11px] text-slate-200 tabular-nums">
                             <CalendarCheck2 className="w-3 h-3 text-slate-300" />
                             {formatCompactDate(step.data.confirmedLoadingDate)}
                           </span>
+                        ))}
+
+                      {isCompleted &&
+                        step.code === "SALE_CONFIRM_LOADING" &&
+                        !step.data.confirmedLoadingDate &&
+                        !isFlowEnded &&
+                        canEditOwner && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedStepOverrides((prev) => ({
+                                ...prev,
+                                [step.id]: true,
+                              }));
+                              setStage4LoadDateByStep((prev) => ({
+                                ...prev,
+                                [step.id]: prev[step.id] ?? "",
+                              }));
+                              setEditingStage4LoadStepId(step.id);
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#C7F33C] bg-[#C7F33C]/10 hover:bg-[#C7F33C]/20 border border-[#C7F33C]/35 px-2 py-0.5 rounded-full transition-colors cursor-pointer"
+                          >
+                            <CalendarCheck2 className="w-3 h-3" />
+                            + ระบุวันโหลด
+                          </button>
                         )}
 
                       {isCompleted &&
@@ -1565,6 +1619,74 @@ export function DealProgressTab({
                                       )}
                                   </div>
                                 )}
+
+                                {step.code === "SALE_CONFIRM_LOADING" &&
+                                  editingStage4LoadStepId === step.id &&
+                                  !isFlowEnded &&
+                                  canEditOwner &&
+                                  (() => {
+                                    const inlineLoadVal =
+                                      stage4LoadDateByStep[step.id] !==
+                                      undefined
+                                        ? stage4LoadDateByStep[step.id]
+                                        : step.data.confirmedLoadingDate || "";
+                                    return (
+                                      <div className="mt-1.5 rounded-xl border border-[#4E4F50] bg-[#1C1C1D] p-2.5 space-y-2">
+                                        <label className="flex items-center gap-1 text-[11px] font-medium text-slate-200">
+                                          <CalendarCheck2 className="w-3 h-3 text-[#C7F33C]" />
+                                          วันลูกค้า Confirm โหลดสินค้า
+                                        </label>
+                                        <CalendarDatePicker
+                                          ariaLabel="Customer Confirmed Loading Date"
+                                          placeholder="เลือกวันที่ลูกค้ายืนยันโหลดสินค้า..."
+                                          value={inlineLoadVal}
+                                          onChange={(val) =>
+                                            setStage4LoadDateByStep((prev) => ({
+                                              ...prev,
+                                              [step.id]: val,
+                                            }))
+                                          }
+                                        />
+                                        <div className="flex items-center gap-2">
+                                          <button
+                                            type="button"
+                                            disabled={isBusy || !inlineLoadVal}
+                                            onClick={async () => {
+                                              await runStepMutation(
+                                                {
+                                                  stepId: step.id,
+                                                  action:
+                                                    "SET_CONFIRMED_LOADING_DATE",
+                                                  confirmedLoadingDate:
+                                                    inlineLoadVal,
+                                                },
+                                                "บันทึกวันลูกค้า Confirm โหลดแล้ว"
+                                              );
+                                              setEditingStage4LoadStepId(null);
+                                            }}
+                                            className="h-7 px-3 rounded-full bg-[#C7F33C] hover:bg-[#b8e234] text-[#1C1C1D] text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-40"
+                                          >
+                                            {isBusy ? (
+                                              <Loader2 className="w-3 h-3 animate-spin" />
+                                            ) : (
+                                              <Check className="w-3 h-3" />
+                                            )}
+                                            บันทึกวันโหลด
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={isBusy}
+                                            onClick={() =>
+                                              setEditingStage4LoadStepId(null)
+                                            }
+                                            className="h-7 px-2 text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                                          >
+                                            ยกเลิก
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
 
                                 {step.data.note && (
                                   <div className="flex items-start gap-1.5 text-slate-300 whitespace-pre-wrap">
@@ -2613,19 +2735,58 @@ export function DealProgressTab({
                 >
                   ลูกค้า confirm โหลด (ล่าสุด)
                 </div>
-                <span
-                  className={`text-xs font-semibold tabular-nums truncate block ${
-                    customerConfirmLoadDisplay.tone === "empty"
-                      ? "text-slate-500 font-normal"
-                      : customerConfirmLoadDisplay.tone === "danger"
-                      ? "text-red-400"
-                      : customerConfirmLoadDisplay.tone === "muted"
-                      ? "text-slate-300"
-                      : "text-[#C7F33C]"
-                  }`}
-                >
-                  {customerConfirmLoadDisplay.value}
-                </span>
+                {customerConfirmLoadDisplay.tone === "empty" &&
+                saleConfirmStep &&
+                saleConfirmStep.status === "COMPLETED" &&
+                !isFlowEnded &&
+                canActorEditProgressStep(
+                  flowActor,
+                  {
+                    code: saleConfirmStep.code,
+                    ownerDepartmentId: saleConfirmStep.ownerDepartmentId,
+                    ownerDepartmentName: saleConfirmStep.ownerDepartmentName,
+                    config: saleConfirmStep.config,
+                  },
+                  dealOwnerContext
+                ) ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExpandedStepOverrides((prev) => ({
+                        ...prev,
+                        [saleConfirmStep.id]: true,
+                      }));
+                      setStage4LoadDateByStep((prev) => ({
+                        ...prev,
+                        [saleConfirmStep.id]:
+                          prev[saleConfirmStep.id] ??
+                          saleConfirmStep.data.confirmedLoadingDate ??
+                          "",
+                      }));
+                      setEditingStage4LoadStepId(saleConfirmStep.id);
+                      document
+                        .getElementById(`progress-step-${saleConfirmStep.id}`)
+                        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                    }}
+                    className="text-xs font-semibold text-[#C7F33C] hover:underline truncate block text-left cursor-pointer"
+                  >
+                    + ระบุวันโหลด
+                  </button>
+                ) : (
+                  <span
+                    className={`text-xs font-semibold tabular-nums truncate block ${
+                      customerConfirmLoadDisplay.tone === "empty"
+                        ? "text-slate-500 font-normal"
+                        : customerConfirmLoadDisplay.tone === "danger"
+                        ? "text-red-400"
+                        : customerConfirmLoadDisplay.tone === "muted"
+                        ? "text-slate-300"
+                        : "text-[#C7F33C]"
+                    }`}
+                  >
+                    {customerConfirmLoadDisplay.value}
+                  </span>
+                )}
               </div>
             </div>
           </div>

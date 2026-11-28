@@ -1329,6 +1329,7 @@ export interface SaveProgressStepInput {
   action:
     | "SAVE_DRAFT"
     | "COMPLETE"
+    | "SET_CONFIRMED_LOADING_DATE"
     | "REOPEN"
     | "FACTORY_PENDING"
     | "FACTORY_CONFIRM"
@@ -1506,6 +1507,7 @@ export async function saveDealProgressStep(
     [
       "SAVE_DRAFT",
       "COMPLETE",
+      "SET_CONFIRMED_LOADING_DATE",
       "REOPEN",
       "FACTORY_PENDING",
       "FACTORY_CONFIRM",
@@ -1747,6 +1749,27 @@ export async function saveDealProgressStep(
         content: `Completed Step ${currentEngineStep.order}: ${currentEngineStep.title}${
           detailParts.length > 0 ? `. ${detailParts.join(" · ")}` : "."
         }`,
+      });
+      break;
+    }
+
+    case "SET_CONFIRMED_LOADING_DATE": {
+      if (targetRecord.code !== "SALE_CONFIRM_LOADING") {
+        throw new Error(
+          "Confirmed loading date can only be set on Stage 4 (SALE_CONFIRM_LOADING)"
+        );
+      }
+      const cleanConfirmed = (input.confirmedLoadingDate || "").trim();
+      if (!cleanConfirmed || !/^\d{4}-\d{2}-\d{2}$/.test(cleanConfirmed)) {
+        throw new Error("กรุณาเลือกวันที่ลูกค้ายืนยันโหลดสินค้า");
+      }
+      const parsedLoadingDate = parseBangkokDateOnly(cleanConfirmed);
+      currentData.confirmedLoadingDate = cleanConfirmed;
+      oppPatch.goodsLoadingDate = parsedLoadingDate;
+      // Preserve existing COMPLETED status & original SLA timestamp without reopening
+      logEntries.push({
+        actionType: "LOADING_DATE_CONFIRMED",
+        content: `Customer confirmed loading date: ${formatLogDate(cleanConfirmed)}.`,
       });
       break;
     }

@@ -8,18 +8,18 @@ import {
   WORK_DAY_START_MINUTE,
 } from '@/lib/business-days';
 
-export const SALE_READY_SLA_MINUTES = 15;
+export const SALE_READY_SLA_MINUTES = 60;
 export const SALE_READY_SLA_MS = SALE_READY_SLA_MINUTES * 60 * 1000;
 export const SALE_READY_FREE_STORAGE_DAYS = 15;
 
 /**
- * Natural Auto-Ack randomization bounds inside the 15-minute working-time SLA:
- * - 0:00 – 8:30 min: Full human grace window for Sale to acknowledge manually
- * - 8:30 – 12:45 min (510s – 765s): Bell-curved natural random window for auto safety-net
- * - 12:45 – 15:00 min: 2m 15s hard safety buffer covering cron jitter, network retries, and cold starts
+ * Natural Auto-Ack randomization bounds inside the 60-minute (1-hour) working-time SLA:
+ * - 00:00 – 25:00 min: Full human grace window for Sale to acknowledge manually
+ * - 25:00 – 42:00 min (1500s – 2520s): Bell-curved natural random window for auto safety-net
+ * - 42:00 – 60:00 min: 18-minute hard safety buffer (> 15-min cron interval during 08:00-17:00 Mon-Sat)
  */
-export const SALE_READY_AUTO_ACK_MIN_SECONDS = 510; // 8m 30s
-export const SALE_READY_AUTO_ACK_MAX_SECONDS = 765; // 12m 45s
+export const SALE_READY_AUTO_ACK_MIN_SECONDS = 1500; // 25m 00s
+export const SALE_READY_AUTO_ACK_MAX_SECONDS = 2520; // 42m 00s
 
 export type SaleReadyAckAlertStatus = 'PENDING' | 'MANUAL_ACK' | 'AUTO_ACK' | 'SUPERSEDED';
 
@@ -176,8 +176,8 @@ export function formatFriendlyEnglishDate(dateInput: Date | string): string {
   const d = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
   if (Number.isNaN(d.getTime())) return String(dateInput);
   return new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit',
-    month: 'short',
+    day: 'numeric',
+    month: 'long',
     year: 'numeric',
     timeZone: 'Asia/Bangkok',
   }).format(d);
@@ -195,8 +195,7 @@ export function formatBangkokTimeHM(dateInput: Date | string): string {
 }
 
 /**
- * Builds a warm, natural 1-to-1 chat English message for Sale to copy & paste directly
- * to the customer (no internal card title / Reserve ID; gentle warehouse-space cooperation wording).
+ * Builds the exact customer-ready 1-to-1 chat English message (no internal IDs).
  */
 export function buildCustomerLoadingChatMessage(params: {
   companyName?: string | null;
@@ -207,32 +206,30 @@ export function buildCustomerLoadingChatMessage(params: {
     typeof params.confirmedReadyDate === 'string'
       ? new Date(params.confirmedReadyDate)
       : params.confirmedReadyDate;
-  const freeUntilDate = params.freeStorageUntilDate
-    ? typeof params.freeStorageUntilDate === 'string'
-      ? new Date(params.freeStorageUntilDate)
-      : params.freeStorageUntilDate
-    : computeFreeStorageUntilDate(readyDate);
 
   const readyStr = formatFriendlyEnglishDate(readyDate);
-  const freeUntilStr = formatFriendlyEnglishDate(freeUntilDate);
   const greetingName = params.companyName?.trim();
   const greeting = greetingName ? `Hi ${greetingName} 😊` : 'Hi there 😊';
 
   return [
     greeting,
     '',
-    `Just a quick update — your order is confirmed to be ready at our warehouse on ${readyStr}.`,
+    'We would like to inform you of your order readiness and loading schedule as follows:',
     '',
-    'Could you please reply to confirm your preferred loading date so we can arrange the schedule for you?',
+    `📦 Order Ready Date: ${readyStr}`,
     '',
-    `Also, as our warehouse is currently quite tight on space with many pending shipments, we'd really appreciate your kind cooperation in arranging loading within 15 days from the ready date (by ${freeUntilStr}), as storage fees may apply for delays beyond 15 days.`,
+    'Kindly arrange loading within 15 days from the date your goods are ready at our warehouse.',
     '',
-    'Thank you so much for your understanding! 🙏',
+    'Please note that if loading exceeds the 15-day period, additional charges may apply, as we may need to transfer your goods to an external warehouse due to our limited storage capacity.',
+    '',
+    'Could you please send us the booking confirmation document as soon as possible so we can arrange your loading schedule accordingly?',
+    '',
+    'Thank you for your kind understanding and cooperation. 🙏',
   ].join('\n');
 }
 
 /**
- * Builds the Thai Activity Feed record when Sale clicks "บันทึกลง Activity" from the alert popup.
+ * Builds the concise, general Thai Activity Feed log entry (suitable across all customer terms).
  */
 export function buildSaleReadyActivityNote(params: {
   confirmedReadyDate: Date | string;
@@ -240,22 +237,6 @@ export function buildSaleReadyActivityNote(params: {
   companyName?: string | null;
   codeName?: string | null;
 }): string {
-  const readyDate =
-    typeof params.confirmedReadyDate === 'string'
-      ? new Date(params.confirmedReadyDate)
-      : params.confirmedReadyDate;
-  const freeUntilDate = params.freeStorageUntilDate
-    ? typeof params.freeStorageUntilDate === 'string'
-      ? new Date(params.freeStorageUntilDate)
-      : params.freeStorageUntilDate
-    : computeFreeStorageUntilDate(readyDate);
-
-  const readyStr = formatFriendlyEnglishDate(readyDate);
-  const freeUntilStr = formatFriendlyEnglishDate(freeUntilDate);
-  const customerPart = params.companyName?.trim()
-    ? `ลูกค้า (${params.companyName.trim()})`
-    : 'ลูกค้า';
-  const codePart = params.codeName?.trim() ? ` [Code: ${params.codeName.trim()}]` : '';
-
-  return `รับทราบวันสินค้าพร้อมเข้าคลังจากโรงงานแล้ว (${readyStr})${codePart} และแจ้ง${customerPart}เพื่อยืนยันวันโหลดสินค้า (กำหนดฟรีค่าเก็บรักษา 15 วัน ถึงวันที่ ${freeUntilStr})`;
+  const readyStr = formatFriendlyEnglishDate(params.confirmedReadyDate);
+  return `แจ้งลูกค้าเกี่ยวกับวันที่สินค้าพร้อมโหลดเรียบร้อยแล้ว (📦 Order Ready Date: ${readyStr}) และขอให้ลูกค้าทำการยืนยันวันที่จะโหลดด่วนที่สุด`;
 }

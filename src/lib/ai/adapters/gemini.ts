@@ -7,15 +7,34 @@ export class GoogleGeminiAdapter implements AIGatewayAdapter {
     const baseUrl = this.defaultBaseUrl; // For testing we rely on Google's default endpoint
     const url = `${baseUrl}/${request.modelId}:generateContent?key=${request.secretKey}`;
 
-    const body: Record<string, unknown> & { generationConfig: Record<string, unknown> } = {
-      contents: [{ role: 'user', parts: [{ text: request.prompt }] }],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        responseSchema: request.schema,
-        // Manager/Event Summary are bounded extraction tasks. Disabling model
-        // thinking avoids invisible output-token spikes and MAX_TOKENS before JSON.
-        thinkingConfig: { thinkingBudget: 0 },
+    const userParts: Array<Record<string, unknown>> = [];
+    if (request.inlineParts && request.inlineParts.length > 0) {
+      for (const media of request.inlineParts) {
+        if (media.mimeType && media.dataBase64) {
+          userParts.push({
+            inlineData: {
+              mimeType: media.mimeType,
+              data: media.dataBase64,
+            },
+          });
+        }
       }
+    }
+    userParts.push({ text: request.prompt });
+
+    const supportsThinkingConfig = /^gemini-2\.5-/i.test(request.modelId);
+    const generationConfig: Record<string, unknown> = {
+      responseMimeType: 'application/json',
+      responseSchema: request.schema,
+    };
+    if (supportsThinkingConfig) {
+      // Bounded extraction tasks disable thinking to avoid output-token spikes on 2.5 models
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
+
+    const body: Record<string, unknown> & { generationConfig: Record<string, unknown> } = {
+      contents: [{ role: 'user', parts: userParts }],
+      generationConfig,
     };
 
     if (request.systemInstruction) {

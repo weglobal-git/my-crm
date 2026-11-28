@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Loader2, Check, Sparkles, AlertCircle, RefreshCw, Zap } from 'lucide-react';
+import { Loader2, Check, Sparkles, AlertCircle, RefreshCw, Zap, Bot, Phone } from 'lucide-react';
 import {
   getDealSummaryPromptConfig,
   saveDealSummaryPromptConfig,
@@ -9,16 +9,25 @@ import {
   type DealSummaryResponse,
 } from '@/lib/actions/deal-summary';
 import { useDialog } from '@/providers/DialogProvider';
+import { DealChannelBindingsCard } from './DealChannelBindingsCard';
+import { DealAiMemoryContent } from './DealAiMemoryModal';
 
 export interface DealSummaryTabProps {
   dealId: string;
-  summaryViewMode: 'summary' | 'prompt';
+  companyId?: string | null;
+  companyName?: string | null;
+  summaryViewMode: 'summary' | 'memory' | 'prompt';
   dealSummaryResponse: DealSummaryResponse | null | undefined;
   isLoadingDealSummary: boolean;
   isGeneratingSummary: boolean;
+  isGeneratingAiPlan?: boolean;
   summaryError: string | null;
   isAdmin: boolean;
+  canManageChannels?: boolean;
+  canManageAiMemory?: boolean;
+  canDecideAiPlan?: boolean;
   onGenerateSummary: () => Promise<void>;
+  onPrepareActionPlan?: () => Promise<void>;
   toast: (options: {
     title: string;
     description?: string;
@@ -27,13 +36,21 @@ export interface DealSummaryTabProps {
 }
 
 export function DealSummaryTab({
+  dealId,
+  companyId,
+  companyName,
   summaryViewMode,
   dealSummaryResponse,
   isLoadingDealSummary,
   isGeneratingSummary,
+  isGeneratingAiPlan = false,
   summaryError,
   isAdmin,
+  canManageChannels = false,
+  canManageAiMemory = false,
+  canDecideAiPlan = false,
   onGenerateSummary,
+  onPrepareActionPlan,
   toast,
 }: DealSummaryTabProps) {
   const { confirm } = useDialog();
@@ -182,8 +199,18 @@ export function DealSummaryTab({
   };
 
   return (
-    <div className="flex flex-col gap-5 mt-2">
-      {summaryViewMode === 'prompt' && isAdmin ? (
+    <div className="flex flex-col gap-4 mt-1">
+      {summaryViewMode === 'memory' ? (
+        <div className="pb-16">
+          <DealAiMemoryContent
+            companyId={companyId}
+            companyName={companyName}
+            isAdmin={isAdmin}
+            canManageRules={canManageAiMemory}
+            embedded
+          />
+        </div>
+      ) : summaryViewMode === 'prompt' && isAdmin ? (
         <div className="flex flex-col gap-5 pb-24">
           {isLoadingPrompt ? (
             <div className="flex flex-col items-center justify-center py-16 gap-3">
@@ -282,11 +309,18 @@ export function DealSummaryTab({
           )}
         </div>
       ) : (
-        /* Standard Deal Summary View */
+        /* Standard Deal AI Agent Brief View */
         <>
+          {/* 0. Connected Communication Channels Strip (LINE / WhatsApp / Email / Phone) */}
+          <DealChannelBindingsCard
+            dealId={dealId}
+            canManageChannels={canManageChannels}
+            toast={toast}
+          />
+
           {/* 1. Loading Initial State */}
           {isLoadingDealSummary && (
-            <div className="flex flex-col gap-4 mt-2 w-full animate-pulse">
+            <div className="flex flex-col gap-4 w-full animate-pulse">
               <div className="h-28 bg-[#3A3B3C] rounded-2xl border border-[#4E4F50]" />
               <div className="h-24 bg-[#3A3B3C] rounded-2xl border border-[#4E4F50]" />
               <div className="h-24 bg-[#3A3B3C] rounded-2xl border border-[#4E4F50]" />
@@ -301,10 +335,10 @@ export function DealSummaryTab({
               </div>
               <div className="flex flex-col gap-1.5">
                 <h4 className="text-base font-semibold text-slate-100">
-                  Analyzing deal and recent activity logs...
+                  Analyzing full deal context...
                 </h4>
                 <p className="text-xs text-slate-400 max-w-sm">
-                  Extracting key updates, customer discussions, blockers, and next steps with AI.
+                  Reading connected chats, activity logs, To-Do notes, quotations, team chat, and silence duration.
                 </p>
               </div>
               <div className="flex items-center gap-2 text-xs text-[#C7F33C]">
@@ -316,15 +350,14 @@ export function DealSummaryTab({
 
           {/* 3. Empty State (No summary yet) */}
           {!isLoadingDealSummary && !isGeneratingSummary && !dealSummaryResponse?.data && (
-            <div className="flex flex-col items-center justify-center p-8 bg-[#3A3B3C] rounded-2xl border border-[#4E4F50] text-center gap-5">
-              <div className="w-14 h-14 rounded-2xl bg-[#C7F33C]/10 border border-[#C7F33C]/30 flex items-center justify-center text-[#C7F33C]">
-                <Sparkles className="w-7 h-7" />
+            <div className="flex flex-col items-center justify-center p-7 bg-[#3A3B3C] rounded-2xl border border-[#4E4F50] text-center gap-4">
+              <div className="w-12 h-12 rounded-2xl bg-[#C7F33C]/10 border border-[#C7F33C]/30 flex items-center justify-center text-[#C7F33C]">
+                <Bot className="w-6 h-6" />
               </div>
-              <div className="flex flex-col gap-2 max-w-md">
-                <h4 className="text-lg font-bold text-slate-100">Instant Deal Summary</h4>
+              <div className="flex flex-col gap-1.5 max-w-md">
+                <h4 className="text-base font-bold text-slate-100">AI Intelligence Brief</h4>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Save time reading lengthy activity logs. AI summarizes the current status, key
-                  highlights, blockers, and next steps in one click.
+                  วิเคราะห์บริบททั้งหมดของการ์ด (แชทที่เชื่อมต่อ, Activity, To-Do, ใบเสนอราคา และจำนวนวันที่เงียบ) เพื่อสรุปสถานะและเตรียมแผนงานให้กด Approve
                 </p>
               </div>
 
@@ -338,21 +371,74 @@ export function DealSummaryTab({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={onGenerateSummary}
-                disabled={isGeneratingSummary}
-                className="px-6 py-2.5 rounded-full bg-[#C7F33C] hover:bg-[#b0d635] text-black font-bold text-xs flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <Sparkles className="w-4 h-4" />
-                ✨ Summarize Deal
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={onGenerateSummary}
+                  disabled={isGeneratingSummary}
+                  className="px-5 py-2 rounded-full bg-[#C7F33C] hover:bg-[#b0d635] text-black font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Summarize Deal</span>
+                </button>
+                {canDecideAiPlan && onPrepareActionPlan && (
+                  <button
+                    type="button"
+                    onClick={() => void onPrepareActionPlan()}
+                    disabled={isGeneratingAiPlan}
+                    className="px-4 py-2 rounded-full bg-[#252728] hover:bg-[#1C1C1D] border border-[#4E4F50] text-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isGeneratingAiPlan ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Bot className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isGeneratingAiPlan ? 'กำลังเตรียมแผน...' : 'เตรียมแผน Action บน Activity'}</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
           {/* 4. Ready State (Summary Content) */}
           {!isLoadingDealSummary && !isGeneratingSummary && dealSummaryResponse?.data && (
-            <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-3.5">
+              {/* Ball-in-Court & Time Urgency Banner */}
+              {(dealSummaryResponse.data.ballInCourtLabel ||
+                dealSummaryResponse.data.urgencyLevel) && (
+                <div
+                  className={`px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-2 bg-[#3A3B3C] ${
+                    dealSummaryResponse.data.urgencyLevel === 'CRITICAL'
+                      ? 'border-rose-500/60 text-slate-100'
+                      : 'border-[#4E4F50] text-slate-100'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        dealSummaryResponse.data.urgencyLevel === 'CRITICAL'
+                          ? 'bg-rose-500'
+                          : dealSummaryResponse.data.urgencyLevel === 'WARNING'
+                          ? 'bg-[#C7F33C]'
+                          : 'bg-slate-400'
+                      }`}
+                    />
+                    <span className="text-xs font-semibold leading-snug">
+                      {dealSummaryResponse.data.ballInCourtLabel ||
+                        (dealSummaryResponse.data.urgencyLevel === 'CRITICAL'
+                          ? 'ต้องดำเนินการด่วน'
+                          : 'กำลังติดตามงาน')}
+                    </span>
+                  </div>
+                  {typeof dealSummaryResponse.data.silenceBusinessDays === 'number' &&
+                    dealSummaryResponse.data.silenceBusinessDays > 0 && (
+                      <span className="px-2 py-0.5 rounded-full bg-[#252728] border border-[#4E4F50] text-slate-300 text-[10px] font-mono font-semibold shrink-0 tabular-nums">
+                        เงียบ {dealSummaryResponse.data.silenceBusinessDays} วันทำการ
+                      </span>
+                    )}
+                </div>
+              )}
+
               {/* Outdated Warning Notice */}
               {dealSummaryResponse.isOutdated && (
                 <div className="p-2 bg-[#3A3B3C] border border-[#C7F33C]/50 rounded-2xl flex items-center justify-between gap-3">
@@ -480,9 +566,44 @@ export function DealSummaryTab({
                   </div>
                 )}
 
+              {/* Section 5: KEY CONTACTS & REFERENCES */}
+              {Array.isArray(dealSummaryResponse.data.keyContactsOrRefs) &&
+                dealSummaryResponse.data.keyContactsOrRefs.length > 0 && (
+                  <div className="p-3.5 bg-[#3A3B3C] rounded-2xl border border-[#4E4F50] flex flex-col gap-2">
+                    <div className="flex items-center gap-2">
+                      <Phone className="w-3 h-3 text-slate-300" />
+                      <span className="text-xs font-bold text-slate-100 uppercase tracking-wider">
+                        CONTACTS & REFERENCES
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {dealSummaryResponse.data.keyContactsOrRefs.map((ref, idx) => (
+                        <span
+                          key={idx}
+                          className="px-2.5 py-1 rounded-lg bg-[#252728] border border-[#4E4F50] text-[11px] text-slate-200"
+                        >
+                          {ref}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
               {/* Dynamic Dimensions from Custom JSON Schema */}
               {Object.entries(dealSummaryResponse.data).map(([key, value]) => {
-                if (['overview', 'keyHighlights', 'blockers', 'nextSteps'].includes(key)) {
+                if (
+                  [
+                    'overview',
+                    'keyHighlights',
+                    'blockers',
+                    'nextSteps',
+                    'urgencyLevel',
+                    'ballInCourt',
+                    'ballInCourtLabel',
+                    'silenceBusinessDays',
+                    'keyContactsOrRefs',
+                  ].includes(key)
+                ) {
                   return null;
                 }
                 if (value === undefined || value === null || value === '') return null;
@@ -530,26 +651,42 @@ export function DealSummaryTab({
               })}
 
               {/* Footer Actions */}
-              <div className="flex items-center justify-between pt-4 pb-6 border-t border-[#3A3B3C]">
-                <div className="flex items-center justify-between w-full">
-                  {dealSummaryResponse?.usage && (
-                    <div
-                      className="text-xs px-2.5 py-2 rounded-xl bg-[#252728] text-slate-300 flex items-center gap-1.5 font-mono"
-                      title={`Tokens: ${dealSummaryResponse.usage.inputTokens.toLocaleString()} input, ${dealSummaryResponse.usage.outputTokens.toLocaleString()} output`}
-                    >
-                      <Zap className="w-3.5 h-3.5 text-[#C7F33C]" />
-                      <span>{dealSummaryResponse.usage.totalTokens.toLocaleString()} tokens</span>
-                      <span className="text-[#4E4F50]">•</span>
-                      <span className="text-[#C7F33C] font-semibold">
-                        ≈{' '}
-                        {dealSummaryResponse.usage.costThb < 0.01
-                          ? '<0.01'
-                          : dealSummaryResponse.usage.costThb.toFixed(2)}{' '}
-                        THB
-                      </span>
-                    </div>
-                  )}
-                </div>
+              <div className="flex items-center justify-between gap-2 pt-3 pb-6 border-t border-[#3A3B3C] flex-wrap">
+                {dealSummaryResponse?.usage ? (
+                  <div
+                    className="text-xs px-2.5 py-1.5 rounded-xl bg-[#252728] text-slate-300 flex items-center gap-1.5 font-mono"
+                    title={`Tokens: ${dealSummaryResponse.usage.inputTokens.toLocaleString()} input, ${dealSummaryResponse.usage.outputTokens.toLocaleString()} output`}
+                  >
+                    <Zap className="w-3.5 h-3.5 text-[#C7F33C]" />
+                    <span>{dealSummaryResponse.usage.totalTokens.toLocaleString()} tokens</span>
+                    <span className="text-[#4E4F50]">•</span>
+                    <span className="text-[#C7F33C] font-semibold">
+                      ≈{' '}
+                      {dealSummaryResponse.usage.costThb < 0.01
+                        ? '<0.01'
+                        : dealSummaryResponse.usage.costThb.toFixed(2)}{' '}
+                      THB
+                    </span>
+                  </div>
+                ) : (
+                  <div />
+                )}
+
+                {canDecideAiPlan && onPrepareActionPlan && (
+                  <button
+                    type="button"
+                    onClick={() => void onPrepareActionPlan()}
+                    disabled={isGeneratingAiPlan}
+                    className="px-3.5 py-2 rounded-xl bg-[#C7F33C] hover:bg-[#b0d635] text-black text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isGeneratingAiPlan ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Bot className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isGeneratingAiPlan ? 'กำลังเตรียมแผน...' : 'เตรียมแผน Action บน Activity'}</span>
+                  </button>
+                )}
               </div>
             </div>
           )}

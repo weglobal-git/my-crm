@@ -3,13 +3,13 @@ import React, { createContext, useContext, useEffect, useState, useMemo, useCall
 import { createPortal } from "react-dom";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { BellRing, Clock, FileText, Loader2, Star, ListTodo, Flame } from "lucide-react";
+import { BellRing, Bot, Clock, FileText, Loader2, Star, ListTodo, Flame } from "lucide-react";
 import { DealTypeIcon } from "./DealTypeBadge";
 import { usePermissions } from "@/providers/PermissionProvider";
 import { getOptimizedCloudinaryUrl } from "@/lib/utils";
 import { preload, useSWRConfig } from "swr";
 import { getOpportunityActivityLogs, updateOpportunityHotNote } from "@/lib/actions/opportunity";
-import { getDealAccelerators } from "@/lib/actions/ai-accelerator";
+import { toggleOpportunityAiEnabled } from "@/lib/actions/ai-agent";
 import type { DealTodoItem } from "@/lib/actions/notes";
 import { formatBangkokDueDateShort } from "@/lib/business-days";
 
@@ -110,6 +110,8 @@ interface ResolvedCardBodyProps {
   isCompact?: boolean;
   onOpenPanel?: (tab: string) => void;
   onPanelIntent?: () => void;
+  currentUserId?: string;
+  currentUserRole?: string;
   highlight: boolean;
   isYellow: boolean;
   yellowStart: Date | null;
@@ -131,6 +133,8 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
   isCompact = false,
   onOpenPanel,
   onPanelIntent,
+  currentUserId,
+  currentUserRole,
   highlight,
   isYellow,
   yellowStart,
@@ -286,9 +290,72 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
     ? (deal.company?.displayName || deal.company?.name || null)
     : (deal.company?.displayName || deal.company?.name || "No Customer");
   const rawCompanyName = deal.company?.displayName || deal.company?.name;
-  const contactName = deal.owner.name || deal.owner.email || "Unknown Contact";
+  const isAiVirtualOwner = Boolean(deal.owner?.isAiSystemUser);
+  const contactName = isAiVirtualOwner
+    ? "AI Agent"
+    : (deal.owner.name || deal.owner.email || "Unknown Contact");
   const targetOwnerId = deal.ownerId || deal.owner?.id;
-  const isOrange = pendingCount > 0;
+  const hasPendingAiPlan = Boolean(deal.hasPendingAiPlan);
+  const hasAiRisk = deal.aiRiskLevel === 'WARNING' || deal.aiRiskLevel === 'CRITICAL';
+  void pendingCount;
+
+  // Per-card AI Agent active toggle (Optimistic <10ms + rollback on failure)
+  const [aiEnabled, setAiEnabled] = useState(Boolean(deal.aiEnabled));
+  const [isTogglingAi, setIsTogglingAi] = useState(false);
+  const aiToggleInFlightRef = useRef(false);
+
+  useEffect(() => {
+    if (!aiToggleInFlightRef.current) {
+      setAiEnabled(Boolean(deal.aiEnabled));
+    }
+  }, [deal.aiEnabled]);
+
+  const canToggleAi = Boolean(
+    deal.status === 'OPEN' &&
+      (currentUserRole === 'ADMIN' ||
+        currentUserRole === 'MANAGEMENT' ||
+        (currentUserId && (deal.ownerId === currentUserId || deal.owner?.id === currentUserId)))
+  );
+
+  const handleToggleAi = useCallback(async () => {
+    if (!canToggleAi || aiToggleInFlightRef.current) return;
+    const prevValue = aiEnabled;
+    const nextValue = !prevValue;
+    aiToggleInFlightRef.current = true;
+    setAiEnabled(nextValue);
+    setIsTogglingAi(true);
+
+    void globalMutate(
+      (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
+      (current: OpportunityWithRelations[] | undefined) => {
+        if (!current) return current;
+        return current.map((item) =>
+          item.id === deal.id ? { ...item, aiEnabled: nextValue } : item
+        );
+      },
+      { revalidate: false }
+    );
+
+    try {
+      await toggleOpportunityAiEnabled(deal.id, nextValue);
+    } catch (err) {
+      console.error('Failed to toggle AI Agent on card:', err);
+      setAiEnabled(prevValue);
+      void globalMutate(
+        (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
+        (current: OpportunityWithRelations[] | undefined) => {
+          if (!current) return current;
+          return current.map((item) =>
+            item.id === deal.id ? { ...item, aiEnabled: prevValue } : item
+          );
+        },
+        { revalidate: false }
+      );
+    } finally {
+      aiToggleInFlightRef.current = false;
+      setIsTogglingAi(false);
+    }
+  }, [aiEnabled, canToggleAi, deal.id, globalMutate]);
 
   const latestLog = useMemo(() => {
     if (isCompact) return undefined;
@@ -334,12 +401,6 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
       ).catch((error: unknown) => {
         console.error('Failed to prefetch opportunity activity logs', error);
       });
-      void preload(
-        ['deal-accelerators', deal.id],
-        () => getDealAccelerators(deal.id)
-      ).catch((error: unknown) => {
-        console.error('Failed to prefetch deal accelerators', error);
-      });
     }, HOVER_PREFETCH_DELAY_MS);
   }, [canView, deal.id, onPanelIntent]);
 
@@ -355,16 +416,16 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
       ? (rawCompanyName || "Internal")
       : (rawCompanyName || "No Customer");
 
-    const statusBarClass = isOrange
-      ? "bg-[#F59E0B]"
+    const statusBarClass = hasPendingAiPlan
+      ? "bg-rose-500"
       : highlight
       ? "bg-[#C7F33C]"
       : isYellow
       ? "bg-[#FACC15]"
       : "bg-transparent";
 
-    const rowBgClass = isOrange
-      ? "bg-[#F59E0B]/[0.08] hover:bg-[#F59E0B]/[0.14]"
+    const rowBgClass = hasPendingAiPlan
+      ? "bg-rose-500/[0.07] hover:bg-rose-500/[0.13]"
       : highlight
       ? "bg-[#C7F33C]/[0.05] hover:bg-[#C7F33C]/[0.10]"
       : isYellow
@@ -378,6 +439,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
         style={{ outline: 'none' }}
         className={`
           flex items-center gap-2.5 pl-1.5 pr-2 py-2.5 border-b border-[#3A3B3C]/80 relative group/card transition-colors duration-150 outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 select-none
+          ${hasPendingAiPlan ? "ring-1 ring-inset ring-rose-500/60" : ""}
           ${rowBgClass}
           ${isDragging ? "opacity-30" : "cursor-pointer"}
         `}
@@ -404,36 +466,44 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
             if (canView('collaborate')) onOpenPanel?.('collaborate');
           }}
           title={
-            isOwnerFiltered
+            isAiVirtualOwner
+              ? "AI Agent (รอมอบหมาย — กด Approve เพื่อรับดูแลการ์ดนี้)"
+              : isOwnerFiltered
               ? `${contactName} (⌘+Click or Esc to clear filter)`
               : `${contactName} (⌘+Click to filter by owner)`
           }
           className={`w-7 h-7 rounded-full overflow-hidden flex items-center justify-center shrink-0 cursor-pointer transition-all ${
-            isOwnerFiltered
+            isAiVirtualOwner
+              ? 'bg-rose-500/15 text-rose-400 ring-1 ring-rose-500/60'
+              : isOwnerFiltered
               ? 'ring-2 ring-[#C7F33C] ring-offset-1 ring-offset-[#252728]'
               : 'ring-1 ring-white/10 hover:ring-white/30'
           }`}
         >
-          <img
-            src={
-              deal.owner.image
-                ? getOptimizedCloudinaryUrl(deal.owner.image, 100)
-                : `https://api.dicebear.com/7.x/notionists/svg?seed=${deal.owner.name || deal.owner.email || "Unknown"}`
-            }
-            alt={contactName}
-            loading="lazy"
-            decoding="async"
-            className="w-full h-full object-cover"
-          />
+          {isAiVirtualOwner ? (
+            <Bot className="w-3.5 h-3.5" />
+          ) : (
+            <img
+              src={
+                deal.owner.image
+                  ? getOptimizedCloudinaryUrl(deal.owner.image, 100)
+                  : `https://api.dicebear.com/7.x/notionists/svg?seed=${deal.owner.name || deal.owner.email || "Unknown"}`
+              }
+              alt={contactName}
+              loading="lazy"
+              decoding="async"
+              className="w-full h-full object-cover"
+            />
+          )}
         </div>
 
-        {/* Right: Line 1 (Card Topic + Urgent/Pin) & Line 2 (Account · Quick Note) */}
+        {/* Right: Line 1 (Card Topic + AI Plan / AI Toggle / Pin) & Line 2 (Account · Quick Note) */}
         <div className="flex flex-col flex-1 min-w-0 gap-0.5">
           <div className="flex items-center justify-between gap-1.5 min-w-0">
             <div
               className={`text-[13px] leading-snug truncate flex-1 min-w-0 ${
-                isOrange
-                  ? 'text-amber-200 font-semibold'
+                hasPendingAiPlan
+                  ? 'text-rose-200 font-semibold'
                   : highlight
                   ? 'text-slate-100 font-medium'
                   : 'text-slate-200 font-normal'
@@ -444,18 +514,52 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
-              {isOrange && (
+              {hasPendingAiPlan && (
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    onOpenPanel?.('manager-call');
+                    onOpenPanel?.('activity');
                   }}
-                  title="ดูและตอบ Manager Call"
-                  className="text-[10px] font-semibold text-amber-400 hover:text-amber-300 flex items-center gap-1 cursor-pointer"
+                  title="มีแผนงาน AI รอตรวจอนุมัติ"
+                  className="text-[10px] font-semibold text-rose-400 hover:text-rose-300 flex items-center gap-1 cursor-pointer"
                 >
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping shrink-0" />
-                  <span>{pendingCount}</span>
+                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
+                  <span>AI</span>
+                </button>
+              )}
+
+              {(canToggleAi || aiEnabled) && (
+                <button
+                  type="button"
+                  disabled={!canToggleAi || isTogglingAi}
+                  aria-label={aiEnabled ? "Disable AI Agent for this card" : "Enable AI Agent for this card"}
+                  title={
+                    aiEnabled
+                      ? canToggleAi
+                        ? "AI Agent Active (คลิกเพื่อปิด)"
+                        : "AI Agent Active"
+                      : "เปิดให้ AI Agent ช่วยดูแลการ์ดนี้"
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleToggleAi();
+                  }}
+                  className={`w-5 h-5 rounded flex items-center justify-center shrink-0 transition-opacity ${
+                    canToggleAi ? 'cursor-pointer' : 'cursor-default'
+                  } ${
+                    aiEnabled
+                      ? hasPendingAiPlan || hasAiRisk
+                        ? 'opacity-100 text-rose-400'
+                        : 'opacity-100 text-violet-400'
+                      : 'opacity-0 group-hover/card:opacity-100 pointer-events-none group-hover/card:pointer-events-auto text-slate-500 hover:text-violet-400'
+                  }`}
+                >
+                  {isTogglingAi ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Bot className="w-3 h-3" />
+                  )}
                 </button>
               )}
 
@@ -577,7 +681,8 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
       style={{ outline: 'none' }}
       className={`
         flex flex-col gap-2 p-2.5 md:p-2 rounded-2xl md:rounded-[24px] relative overflow-visible group/card h-[220px] transition-all duration-150 outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 select-none hover:z-30
-        ${isOrange ? "bg-[#F59E0B]" : highlight ? "bg-[#C7F33C]" : isYellow ? "bg-[#3A3B3C] border-2 border-[#FACC15]" : "bg-[#3A3B3C]"}
+        ${highlight ? "bg-[#C7F33C]" : "bg-[#3A3B3C]"}
+        ${hasPendingAiPlan ? "border-2 border-rose-500" : !highlight && isYellow ? "border-2 border-[#FACC15]" : ""}
         ${isDragging ? "opacity-30" : "cursor-pointer"}
       `}
       onClick={() => onOpenPanel?.('')}
@@ -647,15 +752,19 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                 if (canView('collaborate')) onOpenPanel?.('collaborate'); 
               }}
               title={
-                isOwnerFiltered
+                isAiVirtualOwner
+                  ? "AI Agent (รอมอบหมาย — กด Approve แผนงานเพื่อรับดูแลการ์ดนี้)"
+                  : isOwnerFiltered
                   ? `${contactName} (⌘+Click or Esc to clear filter)`
                   : `${contactName} (⌘+Click to filter by owner)`
               }
               className={`w-12 h-12 rounded-full overflow-hidden flex items-center justify-center shrink-0 border-2 cursor-pointer hover:border-black/50 hover:border-solid transition-all relative ${
-                isOwnerFiltered
+                isAiVirtualOwner
+                  ? 'bg-rose-500/15 text-rose-400 border-rose-500/70'
+                  : isOwnerFiltered
                   ? 'ring-2 ring-white ring-offset-2 ring-offset-[#1C1C1D] border-white'
-                  : isOrange
-                  ? 'border-[#F59E0B]'
+                  : hasPendingAiPlan
+                  ? 'border-rose-500'
                   : highlight
                   ? 'border-[#C7F33C]'
                   : isYellow
@@ -663,17 +772,21 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                   : 'border-[#3A3B3C]'
               }`}
             >
-              <img 
-                src={deal.owner.image ? getOptimizedCloudinaryUrl(deal.owner.image, 100) : `https://api.dicebear.com/7.x/notionists/svg?seed=${deal.owner.name || deal.owner.email || "Unknown"}`} 
-                alt={contactName}
-                loading="lazy"
-                decoding="async"
-                className="w-full h-full object-cover" 
-              />
+              {isAiVirtualOwner ? (
+                <Bot className="w-6 h-6" />
+              ) : (
+                <img 
+                  src={deal.owner.image ? getOptimizedCloudinaryUrl(deal.owner.image, 100) : `https://api.dicebear.com/7.x/notionists/svg?seed=${deal.owner.name || deal.owner.email || "Unknown"}`} 
+                  alt={contactName}
+                  loading="lazy"
+                  decoding="async"
+                  className="w-full h-full object-cover" 
+                />
+              )}
             </div>
             {deal.teamMembers && deal.teamMembers.length > 0 && (
               <div 
-                className={`absolute -bottom-1 -right-1 w-6 h-6 rounded-full border-2 flex items-center justify-center text-[12px] font-bold z-20 cursor-pointer ${isOrange ? 'bg-slate-950 text-amber-400 border-[#F59E0B]' : highlight ? 'bg-black text-[#C7F33C] border-[#C7F33C]' : 'bg-slate-300 text-black border-[#3A3B3C]'}`}
+                className={`absolute -bottom-1 -right-1 w-6 h-6 rounded-full border-2 flex items-center justify-center text-[12px] font-bold z-20 cursor-pointer ${highlight ? 'bg-black text-[#C7F33C] border-[#C7F33C]' : 'bg-slate-300 text-black border-[#3A3B3C]'}`}
                 title={`${deal.teamMembers.length} team members`}
                 onClick={(e) => { 
                   e.stopPropagation(); 
@@ -684,21 +797,19 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               </div>
             )}
             
-            <div className={`absolute -bottom-1 -left-1 w-6 h-6 rounded-full flex items-center justify-center z-20 ${isOrange ? 'border-[#F59E0B]' : highlight ? 'border-[#a7cc31]' : 'border-[#3A3B3C]'}`}>
-              <DealTypeIcon type={deal.type} size="sm" highlight={highlight} isOrange={isOrange} />
+            <div className={`absolute -bottom-1 -left-1 w-6 h-6 rounded-full flex items-center justify-center z-20 ${highlight ? 'border-[#a7cc31]' : 'border-[#3A3B3C]'}`}>
+              <DealTypeIcon type={deal.type} size="sm" highlight={highlight} isOrange={false} />
             </div>
           </div>
           <div className="flex flex-col flex-1 min-w-0 pr-1 pl-1">
             <div className="flex items-center gap-1.5 mb-1">
-              <div className={`font-semibold text-[13px] leading-tight truncate ${isOrange ? 'text-slate-950 font-bold' : highlight ? 'text-slate-900' : 'text-slate-100'}`} title={deal.topic}>{deal.topic}</div>
+              <div className={`font-semibold text-[13px] leading-tight truncate ${highlight ? 'text-slate-900' : 'text-slate-100'}`} title={deal.topic}>{deal.topic}</div>
             </div>
-            <div className={`flex items-center gap-1.5 text-xs truncate ${isOrange ? 'text-slate-900 font-medium' : highlight ? 'text-slate-700' : 'text-slate-400'}`}>
+            <div className={`flex items-center gap-1.5 text-xs truncate ${highlight ? 'text-slate-700' : 'text-slate-400'}`}>
               <span className="truncate">{contactName}</span>
               {canViewInformation && deal.type === 'SALES_DEAL' && deal.value != null && deal.value > 0 && (
                 <span className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0 tabular-nums ${
-                  isOrange 
-                    ? 'bg-black/20 text-slate-950 border border-black/10' 
-                    : highlight 
+                  highlight 
                     ? 'bg-black/15 text-slate-900 border border-black/10' 
                     : 'bg-[#252728] text-[#C7F33C] border border-[#C7F33C]'
                 }`}>
@@ -735,18 +846,18 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
             <div className="flex flex-col gap-2 mt-1 flex-1 overflow-hidden">
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-start gap-2 px-2">
-                  <div className={`w-5 h-5 rounded-full overflow-hidden shrink-0 flex items-center justify-center ${isOrange ? 'bg-black/25' : highlight ? 'bg-white/40' : 'bg-[#4E4F50]'}`}>
+                  <div className={`w-5 h-5 rounded-full overflow-hidden shrink-0 flex items-center justify-center ${highlight ? 'bg-white/40' : 'bg-[#4E4F50]'}`}>
                     {latestLog.user?.image ? (
                       <img src={getOptimizedCloudinaryUrl(latestLog.user.image, 100)} alt={latestLog.user.name || ''} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                     ) : (
-                      <span className={`text-[9px] font-medium ${isOrange ? 'text-slate-950 font-bold' : highlight ? 'text-slate-700' : 'text-slate-300'}`}>
+                      <span className={`text-[9px] font-medium ${highlight ? 'text-slate-700' : 'text-slate-300'}`}>
                         {latestLog.user?.name?.charAt(0).toUpperCase() || 'U'}
                       </span>
                     )}
                   </div>
                   <div className="flex-1 min-w-0 flex flex-col gap-1 overflow-hidden">
                     {cleanText && (
-                      <div className={`text-xs font-medium whitespace-pre-wrap break-words ${images.length > 0 ? 'line-clamp-2' : 'line-clamp-4'} leading-tight mt-0.5 ${isOrange ? 'text-slate-950 font-medium' : highlight ? 'text-slate-800' : 'text-slate-300'}`}>
+                      <div className={`text-xs font-medium whitespace-pre-wrap break-words ${images.length > 0 ? 'line-clamp-2' : 'line-clamp-4'} leading-tight mt-0.5 ${highlight ? 'text-slate-800' : 'text-slate-300'}`}>
                         {cleanText}
                       </div>
                     )}
@@ -825,7 +936,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
             }}
             className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center justify-center cursor-pointer transition-colors max-w-[130px] shrink-0
               ${isCompanyFiltered ? "ring-2 ring-white ring-offset-2 ring-offset-[#1C1C1D] border-white font-bold" : ""}
-              ${isOrange ? "border-transparent bg-black/20 font-medium tracking-wide hover:bg-black/30 text-slate-900 font-semibold" : highlight ? "border-transparent bg-black/20 font-mono tracking-wide hover:bg-black/40 text-slate-700" : "bg-[#4E4F50] text-slate-100 hover:bg-slate-500"}
+              ${highlight ? "border-transparent bg-black/20 font-mono tracking-wide hover:bg-black/40 text-slate-700" : "bg-[#4E4F50] text-slate-100 hover:bg-slate-500"}
             `}
             title={
               rawCompanyName
@@ -846,18 +957,63 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
           className="flex items-center gap-0.5 ml-auto shrink-0 min-h-[28px]" 
           onClick={(e) => e.stopPropagation()}
         >
-          {isOrange && (
-            <div 
+          {hasPendingAiPlan && (
+            <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onOpenPanel?.('manager-call');
+                onOpenPanel?.('activity');
               }}
-              className="px-2.5 py-1 rounded-full bg-slate-950 text-amber-400 font-bold text-xs tracking-wide flex items-center gap-1 shadow-sm cursor-pointer hover:bg-slate-900 shrink-0 transition-all duration-150 animate-in fade-in"
-              title="ดูและตอบ Manager Call"
+              className="px-2 py-1 rounded-full bg-rose-500/15 border border-rose-500/60 text-rose-300 font-semibold text-[11px] tracking-wide flex items-center gap-1 cursor-pointer hover:bg-rose-500/25 shrink-0 transition-all duration-150"
+              title="มีแผนงาน AI รอตรวจอนุมัติในแท็บ Activity"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping shrink-0" />
-              <span>Urgent ({pendingCount})</span>
-            </div>
+              <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
+              <span>AI Plan</span>
+            </button>
+          )}
+
+          {/* Per-Card AI Agent Active Toggle Button (adjacent to Star Pin) */}
+          {(canToggleAi || aiEnabled) && (
+            <button
+              type="button"
+              disabled={!canToggleAi || isTogglingAi}
+              aria-label={aiEnabled ? "Disable AI Agent for this card" : "Enable AI Agent for this card"}
+              aria-pressed={aiEnabled}
+              title={
+                aiEnabled
+                  ? canToggleAi
+                    ? "AI Agent Active — คลิกเพื่อปิด"
+                    : "AI Agent Active"
+                  : "เปิดให้ AI Agent ช่วยดูแลการ์ดนี้"
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleToggleAi();
+              }}
+              className={`w-7 h-7 rounded-full flex items-center justify-center transition-all ${
+                canToggleAi ? 'cursor-pointer' : 'cursor-default'
+              } ${
+                aiEnabled
+                  ? 'opacity-100'
+                  : 'opacity-0 group-hover/card:opacity-100 pointer-events-none group-hover/card:pointer-events-auto'
+              } ${
+                aiEnabled
+                  ? highlight
+                    ? 'bg-black/25 text-slate-950 border border-black/20'
+                    : hasPendingAiPlan || hasAiRisk
+                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/50'
+                    : 'bg-violet-500/20 text-violet-300 border border-violet-400/50'
+                  : highlight
+                  ? 'bg-black/15 text-slate-700 hover:bg-black/25 hover:text-slate-900'
+                  : 'bg-[#252728] text-slate-400 hover:bg-[#4E4F50] hover:text-violet-300'
+              }`}
+            >
+              {isTogglingAi ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Bot className="w-3.5 h-3.5" />
+              )}
+            </button>
           )}
 
           {/* Star Pin Button (visible on hover, or always when pinned) */}
@@ -875,13 +1031,9 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                 : 'opacity-0 group-hover/card:opacity-100 pointer-events-none group-hover/card:pointer-events-auto'
             } ${
               isPinned
-                ? isOrange
-                  ? 'bg-slate-950 text-amber-400 shadow-sm'
-                  : highlight
+                ? highlight
                   ? 'bg-black/25 text-amber-500 shadow-sm'
                   : 'bg-amber-400/20 text-amber-400 border border-amber-400/50 shadow-sm'
-                : isOrange
-                ? 'bg-black/20 text-slate-800 hover:bg-black/30 hover:text-slate-950'
                 : highlight
                 ? 'bg-black/15 text-slate-700 hover:bg-black/25 hover:text-slate-900'
                 : 'bg-[#252728] text-slate-400 hover:bg-[#4E4F50] hover:text-amber-400'
@@ -904,9 +1056,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               onMouseEnter={handleTodoMouseEnter}
               onMouseLeave={handleTodoMouseLeave}
               className={`h-7 px-2.5 rounded-full flex items-center gap-1 text-xs font-medium tracking-wide transition-all duration-150 animate-in fade-in ${
-                isOrange
-                  ? 'bg-black/20 text-slate-950 hover:bg-black/30'
-                  : highlight
+                highlight
                   ? 'bg-black/15 text-slate-900 hover:bg-black/25'
                   : hasPriorityTodo
                   ? 'bg-amber-400/20 text-amber-400 border border-amber-400/40 hover:bg-amber-400/30'
@@ -932,9 +1082,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                   : `Due: ${new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(deal.dueDate))}`
               }
               className={`h-7 px-2.5 rounded-full flex items-center gap-1 text-xs font-medium tracking-wide transition-colors cursor-pointer ${
-                isOrange
-                  ? 'bg-black/20 text-slate-950 hover:bg-black/30'
-                  : highlight
+                highlight
                   ? 'bg-black/15 text-slate-900 hover:bg-black/25'
                   : isDueToday
                   ? 'bg-[#FACC15]/20 text-[#FDE047] border border-[#FACC15]/60 hover:bg-[#FACC15]/30 font-semibold'
@@ -942,9 +1090,9 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               }`}
             >
               <BellRing className="w-3.5 h-3.5 shrink-0" />
-              <span className="font-mono">{isDueToday && !highlight && !isOrange ? 'Due Today' : formatShortDueDate(deal.dueDate)}</span>
+              <span className="font-mono">{isDueToday && !highlight ? 'Due Today' : formatShortDueDate(deal.dueDate)}</span>
             </button>
-          ) : isYellow && !highlight && !isOrange ? (
+          ) : isYellow && !highlight ? (
             <button
               type="button"
               onClick={(e) => {
@@ -965,7 +1113,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               )}
               <span>{isPostHolidayCheckIn ? 'Check-in' : 'Clear Today'}</span>
             </button>
-          ) : !highlight && !isOrange && deal.status === 'OPEN' && yellowStart ? (
+          ) : !highlight && deal.status === 'OPEN' && yellowStart ? (
             <button
               type="button"
               onClick={(e) => {
@@ -1065,6 +1213,8 @@ export const KanbanCardUI = React.memo(function KanbanCardUI({
   isCompactProp,
   onOpenPanel,
   onPanelIntent,
+  currentUserId,
+  currentUserRole,
   currentOwnerFilter,
   onFilterByOwner,
   searchQuery,
@@ -1111,6 +1261,8 @@ export const KanbanCardUI = React.memo(function KanbanCardUI({
       isCompact={isCompact}
       onOpenPanel={onOpenPanel}
       onPanelIntent={onPanelIntent}
+      currentUserId={currentUserId}
+      currentUserRole={currentUserRole}
       highlight={timing.isRed}
       isYellow={timing.isYellow}
       yellowStart={timing.yellowStart}
@@ -1206,6 +1358,8 @@ export const KanbanCard = React.memo(function KanbanCard({
           isCompact={Boolean(isCompactProp)}
           onOpenPanel={handleOpenPanel}
           onPanelIntent={onPanelIntent}
+          currentUserId={currentUserId}
+          currentUserRole={currentUserRole}
           highlight={Boolean(isRedProp)}
           isYellow={Boolean(isYellowProp)}
           yellowStart={yellowStartProp ?? null}
@@ -1227,6 +1381,8 @@ export const KanbanCard = React.memo(function KanbanCard({
           isCompactProp={isCompactProp}
           onOpenPanel={handleOpenPanel} 
           onPanelIntent={onPanelIntent} 
+          currentUserId={currentUserId}
+          currentUserRole={currentUserRole}
           currentOwnerFilter={currentOwnerFilter}
           onFilterByOwner={onFilterByOwner}
           searchQuery={searchQuery}

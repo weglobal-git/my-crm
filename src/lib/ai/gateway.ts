@@ -1,9 +1,15 @@
+export interface InlineMediaPart {
+  mimeType: string;
+  dataBase64: string;
+}
+
 export interface StructuredAIRequest<T = unknown> {
   providerKey: string;
   modelId: string;
   secretKey: string;
   systemInstruction?: string;
   prompt: string;
+  inlineParts?: InlineMediaPart[];
   schema: object; // JSON Schema for output
   maxOutputTokens?: number;
   temperature?: number;

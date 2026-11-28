@@ -6,7 +6,6 @@ import { useSWRConfig, type KeyedMutator } from 'swr';
 import { useDropzone } from 'react-dropzone';
 import imageCompression from 'browser-image-compression';
 import {
-  PhoneCall,
   BellRing,
   Sparkles,
   Send,
@@ -15,12 +14,15 @@ import {
   Paperclip,
   ListTodo,
 } from 'lucide-react';
-import type { Role } from '@prisma/client';
 import type { Session } from 'next-auth';
 import { PendingTodosContext, type OpportunityWithRelations } from '@/components/pipeline/KanbanCard';
-import type { DealAcceleratorsState, AcceleratorQuestion } from '@/lib/actions/ai-accelerator';
-import { createManagerCallQuestion } from '@/lib/actions/ai-accelerator';
 import type { DealSummaryResponse } from '@/lib/actions/deal-summary';
+import type {
+  AgentActionPlanDTO,
+  AgentStepDecisionInput,
+  AiCancelReasonTag,
+} from '@/lib/ai-agent/types';
+import { DealAiActionPlanBanner } from './DealAiActionPlanBanner';
 import { matchesSmartSearch, prepareSmartSearchQuery } from '@/lib/smart-search';
 import { addActivityLog, updateDueDateWithLog } from '@/lib/actions/opportunity';
 import {
@@ -39,11 +41,6 @@ import {
 } from './ActivityUpdateQualityBar';
 import { ChatAttachmentButton } from './ChatAttachmentButton';
 import { useDealDraft } from '@/lib/deal-draft-store';
-import {
-  isPendingAcceleratorsKey,
-  incrementPendingBadge,
-  decrementPendingBadge,
-} from '@/lib/deal-accelerators-sync';
 import { rollbackDueDate } from '@/lib/pipeline-delete-rollback';
 import {
   createBangkokDate,
@@ -78,21 +75,20 @@ export interface ActivityFeedTabProps {
   isLoadingMore?: boolean;
   lastLogElementRef?: (node: HTMLDivElement | null) => void;
   rawLocalActivityPages?: ActivityLogPage[];
-  acceleratorsState?: DealAcceleratorsState;
-  acceleratorsResponse?: { data?: DealAcceleratorsState };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  mutateAccelerators: any;
   mutateDealSummary?: KeyedMutator<DealSummaryResponse>;
-  pendingQuestions: AcceleratorQuestion[];
-  getElapsedWaitText: () => string;
+  pendingAiPlan?: AgentActionPlanDTO | null;
+  isAiVirtualOwner?: boolean;
+  canDecideAiPlan?: boolean;
+  isSubmittingAiPlan?: boolean;
+  onApproveAiPlan?: (decisions: AgentStepDecisionInput[]) => Promise<void>;
+  onCancelAiPlan?: (reasonTag?: AiCancelReasonTag, feedbackNote?: string) => Promise<void>;
+  onSaveAdviceAsTodo?: () => Promise<void>;
+  onMarkAdviceHelpful?: () => Promise<void>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   setActiveTab: (tab: any) => void;
   session: Session | null;
   activitySearchQuery?: string;
   canEditDueDate: boolean;
-  canUseManagerCall: boolean;
-  onAnswerAccelerator?: (questionId: string, answer: string) => Promise<void>;
-  onDeleteAcceleratorQuestion?: (questionId: string) => Promise<void> | void;
   onOpenPreview?: (url: string, index?: number, allUrls?: string[]) => void;
   onShowRewriteModal?: () => void;
   toast: (options: { title: string; description: string; type: 'success' | 'error' | 'warning' | 'info' }) => void;
@@ -129,19 +125,19 @@ export function ActivityFeedTab({
   isLoadingMore = false,
   lastLogElementRef,
   rawLocalActivityPages,
-  acceleratorsState,
-  acceleratorsResponse,
-  mutateAccelerators,
   mutateDealSummary,
-  pendingQuestions,
-  getElapsedWaitText,
+  pendingAiPlan,
+  isAiVirtualOwner = false,
+  canDecideAiPlan = false,
+  isSubmittingAiPlan = false,
+  onApproveAiPlan,
+  onCancelAiPlan,
+  onSaveAdviceAsTodo,
+  onMarkAdviceHelpful,
   setActiveTab,
   session,
   activitySearchQuery = '',
   canEditDueDate,
-  canUseManagerCall,
-  onAnswerAccelerator,
-  onDeleteAcceleratorQuestion,
   onOpenPreview,
   onShowRewriteModal,
   toast,
@@ -159,7 +155,6 @@ export function ActivityFeedTab({
   const [pendingDueDate, setPendingDueDate] = useState<Date | 'REMOVE' | null>(draft.pendingDueDate || null);
   const [pendingAttachments, setPendingAttachments] = useState<File[]>(draft.pendingAttachments || []);
   const [attachmentPreviewUrls, setAttachmentPreviewUrls] = useState<(string | null)[]>([]);
-  const [isManagerCallMode, setIsManagerCallMode] = useState(draft.isManagerCallMode || false);
   const [postSendFeedback, setPostSendFeedback] = useState<PostSendCoachingFeedback | null>(null);
 
   const [showCalendar, setShowCalendar] = useState(false);
@@ -167,7 +162,6 @@ export function ActivityFeedTab({
   const [selectedPopupDate, setSelectedPopupDate] = useState<Date | null>(null);
 
   const [isSubmittingLog, setIsSubmittingLog] = useState(false);
-  const [isSendingManagerCall, setIsSendingManagerCall] = useState(false);
   const [dockEl, setDockEl] = useState<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -179,7 +173,6 @@ export function ActivityFeedTab({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const calendarRef = useRef<HTMLDivElement>(null);
   const isSubmittingLogRef = useRef(false);
-  const isSendingManagerCallRef = useRef(false);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showCoachingFeedback = useCallback((next: PostSendCoachingFeedback) => {
@@ -263,143 +256,6 @@ export function ActivityFeedTab({
     noClick: true,
     noKeyboard: true,
   });
-
-  // Handle Send Manager Call
-  const handleSendManagerCall = async () => {
-    if (isSendingManagerCallRef.current || !newLog.trim()) return;
-    const questionText = newLog.trim();
-    isSendingManagerCallRef.current = true;
-    setIsSendingManagerCall(true);
-
-    // 1. Clear input immediately synchronously
-    setNewLog('');
-    updateDraft({ text: '', isManagerCallMode: false });
-    if (inputRef.current) {
-      inputRef.current.value = '';
-      adjustTextareaHeight(inputRef.current);
-    }
-    setIsManagerCallMode(false);
-
-    // 2. Optimistic UI (< 10ms): Render question instantly without waiting for network
-    const optimisticQId = `acc_mgr_${Date.now()}`;
-    const optimisticQuestion: AcceleratorQuestion = {
-      id: optimisticQId,
-      question: questionText,
-      reason: 'คำถามด่วนจากฝ่ายบริหาร (Manager Call)',
-      status: 'PENDING',
-      source: 'MANAGER',
-      createdAt: new Date().toISOString(),
-      askedBy: session?.user?.name || 'Manager',
-      askedByImage: session?.user?.image || null,
-    };
-
-    const previousState = acceleratorsResponse;
-    const baseState: DealAcceleratorsState = acceleratorsState || {
-      targetGoal: deal.topic || 'บรรลุเป้าหมายการ์ด',
-      goalSource: 'AI_INFERRED',
-      questions: [],
-    };
-    const newState: DealAcceleratorsState = {
-      ...baseState,
-      questions: [...(baseState.questions || []), optimisticQuestion],
-      updatedAt: new Date().toISOString(),
-    };
-    void mutate(['deal-accelerators', deal.id], { success: true, data: newState }, false);
-    void mutateAccelerators({ success: true, data: newState }, false);
-
-    const optimisticLog = {
-      id: `opt_log_${Date.now()}`,
-      content: `[URGENT_CALL:${optimisticQId}] ${questionText}`,
-      type: 'COMMENT',
-      opportunityId: deal.id,
-      userId: session?.user?.id || '',
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      isEdited: false,
-      parentId: null,
-      user: {
-        id: session?.user?.id || '',
-        name: session?.user?.name || 'Manager',
-        email: session?.user?.email || null,
-        image: session?.user?.image || null,
-        role: ((session?.user as Record<string, unknown>)?.role || 'MANAGEMENT') as Role,
-      },
-      replies: [],
-    } as unknown as ActivityLogWithRelations;
-
-    if (loadActivityLogs) {
-      void loadActivityLogs((currentPages) => {
-        if (!currentPages || currentPages.length === 0) {
-          return [{ data: [optimisticLog] }];
-        }
-        return [
-          {
-            ...currentPages[0],
-            data: [optimisticLog, ...currentPages[0].data],
-          },
-          ...currentPages.slice(1),
-        ];
-      }, { revalidate: false });
-    }
-
-    // Optimistically increment badge count
-    void mutate(
-      isPendingAcceleratorsKey,
-      (prevMap: Record<string, { count: number; earliestPendingAt: string | null }> | undefined) =>
-        incrementPendingBadge(prevMap, deal.id),
-      false
-    );
-
-    // Rollback helper for pending-accelerators badge
-    const rollbackPendingBadge = () => {
-      void mutate(
-        isPendingAcceleratorsKey,
-        (prevMap: Record<string, { count: number; earliestPendingAt: string | null }> | undefined) =>
-          decrementPendingBadge(prevMap, deal.id),
-        false
-      );
-    };
-
-    // 3. Fire server action in background
-    try {
-      const res = await createManagerCallQuestion(deal.id, questionText, optimisticQId);
-      if (!res.success) {
-        if (previousState) {
-          void mutate(['deal-accelerators', deal.id], previousState, false);
-          void mutateAccelerators(previousState, false);
-        }
-        rollbackPendingBadge();
-        void loadActivityLogs();
-        setNewLog(questionText);
-        updateDraft({ text: questionText });
-        toast({
-          title: 'Failed to send question',
-          description: res.error || 'Could not send urgent Manager Call question.',
-          type: 'error',
-        });
-        return;
-      }
-      if (res.data) {
-        void mutate(['deal-accelerators', deal.id], { success: true, data: res.data }, false);
-        void mutateAccelerators({ success: true, data: res.data }, false);
-      }
-      clearCurrentDraft();
-    } catch (err) {
-      if (previousState) {
-        void mutate(['deal-accelerators', deal.id], previousState, false);
-        void mutateAccelerators(previousState, false);
-      }
-      rollbackPendingBadge();
-      void loadActivityLogs();
-      setNewLog(questionText);
-      updateDraft({ text: questionText });
-      const errMsg = err instanceof Error ? err.message : 'Could not send urgent Manager Call question.';
-      toast({ title: 'Failed to send question', description: errMsg, type: 'error' });
-    } finally {
-      setIsSendingManagerCall(false);
-      isSendingManagerCallRef.current = false;
-    }
-  };
 
   // Up to 10 recent real top-level comments for O(1) duplicate similarity check (14-day recency aware)
   const recentComparisonComments = useMemo(() => {
@@ -770,70 +626,8 @@ export function ActivityFeedTab({
       dealTopic: deal.topic,
     });
 
-    // Filter out answered Manager Call questions from feed
-    let list = rawTopLevel.filter((log) => {
-      if (!log.content.startsWith('[URGENT_CALL:')) return true;
-      if (!acceleratorsState) return false;
-      const match = log.content.match(/^\[URGENT_CALL:([^\]]+)\]\s*([\s\S]*)$/);
-      const qId = match ? match[1] : '';
-      const qText = match ? match[2].trim() : '';
-      const targetQ =
-        acceleratorsState.questions?.find((q) => q.id === qId && q.question.trim() === qText) ||
-        acceleratorsState.questions?.find((q) => q.id === qId && q.status === 'PENDING') ||
-        acceleratorsState.questions?.find((q) => q.id === qId);
-      if (targetQ) {
-        return targetQ.status === 'PENDING';
-      }
-      return false;
-    });
-
-    // Fallback: If pending questions are not in comments yet, synthesize
-    const pendingAccelerators = acceleratorsState?.questions?.filter((q) => q.status === 'PENDING') || [];
-    if (pendingAccelerators.length > 0) {
-      const existingQIds = new Set(
-        list
-          .filter((log) => log.content.startsWith('[URGENT_CALL:'))
-          .map((log) => {
-            const match = log.content.match(/^\[URGENT_CALL:([^\]]+)\]/);
-            return match ? match[1] : '';
-          })
-          .filter(Boolean)
-      );
-
-      const missingQuestions = pendingAccelerators.filter((q) => {
-        if (existingQIds.has(q.id)) return false;
-        const isTextAlreadyPresent = list.some((log) => {
-          if (!log.content.startsWith('[URGENT_CALL:')) return false;
-          const match = log.content.match(/^\[URGENT_CALL:[^\]]+\]\s*([\s\S]*)$/);
-          return match && match[1].trim() === q.question.trim();
-        });
-        return !isTextAlreadyPresent;
-      });
-
-      if (missingQuestions.length > 0) {
-        const syntheticLogs = missingQuestions.map((q) => ({
-          id: `synth_log_${q.id}`,
-          content: `[URGENT_CALL:${q.id}] ${q.question}`,
-          type: 'COMMENT',
-          opportunityId: deal.id,
-          userId: q.askedByUserId || session?.user?.id || '',
-          createdAt: q.createdAt ? new Date(q.createdAt) : new Date(),
-          updatedAt: q.createdAt ? new Date(q.createdAt) : new Date(),
-          isEdited: false,
-          parentId: null,
-          user: {
-            id: q.askedByUserId || session?.user?.id || '',
-            name: q.askedBy || (q.source === 'MANAGER' ? 'Manager' : 'AI Assistant'),
-            image: q.askedByImage || null,
-            email: null,
-            role: (q.source === 'MANAGER' ? 'MANAGEMENT' : 'ADMIN') as Role,
-          },
-          replies: [],
-        })) as unknown as ActivityLogWithRelations[];
-
-        list = [...syntheticLogs, ...list];
-      }
-    }
+    // Hide retired legacy Manager Call logs from Activity feed
+    let list = rawTopLevel.filter((log) => !log.content.startsWith('[URGENT_CALL:'));
 
     const preparedSearch = prepareSmartSearchQuery(activitySearchQuery);
     if (preparedSearch.tokens.length > 0) {
@@ -863,12 +657,9 @@ export function ActivityFeedTab({
     };
   }, [
     localActivityLogs,
-    acceleratorsState,
     activitySearchQuery,
-    deal.id,
     deal.ownerId,
     deal.topic,
-    session?.user?.id,
   ]);
 
   // Standard (45 days) and Long-Lead (180 days) Due Date horizons, extended if Goods Ready / Loading Date is further out
@@ -918,70 +709,54 @@ export function ActivityFeedTab({
   return (
     <div className="flex-1 flex flex-col min-h-0 h-full">
       {/* Sticky/Pinned Top Announcements Container */}
-      {(pendingQuestions.length > 0 || pendingTodosCount > 0) && (
+      {pendingTodosCount > 0 && (
         <div className="px-2 pt-2 pb-1 flex flex-col gap-1 shrink-0 bg-[#252728] z-20">
-          {/* Urgent Call Announcement Bar */}
-          {pendingQuestions.length > 0 && (
-            <div
-              onClick={() => setActiveTab('manager-call')}
-              className="bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2 flex items-center justify-between gap-3 text-amber-300 hover:bg-amber-500/15 transition cursor-pointer"
-            >
-              <div className="flex items-center gap-2.5 min-w-0 overflow-hidden">
-                <PhoneCall className="w-3.5 h-3.5 text-amber-400 animate-pulse shrink-0" />
-                <span className="font-bold text-xs text-amber-400 shrink-0">Manager Call</span>
-                <span className="text-xs px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold border border-amber-500/30 shrink-0">
-                  {pendingQuestions.length} Pending
-                </span>
-                <span className="text-xs text-amber-200/90 font-mono font-medium tracking-wide tabular-nums shrink-0">
-                  {getElapsedWaitText()}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setActiveTab('manager-call');
-                }}
-                className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-xs font-bold shrink-0 hover:bg-amber-400 transition cursor-pointer"
-              >
-                Answer
-              </button>
-            </div>
-          )}
-
           {/* To-Do Announcement Bar */}
-          {pendingTodosCount > 0 && (
-            <div
-              onClick={() => setActiveTab('notes')}
-              className="bg-[#C7F33C]/10 border border-[#C7F33C]/30 rounded-xl px-3 py-2 flex items-center justify-between gap-3 text-[#C7F33C] hover:bg-[#C7F33C]/15 transition cursor-pointer"
-            >
-              <div className="flex items-center gap-2.5 min-w-0 overflow-hidden">
-                <ListTodo className="w-3.5 h-3.5 text-[#C7F33C] shrink-0" />
-                <span className="font-bold text-xs text-[#C7F33C] shrink-0">To-Do Tasks</span>
-                <span className="text-xs px-2 py-0.5 rounded-full bg-[#C7F33C]/20 text-[#C7F33C] font-bold border border-[#C7F33C]/30 shrink-0">
-                  {pendingTodosCount} Pending
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setActiveTab('notes');
-                }}
-                className="px-2.5 py-1 rounded-lg bg-[#C7F33C] text-slate-950 text-xs font-bold shrink-0 hover:bg-[#b8e42f] transition cursor-pointer"
-              >
-                View To-Do
-              </button>
+          <div
+            onClick={() => setActiveTab('notes')}
+            className="bg-[#C7F33C]/10 border border-[#C7F33C]/30 rounded-xl px-3 py-2 flex items-center justify-between gap-3 text-[#C7F33C] hover:bg-[#C7F33C]/15 transition cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5 min-w-0 overflow-hidden">
+              <ListTodo className="w-3.5 h-3.5 text-[#C7F33C] shrink-0" />
+              <span className="font-bold text-xs text-[#C7F33C] shrink-0">To-Do Tasks</span>
+              <span className="text-xs px-2 py-0.5 rounded-full bg-[#C7F33C]/20 text-[#C7F33C] font-bold border border-[#C7F33C]/30 shrink-0">
+                {pendingTodosCount} Pending
+              </span>
             </div>
-          )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setActiveTab('notes');
+              }}
+              className="px-2.5 py-1 rounded-lg bg-[#C7F33C] text-slate-950 text-xs font-bold shrink-0 hover:bg-[#b8e42f] transition cursor-pointer"
+            >
+              View To-Do
+            </button>
+          </div>
         </div>
       )}
 
       {/* Scrollable Feed Timeline Container */}
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-2 flex flex-col gap-6 custom-scrollbar">
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-2 flex flex-col gap-5 custom-scrollbar">
+        {/* AI Agent Pending Action Plan Box (Red Border — Top of Activity above Chat) */}
+        {pendingAiPlan && onApproveAiPlan && onCancelAiPlan && (
+          <div className="shrink-0 w-full">
+            <DealAiActionPlanBanner
+              plan={pendingAiPlan}
+              isAiVirtualOwner={isAiVirtualOwner}
+              canDecide={canDecideAiPlan}
+              isSubmitting={isSubmittingAiPlan}
+              onApprove={onApproveAiPlan}
+              onCancel={onCancelAiPlan}
+              onSaveAdviceAsTodo={onSaveAdviceAsTodo}
+              onMarkAdviceHelpful={onMarkAdviceHelpful}
+            />
+          </div>
+        )}
 
       {/* Feed List */}
-      <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-6 shrink-0">
         {isLoadingLogs && !rawLocalActivityPages ? (
           <div className="flex flex-col gap-6 w-full mt-4">
             {[1, 2, 3].map((i) => (
@@ -1027,10 +802,6 @@ export function ActivityFeedTab({
                   refresh={() => loadActivityLogs()}
                   mutateLogs={loadActivityLogs}
                   searchQuery={activitySearchQuery}
-                  acceleratorsState={acceleratorsState}
-                  onAnswerQuestion={onAnswerAccelerator}
-                  onDeleteQuestion={onDeleteAcceleratorQuestion}
-                  canUseManagerCall={canUseManagerCall}
                   activeDealDueDate={deal.dueDate ?? null}
                   isLatestDueDateLog={log.id === latestDueDateLogId}
                   postponedCount={postponedCountByLogId.get(log.id) || 0}
@@ -1245,13 +1016,13 @@ export function ActivityFeedTab({
         {/* Zero-Button AI Auto-Grade Live Meter + Post-Send Coaching Banner */}
         <ActivityUpdateQualityBar
           evaluation={liveQualityEvaluation}
-          isVisible={!isManagerCallMode && !pendingDueDate}
-          postSendFeedback={!isManagerCallMode && !pendingDueDate ? postSendFeedback : null}
+          isVisible={!pendingDueDate}
+          postSendFeedback={!pendingDueDate ? postSendFeedback : null}
           onDismissFeedback={() => setPostSendFeedback(null)}
         />
 
         {/* Due Date Mode Banner */}
-        {pendingDueDate && !isManagerCallMode && (
+        {pendingDueDate && (
           <div className="flex items-center justify-between px-3 py-1.5 bg-[#C7F33C]/10 border border-[#C7F33C]/30 rounded-xl text-[#C7F33C] text-xs font-semibold animate-in fade-in">
             <div className="flex items-center gap-2 min-w-0">
               <BellRing className="w-3.5 h-3.5 text-[#C7F33C] shrink-0 animate-pulse" />
@@ -1290,33 +1061,11 @@ export function ActivityFeedTab({
           </div>
         )}
 
-        {/* Manager Call Mode Banner */}
-        {isManagerCallMode && (
-          <div className="flex items-center justify-between px-3 py-1.5 bg-amber-500/15 border border-amber-500/30 rounded-xl text-amber-400 text-xs font-semibold animate-in fade-in">
-            <div className="flex items-center gap-2">
-              <PhoneCall className="w-3.5 h-3.5 text-amber-400 animate-pulse" />
-              <span>Manager Call Mode: Send urgent question to deal owner.</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setIsManagerCallMode(false);
-                updateDraft({ isManagerCallMode: false });
-              }}
-              className="p-1 rounded-md text-amber-300/80 hover:text-white hover:bg-amber-500/20 transition cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
         {/* Auto-expanding Chat Input */}
         <div
           {...getRootProps()}
           className={`flex items-end gap-1 bg-[#3A3B3C] px-2 py-1.5 border rounded-xl transition-all ${
-            isManagerCallMode
-              ? 'border-[#F59E0B] bg-[#342a1d]'
-              : pendingDueDate
+            pendingDueDate
               ? 'border-[#C7F33C] bg-[#292e21]'
               : isDragActive
               ? 'border-[#C7F33C] bg-[#4E4F50]'
@@ -1325,9 +1074,9 @@ export function ActivityFeedTab({
         >
           <input {...getInputProps()} />
 
-          {/* Left Action Buttons: Attach, Due Date, Rewriter, Manager Call */}
+          {/* Left Action Buttons: Attach, Due Date, Rewriter */}
           <div className="flex items-center shrink-0 h-7 self-end">
-            {session?.user?.id && !isManagerCallMode && (
+            {session?.user?.id && (
               <ChatAttachmentButton
                 onFileSelect={(files) => {
                   setPendingAttachments((prev) => {
@@ -1338,7 +1087,7 @@ export function ActivityFeedTab({
                 }}
               />
             )}
-            {canEditDueDate && !isManagerCallMode && (
+            {canEditDueDate && (
               <button
                 type="button"
                 onClick={() => setShowCalendar(!showCalendar)}
@@ -1360,7 +1109,7 @@ export function ActivityFeedTab({
               </button>
             )}
             {/* Rewriter Button */}
-            {!isManagerCallMode && onShowRewriteModal && (
+            {onShowRewriteModal && (
               <button
                 type="button"
                 onClick={onShowRewriteModal}
@@ -1368,27 +1117,6 @@ export function ActivityFeedTab({
                 className="h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer w-7 px-0 hover:bg-[#4E4F50] text-slate-300"
               >
                 <Sparkles className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-              </button>
-            )}
-            {canUseManagerCall && (
-              <button
-                type="button"
-                onClick={() => {
-                  setIsManagerCallMode((prev) => {
-                    const next = !prev;
-                    updateDraft({ isManagerCallMode: next });
-                    return next;
-                  });
-                }}
-                title={isManagerCallMode ? 'Cancel Manager Call mode' : 'Manager Call (Urgent question)'}
-                className={`h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                  isManagerCallMode
-                    ? 'bg-[#F59E0B] text-slate-950 font-bold text-xs px-2.5 gap-1.5'
-                    : 'w-7 px-0 hover:bg-[#4E4F50] text-amber-400'
-                }`}
-              >
-                <PhoneCall className="w-3.5 h-3.5 shrink-0" />
-                {isManagerCallMode && <span className="whitespace-nowrap tracking-tight">Manager Call</span>}
               </button>
             )}
           </div>
@@ -1405,7 +1133,7 @@ export function ActivityFeedTab({
               adjustTextareaHeight(e.target);
             }}
             onPaste={(e) => {
-              if (isManagerCallMode || !session?.user?.id) return;
+              if (!session?.user?.id) return;
               const items = e.clipboardData?.items;
               if (!items || items.length === 0) return;
               const plainText = e.clipboardData.getData('text/plain');
@@ -1448,49 +1176,6 @@ export function ActivityFeedTab({
 
                 if (!isMobileDevice) {
                   e.preventDefault();
-                  if (isManagerCallMode) {
-                    handleSendManagerCall();
-                  } else {
-                    if (isDuePending && !isDueValid) {
-                      toast({
-                        title: 'Reason required',
-                        description: isLongLeadDueDate
-                          ? `Long-lead Due Dates (>${MAX_DUE_DATE_HORIZON_DAYS}d) require at least ${effectiveDueReasonMinLen} meaningful characters explaining the schedule.`
-                          : `Please provide at least ${effectiveDueReasonMinLen} characters explaining the Due Date change.`,
-                        type: 'warning',
-                      });
-                      inputRef.current?.focus();
-                      return;
-                    }
-                    handleAddLog();
-                  }
-                } else {
-                  setTimeout(() => adjustTextareaHeight(inputRef.current), 0);
-                }
-              }
-            }}
-            placeholder={
-              isManagerCallMode ? ' Urgent Question...' : isDragActive ? 'Drop files here...' : 'Write an update...'
-            }
-            style={{ height: 'auto', minHeight: '28px', maxHeight: '120px' }}
-            className="flex-1 bg-transparent border-none pl-1 text-white text-[16px] focus:outline-none placeholder:text-slate-400 min-w-0 resize-none overflow-y-auto leading-5 hide-scrollbar py-1"
-          />
-
-          {/* Send Button */}
-          {isSubmittingLog || isSendingManagerCall ? (
-            <div className="w-7 h-7 flex items-center justify-center shrink-0 self-end">
-              <Loader2
-                className={`w-4 h-4 animate-spin ${isManagerCallMode ? 'text-[#F59E0B]' : 'text-[#C7F33C]'}`}
-              />
-            </div>
-          ) : hasSubmitContent ? (
-            <button
-              type="button"
-              disabled={isDuePending && !isDueValid}
-              onClick={() => {
-                if (isManagerCallMode) {
-                  handleSendManagerCall();
-                } else {
                   if (isDuePending && !isDueValid) {
                     toast({
                       title: 'Reason required',
@@ -1503,13 +1188,42 @@ export function ActivityFeedTab({
                     return;
                   }
                   handleAddLog();
+                } else {
+                  setTimeout(() => adjustTextareaHeight(inputRef.current), 0);
                 }
+              }
+            }}
+            placeholder={isDragActive ? 'Drop files here...' : 'Write an update...'}
+            style={{ height: 'auto', minHeight: '28px', maxHeight: '120px' }}
+            className="flex-1 bg-transparent border-none pl-1 text-white text-[16px] focus:outline-none placeholder:text-slate-400 min-w-0 resize-none overflow-y-auto leading-5 hide-scrollbar py-1"
+          />
+
+          {/* Send Button */}
+          {isSubmittingLog ? (
+            <div className="w-7 h-7 flex items-center justify-center shrink-0 self-end">
+              <Loader2 className="w-4 h-4 animate-spin text-[#C7F33C]" />
+            </div>
+          ) : hasSubmitContent ? (
+            <button
+              type="button"
+              disabled={isDuePending && !isDueValid}
+              onClick={() => {
+                if (isDuePending && !isDueValid) {
+                  toast({
+                    title: 'Reason required',
+                    description: isLongLeadDueDate
+                      ? `Long-lead Due Dates (>${MAX_DUE_DATE_HORIZON_DAYS}d) require at least ${effectiveDueReasonMinLen} meaningful characters explaining the schedule.`
+                      : `Please provide at least ${effectiveDueReasonMinLen} characters explaining the Due Date change.`,
+                    type: 'warning',
+                  });
+                  inputRef.current?.focus();
+                  return;
+                }
+                handleAddLog();
               }}
               className={`w-7 h-7 flex items-center justify-center shrink-0 rounded-full transition-colors cursor-pointer self-end ${
                 isDuePending && !isDueValid
                   ? 'text-slate-500 opacity-40 cursor-not-allowed'
-                  : isManagerCallMode
-                  ? 'text-[#F59E0B] hover:bg-amber-500/20'
                   : 'text-[#C7F33C] hover:bg-black/20'
               }`}
               title={

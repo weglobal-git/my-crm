@@ -54,11 +54,15 @@ export const pipelineCardSelect = Prisma.validator<Prisma.OpportunitySelect>()({
   progressSlaDueAt: true,
   factoryConfirmedReadyDate: true,
   factoryReadyDateAcknowledgedAt: true,
+  aiEnabled: true,
+  aiInboxDepartmentId: true,
+  hasPendingAiPlan: true,
+  aiRiskLevel: true,
   progressFlow: progressFlowBoardSelect,
   createdAt: true,
   updatedAt: true,
   company: { select: { id: true, name: true, displayName: true } },
-  owner: { select: { id: true, name: true, email: true, image: true, departments: { select: { id: true, name: true } } } },
+  owner: { select: { id: true, name: true, email: true, image: true, isAiSystemUser: true, departments: { select: { id: true, name: true } } } },
   teamMembers: { select: { id: true, name: true, email: true, image: true } },
   activityLogs: {
     where: {
@@ -110,8 +114,22 @@ export const leanOpportunityHotNoteSelect = {
 } as const;
 
 /**
+ * Lean select for AI Agent toggle & pending state sync on Kanban cards.
+ */
+export const leanOpportunityAiStateSelect = {
+  id: true,
+  aiEnabled: true,
+  aiInboxDepartmentId: true,
+  hasPendingAiPlan: true,
+  aiRiskLevel: true,
+  pipelineStageId: true,
+  status: true,
+  updatedAt: true,
+} as const;
+
+/**
  * Strongly-typed Card DTO derived directly from Prisma's type system.
- * Progress & Factory Ready Date denormalized fields are optional on the DTO type
+ * Progress, Factory Ready Date, and AI Agent denormalized fields are optional on the DTO type
  * so legacy test fixtures remain compatible while Prisma queries always select them.
  */
 type RawKanbanCardDTO = Prisma.OpportunityGetPayload<{ select: typeof pipelineCardSelect }>;
@@ -123,9 +141,18 @@ type OptionalProgressCardFields =
   | 'progressSlaDueAt'
   | 'factoryConfirmedReadyDate'
   | 'factoryReadyDateAcknowledgedAt'
-  | 'progressFlow';
-export type KanbanCardDTO = Omit<RawKanbanCardDTO, OptionalProgressCardFields> &
-  Partial<Pick<RawKanbanCardDTO, OptionalProgressCardFields>>;
+  | 'progressFlow'
+  | 'aiEnabled'
+  | 'aiInboxDepartmentId'
+  | 'hasPendingAiPlan'
+  | 'aiRiskLevel';
+type KanbanCardOwnerDTO = Omit<RawKanbanCardDTO['owner'], 'isAiSystemUser'> & {
+  isAiSystemUser?: boolean;
+};
+export type KanbanCardDTO = Omit<RawKanbanCardDTO, OptionalProgressCardFields | 'owner'> &
+  Partial<Pick<RawKanbanCardDTO, OptionalProgressCardFields>> & {
+    owner: KanbanCardOwnerDTO;
+  };
 export type PipelineCardDTO = KanbanCardDTO;
 
 /**
@@ -538,11 +565,15 @@ export function sortDeals<T extends KanbanCardDTO>(
     if (aPinned && !bPinned) return -1;
     if (!aPinned && bPinned) return 1;
 
-    // 1. Orange Card check (Urgent / Manager Call with pendingCount > 0)
+    // 1. AI Pending Action Plan (Red Border) or legacy pending accelerator check
     const aInfo = pendingAcceleratorsMap[a.id];
     const bInfo = pendingAcceleratorsMap[b.id];
-    const aPending = (typeof aInfo === 'number' ? aInfo : (aInfo?.count || 0)) > 0;
-    const bPending = (typeof bInfo === 'number' ? bInfo : (bInfo?.count || 0)) > 0;
+    const aPending =
+      Boolean(a.hasPendingAiPlan) ||
+      (typeof aInfo === 'number' ? aInfo : (aInfo?.count || 0)) > 0;
+    const bPending =
+      Boolean(b.hasPendingAiPlan) ||
+      (typeof bInfo === 'number' ? bInfo : (bInfo?.count || 0)) > 0;
     if (aPending && !bPending) return -1;
     if (!aPending && bPending) return 1;
 

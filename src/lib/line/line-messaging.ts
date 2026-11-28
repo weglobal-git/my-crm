@@ -178,6 +178,119 @@ export async function getLineUserProfile(
 }
 
 /**
+ * Fetches a LINE Group's summary (groupName & pictureUrl) via Messaging API (0 quota cost).
+ */
+export async function getLineGroupSummary(
+  groupId: string
+): Promise<{ groupName: string | null; pictureUrl?: string | null }> {
+  if (!groupId) return { groupName: null };
+  const res = await callLineApi(`/group/${encodeURIComponent(groupId)}/summary`, {
+    method: "GET",
+    timeoutMs: 4000,
+  });
+  if (!res.ok) return { groupName: null };
+  const data = (res.data || {}) as { groupName?: string; pictureUrl?: string };
+  return {
+    groupName: data.groupName || null,
+    pictureUrl: data.pictureUrl || null,
+  };
+}
+
+/**
+ * Fetches a LINE Group member's profile display name (0 quota cost).
+ */
+export async function getLineGroupMemberProfile(
+  groupId: string,
+  userId: string
+): Promise<{ displayName: string | null }> {
+  if (!groupId || !userId) return { displayName: null };
+  const res = await callLineApi(
+    `/group/${encodeURIComponent(groupId)}/member/${encodeURIComponent(userId)}`,
+    { method: "GET", timeoutMs: 3000 }
+  );
+  if (!res.ok) return { displayName: null };
+  const data = (res.data || {}) as { displayName?: string };
+  return { displayName: data.displayName || null };
+}
+
+/**
+ * Downloads binary content (audio / image / file) of a LINE message from api-data.line.me.
+ * Capped at maxBytes (default 8MB) to keep serverless memory predictable.
+ */
+export async function downloadLineMessageContent(
+  messageId: string,
+  maxBytes: number = 8 * 1024 * 1024
+): Promise<{ ok: boolean; buffer?: Buffer; mimeType?: string; error?: string }> {
+  const { channelAccessToken } = getLineConfig();
+  const tokenErr = getLineTokenValidationError(channelAccessToken);
+  if (tokenErr) return { ok: false, error: tokenErr };
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+
+  try {
+    const res = await fetch(
+      `https://api-data.line.me/v2/bot/message/${encodeURIComponent(messageId)}/content`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${channelAccessToken}` },
+        signal: controller.signal,
+      }
+    );
+    if (!res.ok) {
+      return { ok: false, error: `LINE Data API ${res.status}` };
+    }
+    const contentLength = Number(res.headers.get("content-length") || 0);
+    if (contentLength > maxBytes) {
+      return { ok: false, error: `File exceeds ${Math.round(maxBytes / 1024 / 1024)}MB limit` };
+    }
+    const arrayBuf = await res.arrayBuffer();
+    if (arrayBuf.byteLength > maxBytes) {
+      return { ok: false, error: `File exceeds ${Math.round(maxBytes / 1024 / 1024)}MB limit` };
+    }
+    const mimeType =
+      (res.headers.get("content-type") || "application/octet-stream").split(";")[0].trim();
+    return {
+      ok: true,
+      buffer: Buffer.from(arrayBuf),
+      mimeType,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to download LINE media",
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * Sends a text message to a LINE userId or groupId via Push API.
+ * For external customer groups, MUST ONLY be invoked after explicit human Approve confirmation.
+ */
+export async function pushLineText(
+  to: string,
+  text: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!to || !text.trim()) {
+    return { ok: false, error: "Missing recipient or text" };
+  }
+  const res = await callLineApi("/message/push", {
+    method: "POST",
+    body: {
+      to,
+      messages: [{ type: "text", text: text.trim().slice(0, 4900) }],
+    },
+  });
+  if (!res.ok) {
+    console.error("[LINE-PUSH-TEXT-ERROR]", res.error);
+    return { ok: false, error: res.error };
+  }
+  return { ok: true };
+}
+
+/**
  * Sends a Reply message using a webhook replyToken (FREE — 0 monthly push quota).
  */
 export async function replyLineText(

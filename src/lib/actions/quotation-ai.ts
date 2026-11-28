@@ -20,6 +20,8 @@ import {
   extractOrderLinesDeterministically,
   matchExtractedLineAgainstMemoryAndCatalog,
   normalizeAliasPhrase,
+  resolveQuotationAliasWriteStrategy,
+  selectRelevantQuotationAliases,
 } from "@/lib/quotation/quotation-ai-parser";
 
 aiGateway.registerAdapter("GOOGLE_GEMINI", new GoogleGeminiAdapter());
@@ -233,18 +235,23 @@ export async function parseQuotationOrderText(input: {
         })),
       }));
 
-      const learnedHints = aliases
-        .filter((a) => a.usageCount >= a.rejectCount && catalogById.has(a.productId))
-        .slice(0, 60)
-        .map((a) => {
-          const prod = catalogById.get(a.productId)!;
-          const vari = a.variantId
-            ? prod.variants.find((v) => v.id === a.variantId)
-            : null;
-          return `"${a.normalizedPhrase}" => productId=${prod.id} (${prod.name}${
-            vari ? ` / variantId=${vari.id} ${vari.formula}` : ""
-          })`;
-        });
+      const relevantAliases = selectRelevantQuotationAliases({
+        aliases,
+        rawText: boundedText,
+        companyId,
+        validProductIds: new Set(catalogById.keys()),
+        limit: 60,
+      });
+
+      const learnedHints = relevantAliases.map((a) => {
+        const prod = catalogById.get(a.productId)!;
+        const vari = a.variantId
+          ? prod.variants.find((v) => v.id === a.variantId)
+          : null;
+        return `"${a.normalizedPhrase}" => productId=${prod.id} (${prod.name}${
+          vari ? ` / variantId=${vari.id} ${vari.formula}` : ""
+        })`;
+      });
 
       const systemInstruction = `You are an expert B2B Export Order Parser for SB Interlab (Thai hair & body cosmetics manufacturer: Carebeau, Homm, Deya, Pura, Mioskin, Beauty Nature).
 Extract every order line from casual Thai, English, or mixed chat messages (LINE / WhatsApp / Email) into clean JSON items.
@@ -290,7 +297,7 @@ Rules:
       } catch {
         aiRes = await adapter.generateStructured<GeminiParsedResponse>({
           providerKey: "GOOGLE_GEMINI",
-          modelId: "gemini-2.0-flash",
+          modelId: "gemini-2.5-flash-lite",
           secretKey: apiKey,
           systemInstruction,
           prompt,
@@ -419,13 +426,47 @@ export async function saveQuotationProductAliases(
     const resolvedVariantId =
       entry.variantId && validVariants.has(entry.variantId) ? entry.variantId : null;
 
-    const scopeKey =
-      entry.scope === "CUSTOMER" && entry.companyId ? entry.companyId : "GLOBAL";
-    const resolvedCompanyId = scopeKey === "GLOBAL" ? null : scopeKey;
+    const existingGlobal =
+      entry.scope === "GLOBAL"
+        ? await prisma.quotationProductAlias.findUnique({
+            where: {
+              scopeKey_normalizedPhrase: {
+                scopeKey: "GLOBAL",
+                normalizedPhrase: phrase,
+              },
+            },
+            select: { id: true, productId: true, variantId: true, usageCount: true },
+          })
+        : null;
+
+    const writeStrategy = resolveQuotationAliasWriteStrategy({
+      requestedScope: entry.scope,
+      companyId: entry.companyId,
+      nextProductId: entry.productId,
+      nextVariantId: resolvedVariantId,
+      existingGlobalAlias: existingGlobal,
+    });
+
+    const scopeKey = writeStrategy.targetScopeKey;
+    const resolvedCompanyId = writeStrategy.targetCompanyId;
     const rawTrimmed = (entry.rawPhrase || phrase).trim().slice(0, 120);
 
-    // Self-correction: if the user rejected an older alias pointing to a different product/variant, demote it
-    if (entry.previousAliasId) {
+    const existing = await prisma.quotationProductAlias.findUnique({
+      where: {
+        scopeKey_normalizedPhrase: {
+          scopeKey,
+          normalizedPhrase: phrase,
+        },
+      },
+    });
+
+    // Self-correction: if the user rejected a different older alias row, demote it
+    // (Skip demoting when redirected to CUSTOMER override so trusted GLOBAL alias stays intact for other customers)
+    if (
+      entry.previousAliasId &&
+      !writeStrategy.redirectedToCustomerOverride &&
+      entry.previousAliasId !== existing?.id
+    ) {
       const prev = await prisma.quotationProductAlias.findUnique({
         where: { id: entry.previousAliasId },
         select: { id: true, productId: true, variantId: true },
@@ -442,22 +483,15 @@ export async function saveQuotationProductAliases(
       }
     }
 
-    const existing = await prisma.quotationProductAlias.findUnique({
-      where: {
-        scopeKey_normalizedPhrase: {
-          scopeKey,
-          normalizedPhrase: phrase,
-        },
-      },
-    });
-
     if (existing) {
       const prevExamples = parseRawExamples(existing.rawExamples);
-      const nextExamples = prevExamples.includes(rawTrimmed)
-        ? prevExamples
-        : [rawTrimmed, ...prevExamples].slice(0, 5);
       const isSameMapping =
         existing.productId === entry.productId && existing.variantId === resolvedVariantId;
+      const nextExamples = isSameMapping
+        ? prevExamples.includes(rawTrimmed)
+          ? prevExamples
+          : [rawTrimmed, ...prevExamples].slice(0, 5)
+        : [rawTrimmed];
 
       await prisma.quotationProductAlias.update({
         where: { id: existing.id },
@@ -466,7 +500,8 @@ export async function saveQuotationProductAliases(
           variantId: resolvedVariantId,
           defaultUnitType: entry.defaultUnitType || existing.defaultUnitType,
           rawExamples: nextExamples as unknown as Prisma.InputJsonValue,
-          usageCount: isSameMapping ? existing.usageCount + 1 : Math.max(1, existing.usageCount),
+          // Never inherit the old product's trust score when overwriting to a different product
+          usageCount: isSameMapping ? existing.usageCount + 1 : 1,
           rejectCount: isSameMapping ? existing.rejectCount : 0,
           lastUsedAt: now,
         },

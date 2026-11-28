@@ -44,7 +44,7 @@ test('snapToWorkingWindowStart keeps working-hour timestamps and snaps off-hours
   assert.equal(snappedWed.hours, 8);
 });
 
-test('pickNaturalAutoAckOffsetSeconds stays within 8m30s–12m45s and avoids exact :00 round minutes', () => {
+test('pickNaturalAutoAckOffsetSeconds stays within 25m–42m and avoids exact :00 round minutes', () => {
   for (let i = 0; i <= 20; i++) {
     for (let j = 0; j <= 20; j++) {
       const sec = pickNaturalAutoAckOffsetSeconds(i / 20, j / 20);
@@ -57,8 +57,8 @@ test('pickNaturalAutoAckOffsetSeconds stays within 8m30s–12m45s and avoids exa
   }
 });
 
-test('computeSaleReadySlaSchedule strictly honors 15 working minutes and wraps cleanly across 17:00 boundary', () => {
-  // Normal workday 14:00 -> deadline 14:15, auto-ack between 14:08:30 and 14:12:45
+test('computeSaleReadySlaSchedule strictly honors 60 working minutes and wraps cleanly across 17:00 boundary', () => {
+  // Normal workday 14:00 -> deadline 15:00, auto-ack between 14:25 and 14:42
   const start = createBangkokDate(2026, 10, 30, 14, 0, 0);
   const sched = computeSaleReadySlaSchedule(start, new Set(), new Set(), [0.5, 0.5]);
   assert.equal(sched.slaStartedAt.getTime(), start.getTime());
@@ -69,61 +69,66 @@ test('computeSaleReadySlaSchedule strictly honors 15 working minutes and wraps c
   assert.ok(sched.scheduledAutoAckAt.getTime() > sched.slaStartedAt.getTime());
   assert.ok(sched.scheduledAutoAckAt.getTime() < sched.slaDeadlineAt.getTime());
 
-  // Near end of day 16:55 -> 5 working mins left today + 10 working mins tomorrow morning = 08:10 next day
-  const nearEnd = createBangkokDate(2026, 10, 30, 16, 55, 0);
+  // Near end of day 16:45 -> 15 working mins left today + 45 working mins tomorrow morning = 08:45 next day
+  const nearEnd = createBangkokDate(2026, 10, 30, 16, 45, 0);
   const wrapSched = computeSaleReadySlaSchedule(nearEnd, new Set(), new Set(), [0.5, 0.5]);
   const deadlineParts = toBangkokDateParts(wrapSched.slaDeadlineAt);
   const autoParts = toBangkokDateParts(wrapSched.scheduledAutoAckAt);
   assert.equal(deadlineParts.month, 11); // Dec 1
   assert.equal(deadlineParts.date, 1);
   assert.equal(deadlineParts.hours, 8);
-  assert.equal(deadlineParts.minutes, 10);
+  assert.equal(deadlineParts.minutes, 45);
   assert.equal(autoParts.month, 11);
   assert.equal(autoParts.date, 1);
   assert.equal(autoParts.hours, 8);
-  assert.ok(autoParts.minutes >= 3 && autoParts.minutes <= 8);
+  assert.ok(autoParts.minutes >= 10 && autoParts.minutes <= 27);
 });
 
-test('buildCustomerLoadingChatMessage produces warm chat English without internal IDs and soft 15-day storage wording', () => {
-  const readyDate = createBangkokDate(2026, 10, 30, 0, 0, 0);
+test('buildCustomerLoadingChatMessage and buildSaleReadyActivityNote match exact English customer & activity templates', () => {
+  const readyDate = createBangkokDate(2026, 10, 25, 0, 0, 0);
   const freeUntil = computeFreeStorageUntilDate(readyDate);
   const msg = buildCustomerLoadingChatMessage({
-    companyName: 'Auday',
+    companyName: 'Ahmed Hamood',
     confirmedReadyDate: readyDate,
     freeStorageUntilDate: freeUntil,
   });
 
-  assert.match(msg, /Hi Auday/);
-  assert.match(msg, /30 Nov 2026/);
-  assert.match(msg, /15 Dec 2026/);
-  assert.match(msg, /15 days/i);
-  assert.match(msg, /warehouse is currently quite tight on space/i);
-  assert.match(msg, /reply to confirm your preferred loading date/i);
+  assert.match(msg, /^Hi Ahmed Hamood 😊/);
+  assert.match(msg, /📦 Order Ready Date: 25 November 2026/);
+  assert.match(msg, /Kindly arrange loading within 15 days from the date your goods are ready at our warehouse\./);
+  assert.match(msg, /transfer your goods to an external warehouse due to our limited storage capacity\./);
+  assert.match(msg, /send us the booking confirmation document as soon as possible/);
+  assert.doesNotMatch(msg, /Please reply "Acknowledged"/);
+  assert.match(msg, /Thank you for your kind understanding and cooperation\. 🙏$/);
   assert.doesNotMatch(msg, /Reserve ID/i);
   assert.doesNotMatch(msg, /Card Title/i);
 
   const note = buildSaleReadyActivityNote({
     confirmedReadyDate: readyDate,
     freeStorageUntilDate: freeUntil,
-    companyName: 'Auday',
+    companyName: 'Ahmed Hamood',
     codeName: 'ABC1234',
   });
-  assert.match(note, /30 Nov 2026/);
-  assert.match(note, /15 Dec 2026/);
-  assert.match(note, /ABC1234/);
-  assert.match(note, /Auday/);
+  assert.equal(
+    note,
+    'แจ้งลูกค้าเกี่ยวกับวันที่สินค้าพร้อมโหลดเรียบร้อยแล้ว (📦 Order Ready Date: 25 November 2026) และขอให้ลูกค้าทำการยืนยันวันที่จะโหลดด่วนที่สุด'
+  );
 });
 
-test('Global Sale Ready SLA Popup, Cron route, and Production Board badge are wired cleanly', async () => {
+test('Global Sale Ready SLA Popup, Cron route, Production Board badge, and Stage 4 quick loading date are wired cleanly', async () => {
   const { readFileSync } = await import('node:fs');
   const headerSrc = readFileSync(new URL('../../components/layout/Header.tsx', import.meta.url), 'utf8');
   const progressActionSrc = readFileSync(new URL('../actions/progress-flow.ts', import.meta.url), 'utf8');
+  const progressTabSrc = readFileSync(new URL('../../components/pipeline/DealProgressTab.tsx', import.meta.url), 'utf8');
   const pipelineViewSrc = readFileSync(new URL('../../components/pipeline/PipelineView.tsx', import.meta.url), 'utf8');
   const cronSrc = readFileSync(new URL('../../app/api/cron/sale-ready-sla/route.ts', import.meta.url), 'utf8');
 
   assert.match(headerSrc, /GlobalFactoryReadyAlertStack/);
   assert.match(headerSrc, /sale-ready-alert/);
   assert.match(progressActionSrc, /createAndDispatchSaleReadyAckAlert/);
+  assert.match(progressActionSrc, /case "SET_CONFIRMED_LOADING_DATE":/);
+  assert.match(progressTabSrc, /SET_CONFIRMED_LOADING_DATE/);
+  assert.match(progressTabSrc, /\+ ระบุวันโหลด/);
   assert.match(pipelineViewSrc, /opsPendingCount/);
   assert.match(cronSrc, /reconcileDueSaleReadyAckAlerts/);
 });

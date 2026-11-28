@@ -1133,3 +1133,125 @@ export function matchExtractedLineAgainstMemoryAndCatalog(params: {
     candidates: topCandidates,
   };
 }
+
+export const QUOTATION_GLOBAL_ALIAS_PROTECTION_MIN_USAGE = 3;
+
+/**
+ * Selects the top relevant learned aliases to pass into Gemini's prompt (cap 60):
+ * prioritizes aliases matching tokens/substrings in the pasted order text AND
+ * customer-specific aliases before falling back to top-used global aliases.
+ */
+export function selectRelevantQuotationAliases(params: {
+  aliases: AiAliasMemoryEntry[];
+  rawText: string;
+  companyId?: string | null;
+  validProductIds: Set<string>;
+  limit?: number;
+}): AiAliasMemoryEntry[] {
+  const limit = params.limit ?? 60;
+  const normalizedOrderText = normalizeAliasPhrase(params.rawText);
+  const orderTokens = new Set(
+    normalizedOrderText
+      .split(/\s+/)
+      .filter((tok) => tok.length >= 2)
+  );
+
+  const scored = params.aliases
+    .filter((a) => a.usageCount >= a.rejectCount && params.validProductIds.has(a.productId))
+    .map((alias) => {
+      let score = Math.min(25, Math.max(0, alias.usageCount - alias.rejectCount));
+
+      if (params.companyId && alias.scopeKey === params.companyId) {
+        score += 45;
+      }
+
+      if (alias.normalizedPhrase && normalizedOrderText.includes(alias.normalizedPhrase)) {
+        score += 120;
+      } else {
+        const aliasTokens = alias.normalizedPhrase
+          .split(/\s+/)
+          .filter((tok) => tok.length >= 2);
+        if (aliasTokens.length > 0 && orderTokens.size > 0) {
+          let overlap = 0;
+          for (const tok of aliasTokens) {
+            if (orderTokens.has(tok) || normalizedOrderText.includes(tok)) {
+              overlap += 1;
+            }
+          }
+          if (overlap > 0) {
+            score += Math.round((overlap / aliasTokens.length) * 70);
+          }
+        }
+      }
+
+      return { alias, score };
+    });
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return b.alias.usageCount - a.alias.usageCount;
+  });
+
+  return scored.slice(0, limit).map((s) => s.alias);
+}
+
+export interface AliasWriteStrategyDecision {
+  targetScopeKey: string;
+  targetCompanyId: string | null;
+  redirectedToCustomerOverride: boolean;
+  resetUsageCountOnOverwrite: boolean;
+}
+
+/**
+ * Prevents a single customer-specific correction from silently corrupting a high-trust
+ * company-wide GLOBAL alias (usageCount >= 3) or inheriting the old product's trust score.
+ */
+export function resolveQuotationAliasWriteStrategy(params: {
+  requestedScope: "GLOBAL" | "CUSTOMER";
+  companyId?: string | null;
+  nextProductId: string;
+  nextVariantId: string | null;
+  existingGlobalAlias?: {
+    productId: string;
+    variantId: string | null;
+    usageCount: number;
+  } | null;
+}): AliasWriteStrategyDecision {
+  if (params.requestedScope === "CUSTOMER" && params.companyId) {
+    return {
+      targetScopeKey: params.companyId,
+      targetCompanyId: params.companyId,
+      redirectedToCustomerOverride: false,
+      resetUsageCountOnOverwrite: true,
+    };
+  }
+
+  const existing = params.existingGlobalAlias;
+  const isDifferentMapping = Boolean(
+    existing &&
+      (existing.productId !== params.nextProductId ||
+        existing.variantId !== params.nextVariantId)
+  );
+
+  // Protect high-trust GLOBAL alias when editing inside a specific customer's deal/quote
+  if (
+    isDifferentMapping &&
+    existing &&
+    existing.usageCount >= QUOTATION_GLOBAL_ALIAS_PROTECTION_MIN_USAGE &&
+    params.companyId
+  ) {
+    return {
+      targetScopeKey: params.companyId,
+      targetCompanyId: params.companyId,
+      redirectedToCustomerOverride: true,
+      resetUsageCountOnOverwrite: true,
+    };
+  }
+
+  return {
+    targetScopeKey: "GLOBAL",
+    targetCompanyId: null,
+    redirectedToCustomerOverride: false,
+    resetUsageCountOnOverwrite: true,
+  };
+}

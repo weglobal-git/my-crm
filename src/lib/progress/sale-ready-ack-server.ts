@@ -3,7 +3,11 @@ import "server-only";
 import type { ProgressStepStatus, SaleReadyAckAlert } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { safePusherTrigger } from "@/lib/pusher-server";
-import { notifyPrivatePipelineUpdate } from "@/lib/pipeline-security";
+import {
+  notifyPrivatePipelineUpdate,
+  type PipelineActor,
+} from "@/lib/pipeline-security";
+import { addActivityLogForActor } from "@/lib/pipeline-activity-service";
 import {
   getCompanyHolidaysAction,
   getUserLeavesAction,
@@ -20,6 +24,7 @@ import {
   type ProgressStepData,
 } from "@/lib/progress/flow-types";
 import {
+  buildSaleReadyActivityNote,
   computeFreeStorageUntilDate,
   computeSaleReadySlaSchedule,
   type SaleReadyAckAlertDTO,
@@ -246,6 +251,8 @@ export async function executeSaleReadyAlertAcknowledge(params: {
   mode: "MANUAL" | "AUTO";
   actorId?: string;
   now?: Date;
+  alsoLogActivity?: boolean;
+  alsoDismiss?: boolean;
 }): Promise<{
   claimed: boolean;
   alert: SaleReadyAckAlertDTO | null;
@@ -253,6 +260,8 @@ export async function executeSaleReadyAlertAcknowledge(params: {
   const now = params.now ?? new Date();
   const targetStatus: SaleReadyAckAlertStatus =
     params.mode === "MANUAL" ? "MANUAL_ACK" : "AUTO_ACK";
+  const shouldLogActivity = params.alsoLogActivity ?? true;
+  const shouldDismiss = params.alsoDismiss ?? params.mode === "MANUAL";
 
   const holidays = await getCompanyHolidaysAction();
   const holidaySet = new Set(holidays);
@@ -262,10 +271,10 @@ export async function executeSaleReadyAlertAcknowledge(params: {
       where: { id: params.alertId },
     });
     if (!existing) {
-      return { claimed: false, alertRow: null, broadcast: null };
+      return { claimed: false, alertRow: null, broadcast: null, completerUserId: null };
     }
     if (existing.status !== "PENDING") {
-      return { claimed: false, alertRow: existing, broadcast: null };
+      return { claimed: false, alertRow: existing, broadcast: null, completerUserId: null };
     }
 
     // Atomic conditional claim (Compare-And-Swap)
@@ -274,13 +283,15 @@ export async function executeSaleReadyAlertAcknowledge(params: {
       data: {
         status: targetStatus,
         acknowledgedAt: now,
+        ...(params.mode === "MANUAL" ? { copiedMessageAt: now } : {}),
+        ...(shouldDismiss ? { dismissedAt: now } : {}),
       },
     });
     if (claimRes.count === 0) {
       const current = await tx.saleReadyAckAlert.findUnique({
         where: { id: existing.id },
       });
-      return { claimed: false, alertRow: current, broadcast: null };
+      return { claimed: false, alertRow: current, broadcast: null, completerUserId: null };
     }
 
     const opp = await tx.opportunity.findUnique({
@@ -404,7 +415,7 @@ export async function executeSaleReadyAlertAcknowledge(params: {
               userId: completerUserId,
               actorDeptGroup: "EXPORT",
               actionType: "SALE_READY_ACK",
-              content: `รับทราบวันสินค้าพร้อมเข้าคลังแล้ว`,
+              content: `Acknowledged confirmed order ready date.`,
             },
           });
         }
@@ -492,19 +503,71 @@ export async function executeSaleReadyAlertAcknowledge(params: {
       claimed: true,
       alertRow: updatedAlert,
       broadcast: broadcastPayload,
+      completerUserId,
     };
   });
 
   if (txResult.claimed && txResult.alertRow) {
-    const dto = serializeSaleReadyAckAlert(txResult.alertRow);
-    safePusherTrigger(
-      `private-user-${txResult.alertRow.ownerId}`,
-      "sale-ready-alert-updated",
-      dto
-    );
+    let finalRow = txResult.alertRow;
+
+    // Step 2 of 3-in-1 Acknowledged: automatically log full customer message to Deal Activity
+    if (shouldLogActivity && !finalRow.activityLoggedAt && txResult.completerUserId) {
+      try {
+        const actorUser = await prisma.user.findUnique({
+          where: { id: txResult.completerUserId },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            role: true,
+            departments: { select: { id: true, name: true } },
+          },
+        });
+        if (actorUser) {
+          const pipelineActor: PipelineActor = {
+            id: actorUser.id,
+            name: actorUser.name,
+            role: actorUser.role,
+            departmentIds: actorUser.departments.map((d) => d.id),
+            departments: actorUser.departments.map((d) => d.name),
+          };
+          const content = buildSaleReadyActivityNote({
+            confirmedReadyDate: finalRow.confirmedReadyDate,
+            freeStorageUntilDate: finalRow.freeStorageUntilDate,
+            companyName: finalRow.companyName,
+            codeName: finalRow.codeName,
+          });
+          await addActivityLogForActor(pipelineActor, {
+            opportunityId: finalRow.opportunityId,
+            content,
+          });
+          finalRow = await prisma.saleReadyAckAlert.update({
+            where: { id: finalRow.id },
+            data: { activityLoggedAt: now },
+          });
+        }
+      } catch (err) {
+        console.error("[SALE-READY-ACK-ACTIVITY-LOG-ERROR]", err);
+      }
+    }
+
+    const dto = serializeSaleReadyAckAlert(finalRow);
+    if (shouldDismiss) {
+      safePusherTrigger(
+        `private-user-${finalRow.ownerId}`,
+        "sale-ready-alert-dismissed",
+        { id: finalRow.id, opportunityId: finalRow.opportunityId }
+      );
+    } else {
+      safePusherTrigger(
+        `private-user-${finalRow.ownerId}`,
+        "sale-ready-alert-updated",
+        dto
+      );
+    }
     if (txResult.broadcast) {
       void notifyPrivatePipelineUpdate(
-        txResult.alertRow.opportunityId,
+        finalRow.opportunityId,
         txResult.broadcast
       );
     }

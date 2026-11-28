@@ -468,3 +468,295 @@ export function buildTestLineFlexMessage(
     ctaUri: `${cleanBase}/pipeline`,
   });
 }
+
+export interface AiActionPlanFlexInput {
+  planId: string;
+  opportunityId: string;
+  dealTopic: string;
+  companyName?: string | null;
+  channelLabel: string;
+  headline: string;
+  customerPreview?: string | null;
+  stepPreviews: Array<{ label: string; text: string }>;
+  isUnclaimedAiLead?: boolean;
+  appBaseUrl: string;
+}
+
+export interface ParsedAiPlanPostback {
+  action: "approve" | "cancel";
+  planId: string;
+}
+
+/**
+ * Parses a LINE Postback `data` payload from the 1-Click AI Action Plan Flex card.
+ * Format: `ai_plan_action=approve&planId=<cuid>` or `ai_plan_action=cancel&planId=<cuid>`
+ */
+export function parseAiPlanLinePostback(
+  data: string | null | undefined
+): ParsedAiPlanPostback | null {
+  if (!data) return null;
+  const params = new URLSearchParams(data.trim());
+  const action = params.get("ai_plan_action");
+  const planId = (params.get("planId") || "").trim();
+  if ((action !== "approve" && action !== "cancel") || !planId || planId.length > 64) {
+    return null;
+  }
+  return { action, planId };
+}
+
+/**
+ * Builds a minimal, executive LINE Flex Message with Mobile 1-Click Approve / Cancel buttons
+ * so salespeople can confirm AI customer replies & CRM updates in 1 tap from their phone.
+ */
+export function buildAiActionPlanFlexMessage(
+  input: AiActionPlanFlexInput
+): LineFlexPayload {
+  const cleanBase = input.appBaseUrl.trim().replace(/\/+$/, "");
+  const dealUrl = `${cleanBase}/pipeline?dealId=${encodeURIComponent(input.opportunityId)}&tab=activity`;
+
+  const bodyContents: Record<string, unknown>[] = [
+    {
+      type: "box",
+      layout: "horizontal",
+      alignItems: "center",
+      contents: [
+        {
+          type: "text",
+          text: "SB INTERLAB · AI AGENT",
+          size: "xxs",
+          weight: "bold",
+          color: "#E11D48",
+          flex: 1,
+        },
+        {
+          type: "box",
+          layout: "vertical",
+          backgroundColor: "#FFF1F2",
+          cornerRadius: "99px",
+          paddingTop: "3px",
+          paddingBottom: "3px",
+          paddingStart: "9px",
+          paddingEnd: "9px",
+          flex: 0,
+          contents: [
+            {
+              type: "text",
+              text: capText(input.channelLabel, 24),
+              size: "xxs",
+              weight: "bold",
+              color: "#BE123C",
+            },
+          ],
+        },
+      ],
+    },
+    {
+      type: "text",
+      text: capText(input.dealTopic, 80),
+      weight: "bold",
+      size: "md",
+      color: "#0F172A",
+      wrap: true,
+      margin: "md",
+    },
+    ...(input.companyName
+      ? [
+          {
+            type: "text",
+            text: capText(input.companyName, 80),
+            size: "xs",
+            color: "#64748B",
+            wrap: true,
+            margin: "xs",
+          },
+        ]
+      : []),
+    ...(input.isUnclaimedAiLead
+      ? [
+          {
+            type: "text",
+            text: "การ์ดใหม่จาก AI Agent — กด Approve เพื่อรับสิทธิ์เจ้าของการ์ดทันที",
+            size: "xxs",
+            weight: "bold",
+            color: "#BE123C",
+            wrap: true,
+            margin: "sm",
+          },
+        ]
+      : []),
+    ...(input.customerPreview
+      ? [
+          {
+            type: "box",
+            layout: "vertical",
+            backgroundColor: "#F8FAFC",
+            cornerRadius: "8px",
+            paddingAll: "10px",
+            margin: "md",
+            contents: [
+              {
+                type: "text",
+                text: "ข้อความล่าสุด:",
+                size: "xxs",
+                weight: "bold",
+                color: "#64748B",
+              },
+              {
+                type: "text",
+                text: capText(input.customerPreview, 220),
+                size: "xs",
+                color: "#334155",
+                wrap: true,
+                margin: "xs",
+              },
+            ],
+          },
+        ]
+      : []),
+    {
+      type: "separator",
+      margin: "md",
+      color: "#E2E8F0",
+    },
+    {
+      type: "text",
+      text: "สิ่งที่ AI เตรียมทำให้เมื่อกด Approve:",
+      size: "xxs",
+      weight: "bold",
+      color: "#475569",
+      margin: "md",
+    },
+    ...input.stepPreviews.slice(0, 4).map((step, idx) => ({
+      type: "box",
+      layout: "vertical",
+      margin: idx === 0 ? "sm" : "xs",
+      contents: [
+        {
+          type: "text",
+          text: `• ${capText(step.label, 30)}: ${capText(step.text, 160)}`,
+          size: "xs",
+          color: "#0F172A",
+          wrap: true,
+        },
+      ],
+    })),
+  ];
+
+  const footerContents: Record<string, unknown>[] = [
+    {
+      type: "box",
+      layout: "vertical",
+      backgroundColor: "#E11D48",
+      cornerRadius: "10px",
+      paddingTop: "11px",
+      paddingBottom: "11px",
+      alignItems: "center",
+      action: {
+        type: "postback",
+        label: "Approve & ดำเนินการเลย",
+        data: `ai_plan_action=approve&planId=${input.planId}`,
+        displayText: `Approve แผนงาน: ${capText(input.dealTopic, 35)}`,
+      },
+      contents: [
+        {
+          type: "text",
+          text: "Approve & ดำเนินการเลย",
+          color: "#FFFFFF",
+          weight: "bold",
+          size: "sm",
+          align: "center",
+        },
+      ],
+    },
+    {
+      type: "box",
+      layout: "horizontal",
+      spacing: "sm",
+      margin: "sm",
+      contents: [
+        {
+          type: "box",
+          layout: "vertical",
+          flex: 1,
+          backgroundColor: "#F1F5F9",
+          cornerRadius: "8px",
+          paddingTop: "9px",
+          paddingBottom: "9px",
+          alignItems: "center",
+          action: {
+            type: "uri",
+            label: "แก้ไขใน CRM",
+            uri: dealUrl,
+          },
+          contents: [
+            {
+              type: "text",
+              text: "แก้ไขใน CRM",
+              color: "#0F172A",
+              weight: "bold",
+              size: "xs",
+              align: "center",
+            },
+          ],
+        },
+        {
+          type: "box",
+          layout: "vertical",
+          flex: 1,
+          backgroundColor: "#FFFFFF",
+          borderColor: "#CBD5E1",
+          borderWidth: "1px",
+          cornerRadius: "8px",
+          paddingTop: "9px",
+          paddingBottom: "9px",
+          alignItems: "center",
+          action: {
+            type: "postback",
+            label: "ยกเลิก",
+            data: `ai_plan_action=cancel&planId=${input.planId}`,
+            displayText: `ยกเลิกแผนงาน: ${capText(input.dealTopic, 35)}`,
+          },
+          contents: [
+            {
+              type: "text",
+              text: "ยกเลิก",
+              color: "#64748B",
+              weight: "bold",
+              size: "xs",
+              align: "center",
+            },
+          ],
+        },
+      ],
+    },
+  ];
+
+  return {
+    altText: capText(`[AI Agent] ${input.dealTopic}: ${input.headline}`, 390),
+    contents: {
+      type: "bubble",
+      size: "mega",
+      header: buildTopAccentStripe("#E11D48"),
+      body: {
+        type: "box",
+        layout: "vertical",
+        backgroundColor: "#FFFFFF",
+        paddingTop: "16px",
+        paddingBottom: "14px",
+        paddingStart: "18px",
+        paddingEnd: "18px",
+        contents: bodyContents,
+      },
+      footer: {
+        type: "box",
+        layout: "vertical",
+        backgroundColor: "#FFFFFF",
+        paddingTop: "4px",
+        paddingBottom: "16px",
+        paddingStart: "18px",
+        paddingEnd: "18px",
+        contents: footerContents,
+      },
+    },
+  };
+}

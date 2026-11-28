@@ -22,18 +22,14 @@ import { KanbanCardUI, CardDensityContext, CompanyHolidaysContext, UserLeavesCon
 import type { PipelineCardDensity } from "@/lib/pipeline-card-density-shared";
 import { useCompanyHolidays, useUserLeaves } from "@/lib/useCompanyHolidays";
 import type { UserLeaveDTO } from "@/lib/actions/holiday";
-import { getPendingAcceleratorsMap, type DealAcceleratorsState, type PendingAcceleratorInfo } from "@/lib/actions/ai-accelerator";
+import type { PendingAcceleratorInfo } from "@/lib/actions/ai-accelerator";
+import type { AgentActionPlanDTO } from "@/lib/ai-agent/types";
 import { getPendingTodosMap, type DealTodoItem } from "@/lib/actions/notes";
 import {
   getStoredPinnedDealIdsClient,
   saveStoredPinnedDealIdsClient,
   getPinnedDealsStorageKey,
 } from "@/lib/user-pinned-deals-client";
-import {
-  isPendingAcceleratorsKey,
-  setPendingBadgeCount,
-  mergePendingAccelerators,
-} from "@/lib/deal-accelerators-sync";
 import { applyNoteEventToPendingTodosMap } from "@/lib/deal-todo-sync";
 import { PipelineStage, User } from "@prisma/client";
 import dynamic from "next/dynamic";
@@ -70,8 +66,10 @@ type PipelineUpdateEvent = {
   noteId?: string;
   note?: DealTodoItem;
   deal?: OpportunityWithRelations;
-  state?: DealAcceleratorsState;
-  pendingCount?: number;
+  plan?: AgentActionPlanDTO | null;
+  hasPendingAiPlan?: boolean;
+  aiEnabled?: boolean;
+  aiRiskLevel?: string | null;
   revision?: number;
   mutationId?: string;
   message?: DealTeamChatMessageDTO;
@@ -163,6 +161,7 @@ interface KanbanBoardProps {
   hasValueFilter?: boolean;
   hasRedFilter?: boolean;
   hasYellowFilter?: boolean;
+  hasAiPendingFilter?: boolean;
   cardDensity?: PipelineCardDensity;
   onOwnerFilterChange?: (ownerId: string) => void;
   onSearchChange?: (query: string) => void;
@@ -170,6 +169,7 @@ interface KanbanBoardProps {
     total: number;
     red: number;
     yellow: number;
+    aiPending?: number;
     revenue?: number;
     opsPendingCount?: number;
   }) => void;
@@ -197,6 +197,7 @@ export function KanbanBoard({
   hasValueFilter = false,
   hasRedFilter = false,
   hasYellowFilter = false,
+  hasAiPendingFilter = false,
   cardDensity = 'compact',
   onOwnerFilterChange,
   onSearchChange,
@@ -265,40 +266,9 @@ export function KanbanBoard({
     allDealIdsRef.current = allDealIds;
   }, [allDealIds]);
 
-  const { data: rawPendingAcceleratorsMap, mutate: mutatePendingAccelerators } = useSWR(
-    'pending-accelerators',
-    () => getPendingAcceleratorsMap(allDealIdsRef.current),
-    { 
-      fallbackData: initialPendingAccelerators,
-      revalidateOnMount: !initialPendingAccelerators,
-      revalidateOnFocus: false, 
-      dedupingInterval: 10_000 
-    }
-  );
-  const pendingAcceleratorsMap = rawPendingAcceleratorsMap || initialPendingAccelerators || EMPTY_PENDING_ACCELERATORS;
-
-  // Seed tracked IDs with initial allDealIds when SWR already fetches allDealIds on mount
-  // so getPendingAcceleratorsMap and getPendingTodosMap fire ONCE instead of TWICE on load!
-  const trackedDealIdsRef = useRef<Set<string>>(
-    new Set(initialPendingAccelerators ? Object.keys(initialPendingAccelerators) : allDealIds)
-  );
-  useEffect(() => {
-    const missingIds = allDealIds.filter(id => !trackedDealIdsRef.current.has(id));
-    if (missingIds.length > 0) {
-      missingIds.forEach(id => trackedDealIdsRef.current.add(id));
-      getPendingAcceleratorsMap(missingIds).then(newMap => {
-        if (newMap && Object.keys(newMap).length > 0) {
-          void mutatePendingAccelerators(
-            (prev: Record<string, PendingAcceleratorInfo> | undefined) =>
-              mergePendingAccelerators(prev, newMap),
-            false
-          );
-        }
-      }).catch(err => {
-        console.warn('[KanbanBoard] Failed to fetch missing pending accelerators:', err);
-      });
-    }
-  }, [allDealIds, mutatePendingAccelerators]);
+  // Manager Call retired in Slice 1; AI Pending state travels directly on Opportunity.hasPendingAiPlan
+  void initialPendingAccelerators;
+  const pendingAcceleratorsMap = EMPTY_PENDING_ACCELERATORS;
 
   const { data: rawPendingTodosMap, mutate: mutatePendingTodos } = useSWR(
     ['pipeline-pending-todos', tab],
@@ -578,26 +548,37 @@ export function KanbanBoard({
   const [deals, setDeals] = useState<Record<string, OpportunityWithRelations[]>>(groupedDeals);
 
   const displayDeals = useMemo(() => {
-    if (!hasRedFilter && !hasYellowFilter) return deals;
+    if (!hasRedFilter && !hasYellowFilter && !hasAiPendingFilter) return deals;
     const filtered: Record<string, OpportunityWithRelations[]> = {};
     for (const stageId in deals) {
       filtered[stageId] = (deals[stageId] || []).filter(deal => {
+        if (hasAiPendingFilter) {
+          const isAiAlert = Boolean(
+            deal.hasPendingAiPlan ||
+              deal.aiRiskLevel === 'WARNING' ||
+              deal.aiRiskLevel === 'CRITICAL'
+          );
+          if (!isAiAlert) return false;
+          if (!hasRedFilter && !hasYellowFilter) return true;
+        }
         const cached = cardTimingMap.get(deal.id);
         const isRed = cached ? cached.isRed : checkIsRedCard(deal, holidaysSet, leavesByUser);
         const isYellow = cached ? cached.isYellow : checkIsYellowCard(deal, holidaysSet, leavesByUser);
         if (hasRedFilter && hasYellowFilter) return isRed || isYellow;
         if (hasRedFilter) return isRed;
-        return isYellow;
+        if (hasYellowFilter) return isYellow;
+        return true;
       });
     }
     return filtered;
-  }, [deals, hasRedFilter, hasYellowFilter, cardTimingMap, holidaysSet, leavesByUser]);
+  }, [deals, hasRedFilter, hasYellowFilter, hasAiPendingFilter, cardTimingMap, holidaysSet, leavesByUser]);
 
   const boardStats = useMemo(() => {
     const redByStage: Record<string, number> = {};
     let total = 0;
     let red = 0;
     let yellow = 0;
+    let aiPending = 0;
     let revenue = 0;
     for (const stage of initialStages) {
       const stageDeals = deals[stage.id] || [];
@@ -611,6 +592,13 @@ export function KanbanBoard({
         } else if (isYellow) {
           yellow += 1;
         }
+        if (
+          deal.hasPendingAiPlan ||
+          deal.aiRiskLevel === 'WARNING' ||
+          deal.aiRiskLevel === 'CRITICAL'
+        ) {
+          aiPending += 1;
+        }
         if (deal.value != null && Number(deal.value) > 0) {
           revenue += Number(deal.value);
         }
@@ -619,7 +607,7 @@ export function KanbanBoard({
       total += stageDeals.length;
       red += stageRed;
     }
-    return { total, red, yellow, redByStage, revenue };
+    return { total, red, yellow, aiPending, redByStage, revenue };
   }, [deals, cardTimingMap, holidaysSet, initialStages, leavesByUser]);
 
   const opsPendingCount = useMemo(() => {
@@ -650,12 +638,14 @@ export function KanbanBoard({
       total: boardStats.total,
       red: boardStats.red,
       yellow: boardStats.yellow,
+      aiPending: boardStats.aiPending,
       revenue: boardStats.revenue,
       opsPendingCount,
     });
   }, [
     boardStats.red,
     boardStats.yellow,
+    boardStats.aiPending,
     boardStats.revenue,
     boardStats.total,
     opsPendingCount,
@@ -689,12 +679,11 @@ export function KanbanBoard({
       "notes",
       "sharedMedia",
       "summary",
-      "manager-call",
     ];
     const targetTab: TabType =
       deepLinkTab && validTabs.includes(deepLinkTab as TabType)
         ? (deepLinkTab as TabType)
-        : "progress";
+        : "activity";
     setActivePanelDeal({ deal: match, tab: targetTab });
     setPanelOpen(true);
     if (typeof window !== "undefined") {
@@ -704,10 +693,6 @@ export function KanbanBoard({
       window.history.replaceState({}, "", nextUrl.toString());
     }
   }, [deepLinkDealId, deepLinkTab, rawOpportunities, initialOpportunities]);
-  const mutatePendingAcceleratorsRef = useRef(mutatePendingAccelerators);
-  useEffect(() => {
-    mutatePendingAcceleratorsRef.current = mutatePendingAccelerators;
-  }, [mutatePendingAccelerators]);
   const mutatePendingTodosRef = useRef(mutatePendingTodos);
   useEffect(() => {
     mutatePendingTodosRef.current = mutatePendingTodos;
@@ -907,48 +892,30 @@ export function KanbanBoard({
             return opp;
           })
         );
-      } else if (data?.action === 'DEAL_ACCELERATORS_UPDATED') {
+      } else if (data?.action === 'AI_ACTION_PLAN_UPDATED' && data.dealId) {
         const dealId = data.dealId;
-        const pendingCount = data.pendingCount;
-        console.log(`[KANBAN-PUSHER] Handling DEAL_ACCELERATORS_UPDATED: dealId="${dealId}", pendingCount=${pendingCount}`);
-        if (dealId) {
-          if (data.state) {
-            void globalMutate(['deal-accelerators', dealId], { success: true, data: data.state }, false);
-          } else {
-            void globalMutate(['deal-accelerators', dealId]);
-          }
-        }
-        if (dealId && typeof pendingCount === 'number') {
-          void mutatePendingAcceleratorsRef.current(
-            (prev) => {
-              const next = { ...(prev || {}) };
-              if (pendingCount === 0) {
-                delete next[dealId];
-              } else {
-                const current = next[dealId];
-                if (typeof current === 'object' && current !== null) {
-                  next[dealId] = {
-                    ...current,
-                    count: pendingCount,
-                  };
-                } else {
-                  next[dealId] = {
-                    count: pendingCount,
-                    earliestPendingAt: new Date().toISOString(),
-                  };
-                }
-              }
-              return next;
-            },
-            false
-          );
+        if (data.plan !== undefined) {
           void globalMutate(
-            isPendingAcceleratorsKey,
-            (prevMap: Record<string, { count: number; earliestPendingAt: string | null }> | undefined) =>
-              setPendingBadgeCount(prevMap, dealId, pendingCount),
+            ['deal-ai-action-plan', dealId],
+            { success: true, data: data.plan },
             false
           );
         }
+        void updatePipelineDealsCacheRef.current((source) =>
+          source.map((opp) =>
+            opp.id === dealId
+              ? {
+                  ...opp,
+                  ...(data.hasPendingAiPlan !== undefined ? { hasPendingAiPlan: data.hasPendingAiPlan } : {}),
+                  ...(data.aiEnabled !== undefined ? { aiEnabled: data.aiEnabled } : {}),
+                  ...(data.aiRiskLevel !== undefined ? { aiRiskLevel: data.aiRiskLevel } : {}),
+                }
+              : opp
+          )
+        );
+        return;
+      } else if (data?.action === 'DEAL_ACCELERATORS_UPDATED') {
+        // Legacy Manager Call event retired in Slice 1
         return;
       } else if (data?.action?.startsWith('ACTIVITY_')) {
         // Ignore activity log updates for the board, as they don't affect Kanban columns directly.

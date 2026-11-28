@@ -1,0 +1,308 @@
+'use server';
+
+import prisma from '@/lib/prisma';
+import { resolveAccessContext } from '@/lib/access/access-context';
+import { requireAnyMenuPermission } from '@/lib/access/menu-guard';
+import { requireOpportunityAccess, requirePipelineActor } from '@/lib/pipeline-security';
+import {
+  approveAiActionPlanForActor,
+  bindChannelToDealForActor,
+  cancelAiActionPlanForActor,
+  createManualAgentLearningRuleForActor,
+  deleteAgentLearningRuleForActor,
+  generateDealAiActionPlanForActor,
+  getDealChannelBindingsForDeal,
+  getPendingAiActionPlanForDeal,
+  listAgentLearningRulesForActor,
+  markAiAdviceHelpfulForActor,
+  saveAiAdviceAsTodoForActor,
+  toggleOpportunityAiEnabledForActor,
+  unbindChannelFromDealForActor,
+  updateAgentLearningRuleFlagsForActor,
+} from '@/lib/ai-agent/service';
+import {
+  consolidateAgentLearningMemory,
+  reviewProposedAgentLearningRuleForActor,
+} from '@/lib/ai-agent/memory-consolidator';
+import type {
+  AgentActionPlanDTO,
+  AgentLearningRuleDTO,
+  AgentStepDecisionInput,
+  AiCancelReasonTag,
+  AiChannelPlatform,
+  AiLearningRuleCategory,
+  AiMemoryConsolidationResult,
+  DealChannelBindingsResponse,
+} from '@/lib/ai-agent/types';
+
+export async function toggleOpportunityAiEnabled(dealId: string, enabled: boolean) {
+  const context = await resolveAccessContext();
+  const { actor } = await requireOpportunityAccess(dealId, {
+    context,
+    capability: 'deal:toggle_ai',
+  });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+  return toggleOpportunityAiEnabledForActor(actor, dealId, Boolean(enabled));
+}
+
+export async function getDealPendingAiActionPlan(
+  dealId: string
+): Promise<{ success: boolean; data?: AgentActionPlanDTO | null; error?: string }> {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(dealId, {
+      context,
+      capability: 'deal:view',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    const plan = await getPendingAiActionPlanForDeal(dealId);
+    return { success: true, data: plan };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to load AI Action Plan';
+    return { success: false, error: msg };
+  }
+}
+
+export async function generateDealAiActionPlan(
+  dealId: string,
+  options?: { pastedChatText?: string; channelHint?: AiChannelPlatform }
+): Promise<{ success: boolean; data?: AgentActionPlanDTO; error?: string }> {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(dealId, {
+      context,
+      capability: 'deal:decide_ai_plan',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    const res = await generateDealAiActionPlanForActor(actor, dealId, {
+      pastedChatText: options?.pastedChatText,
+      channelHint: options?.channelHint,
+      triggerSource: options?.pastedChatText?.trim() ? 'MANUAL_CHAT_PASTE' : 'AUTO_CONTEXT_ANALYZE',
+    });
+    return { success: res.success, data: res.plan, error: res.error };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to generate AI Action Plan';
+    return { success: false, error: msg };
+  }
+}
+
+export async function getDealChannelBindings(
+  dealId: string
+): Promise<{ success: boolean; data?: DealChannelBindingsResponse; error?: string }> {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(dealId, {
+      context,
+      capability: 'deal:view',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.summary', 'pipeline.activity']);
+    const data = await getDealChannelBindingsForDeal(dealId);
+    return { success: true, data };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to load channel bindings';
+    return { success: false, error: msg };
+  }
+}
+
+export async function bindChannelToDeal(input: {
+  dealId: string;
+  platform: 'LINE_GROUP' | 'WHATSAPP_COEX' | 'EMAIL' | 'PHONE_OFFLINE';
+  threadId?: string;
+  identifier?: string;
+  displayName?: string;
+}) {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(input.dealId, {
+      context,
+      capability: 'deal:toggle_ai',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.summary', 'pipeline.activity']);
+    return bindChannelToDealForActor(actor, input);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to bind channel';
+    return { success: false, error: msg };
+  }
+}
+
+export async function unbindChannelFromDeal(dealId: string, threadId: string) {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(dealId, {
+      context,
+      capability: 'deal:toggle_ai',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.summary', 'pipeline.activity']);
+    return unbindChannelFromDealForActor(actor, dealId, threadId);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to unbind channel';
+    return { success: false, error: msg };
+  }
+}
+
+export async function approveDealAiActionPlan(input: {
+  planId: string;
+  decisions: AgentStepDecisionInput[];
+}) {
+  const planMeta = await prisma.agentActionPlan.findUnique({
+    where: { id: input.planId },
+    select: { opportunityId: true },
+  });
+  if (!planMeta) {
+    return { success: false, error: 'ไม่พบแผนงาน AI นี้' };
+  }
+
+  const context = await resolveAccessContext();
+  const { actor } = await requireOpportunityAccess(planMeta.opportunityId, {
+    context,
+    capability: 'deal:decide_ai_plan',
+  });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+
+  return approveAiActionPlanForActor(actor, input);
+}
+
+export async function cancelDealAiActionPlan(input: {
+  planId: string;
+  cancelReasonTag?: AiCancelReasonTag;
+  feedbackNote?: string;
+}) {
+  const planMeta = await prisma.agentActionPlan.findUnique({
+    where: { id: input.planId },
+    select: { opportunityId: true },
+  });
+  if (!planMeta) {
+    return { success: false, error: 'ไม่พบแผนงาน AI นี้' };
+  }
+
+  const context = await resolveAccessContext();
+  const { actor } = await requireOpportunityAccess(planMeta.opportunityId, {
+    context,
+    capability: 'deal:decide_ai_plan',
+  });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+
+  return cancelAiActionPlanForActor(actor, input);
+}
+
+export async function saveAiAdviceAsTodo(planId: string) {
+  const planMeta = await prisma.agentActionPlan.findUnique({
+    where: { id: planId },
+    select: { opportunityId: true },
+  });
+  if (!planMeta) {
+    return { success: false, error: 'ไม่พบคำแนะนำ AI นี้' };
+  }
+
+  const context = await resolveAccessContext();
+  const { actor } = await requireOpportunityAccess(planMeta.opportunityId, {
+    context,
+    capability: 'deal:decide_ai_plan',
+  });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+
+  return saveAiAdviceAsTodoForActor(actor, planId);
+}
+
+export async function markAiAdviceHelpful(planId: string) {
+  const planMeta = await prisma.agentActionPlan.findUnique({
+    where: { id: planId },
+    select: { opportunityId: true },
+  });
+  if (!planMeta) {
+    return { success: false, error: 'ไม่พบคำแนะนำ AI นี้' };
+  }
+
+  const context = await resolveAccessContext();
+  const { actor } = await requireOpportunityAccess(planMeta.opportunityId, {
+    context,
+    capability: 'deal:decide_ai_plan',
+  });
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+
+  return markAiAdviceHelpfulForActor(actor, planId);
+}
+
+export async function getAgentLearningRules(params?: {
+  companyId?: string | null;
+  search?: string;
+}): Promise<AgentLearningRuleDTO[]> {
+  const actor = await requirePipelineActor();
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+  return listAgentLearningRulesForActor(params);
+}
+
+export async function createAgentLearningRule(input: {
+  scope: 'GLOBAL' | 'COMPANY';
+  companyId?: string | null;
+  category: AiLearningRuleCategory;
+  instructionText: string;
+  isPinned?: boolean;
+}) {
+  const actor = await requirePipelineActor();
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+  if (actor.role !== 'ADMIN' && actor.role !== 'MANAGEMENT') {
+    throw new Error('Forbidden: Only Admin or Management can add Agent Memory rules.');
+  }
+  return createManualAgentLearningRuleForActor(actor, input);
+}
+
+export async function updateAgentLearningRuleFlags(
+  ruleId: string,
+  updates: { isPinned?: boolean; autoExecuteEnabled?: boolean }
+) {
+  const actor = await requirePipelineActor();
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+  return updateAgentLearningRuleFlagsForActor(actor, ruleId, updates);
+}
+
+export async function deleteAgentLearningRule(ruleId: string) {
+  const actor = await requirePipelineActor();
+  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+  return deleteAgentLearningRuleForActor(actor, ruleId);
+}
+
+export async function runAgentMemoryConsolidation(options?: {
+  companyId?: string | null;
+  force?: boolean;
+}): Promise<{ success: boolean; data?: AiMemoryConsolidationResult; error?: string }> {
+  try {
+    const actor = await requirePipelineActor();
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    if (actor.role !== 'ADMIN' && actor.role !== 'MANAGEMENT') {
+      return {
+        success: false,
+        error: 'เฉพาะ Admin หรือ Management เท่านั้นที่สั่งวิเคราะห์และจัดระเบียบความจำ AI ได้',
+      };
+    }
+    const result = await consolidateAgentLearningMemory({
+      actorId: actor.id,
+      companyId: options?.companyId ?? null,
+      force: options?.force ?? true,
+      minUnconsolidatedSignals: 1,
+    });
+    return { success: true, data: result };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'ไม่สามารถจัดระเบียบความจำ AI ได้',
+    };
+  }
+}
+
+export async function reviewProposedAgentLearningRule(input: {
+  ruleId: string;
+  decision: 'APPROVE' | 'DISMISS';
+  editedInstructionText?: string;
+}) {
+  try {
+    const actor = await requirePipelineActor();
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    return await reviewProposedAgentLearningRuleForActor(actor, input);
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'ไม่สามารถบันทึกผลการอนุมัติได้',
+    };
+  }
+}

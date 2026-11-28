@@ -123,6 +123,9 @@ async function getCachedLeaderboardDepartments(actor: PipelineActor) {
           id: true,
           name: true,
           users: {
+            where: {
+              isAiSystemUser: false,
+            },
             select: {
               id: true,
               name: true,

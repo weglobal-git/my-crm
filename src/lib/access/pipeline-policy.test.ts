@@ -32,13 +32,13 @@ test('pipeline-policy A0: buildOpportunityAccessWhere produces expected Prisma f
 
   const managerActor: PipelineActor = { id: 'mgr-1', role: 'MANAGEMENT', departments: ['Export', 'Marketing'] };
   const managerWhere = buildOpportunityAccessWhere(managerActor);
-  assert.ok(managerWhere.OR, 'Manager receives OR clause for departments');
-  assert.equal(managerWhere.OR?.length, 2);
+  assert.ok(managerWhere.OR, 'Manager receives OR clause for departments and AI intake inbox');
+  assert.equal(managerWhere.OR?.length, 3);
 
   const generalActor: PipelineActor = { id: 'user-1', role: 'GENERAL', departments: ['Export'] };
   const generalWhere = buildOpportunityAccessWhere(generalActor);
-  assert.ok(generalWhere.OR, 'General receives OR clause for owner or team members');
-  assert.equal(generalWhere.OR?.length, 2);
+  assert.ok(generalWhere.OR, 'General receives OR clause for owner, team members, and AI intake inbox');
+  assert.equal(generalWhere.OR?.length, 3);
 });
 
 test('pipeline-policy A0: evaluateOpportunityAccess - ADMIN access', () => {
