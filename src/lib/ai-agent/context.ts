@@ -9,6 +9,14 @@ import {
 } from '@/lib/business-days';
 import { evaluateCardTimingState, type KanbanCardDTO } from '@/lib/pipeline-card-dto';
 import { parseTierPrefix } from '@/lib/pipeline-update-quality';
+import {
+  formatAccountLivingProfileForPrompt,
+  formatDealWorkingMemoryForPrompt,
+  parseDealWorkingMemory,
+  sanitizeAccountLivingProfile,
+  type AccountLivingProfile,
+  type DealWorkingMemory,
+} from './memory-profile';
 import type { AiChannelPlatform } from './types';
 
 /**
@@ -248,6 +256,29 @@ export interface DealIntelligenceContext {
   hasInteractiveChatChannel: boolean;
   isPhoneOrOfflineOnly: boolean;
   detectedPhones: string[];
+  aiSummaryText: string | null;
+  dealWorkingMemory: DealWorkingMemory;
+  accountProfile: AccountLivingProfile;
+  accountProfileLastRefreshedAt: Date | null;
+  accountHistoricalDeals: Array<{
+    topic: string;
+    status: string;
+    value: number | null;
+    currency: string | null;
+  }>;
+  accountCustomPrices: Array<{
+    productName: string;
+    formula: string;
+    price: number;
+    currency: string;
+  }>;
+  siblingOpenDeals: Array<{
+    id: string;
+    topic: string;
+    type: string;
+    stageName: string | null;
+    summaryText: string | null;
+  }>;
 }
 
 /**
@@ -296,6 +327,9 @@ export async function buildDealIntelligenceContext(
               take: 5,
               select: { id: true, name: true, role: true, phone: true, email: true },
             },
+            aiProfile: {
+              select: { profileJson: true, lastRefreshedAt: true },
+            },
           },
         },
         owner: {
@@ -307,6 +341,7 @@ export async function buildDealIntelligenceContext(
           },
         },
         teamMembers: { select: { id: true, name: true } },
+        aiIntelligence: { select: { summaryText: true, openCommitmentsJson: true } },
         progressFlow: {
           select: {
             status: true,
@@ -395,26 +430,104 @@ export async function buildDealIntelligenceContext(
   if (!deal) return null;
 
   const boundThreadIds = boundThreads.map((t) => t.id);
-  const rawExternalMessages = await prisma.externalMessage.findMany({
-    where:
-      boundThreadIds.length > 0
-        ? { OR: [{ opportunityId: dealId }, { threadId: { in: boundThreadIds } }] }
-        : { opportunityId: dealId },
-    orderBy: { occurredAt: 'desc' },
-    take: 25,
-    select: {
-      id: true,
-      threadId: true,
-      senderType: true,
-      senderDisplayName: true,
-      messageType: true,
-      textContent: true,
-      transcriptOrOcr: true,
-      batchStatus: true,
-      occurredAt: true,
-      thread: { select: { platform: true } },
-    },
-  });
+  const [rawExternalMessages, rawSiblingDeals, rawAccountClosedDeals, rawAccountCustomPrices] =
+    await Promise.all([
+      prisma.externalMessage.findMany({
+        where:
+          boundThreadIds.length > 0
+            ? { OR: [{ opportunityId: dealId }, { threadId: { in: boundThreadIds } }] }
+            : { opportunityId: dealId },
+        orderBy: { occurredAt: 'desc' },
+        take: 30,
+        select: {
+          id: true,
+          threadId: true,
+          senderType: true,
+          senderDisplayName: true,
+          messageType: true,
+          textContent: true,
+          transcriptOrOcr: true,
+          batchStatus: true,
+          occurredAt: true,
+          thread: { select: { platform: true } },
+        },
+      }),
+      deal.companyId
+        ? prisma.opportunity.findMany({
+            where: {
+              companyId: deal.companyId,
+              status: 'OPEN',
+              id: { not: dealId },
+            },
+            orderBy: { updatedAt: 'desc' },
+            take: 8,
+            select: {
+              id: true,
+              topic: true,
+              type: true,
+              stage: { select: { name: true } },
+              aiIntelligence: { select: { summaryText: true } },
+            },
+          })
+        : Promise.resolve([]),
+      deal.companyId
+        ? prisma.opportunity.findMany({
+            where: {
+              companyId: deal.companyId,
+              status: { in: ['WON', 'LOST'] },
+            },
+            orderBy: { updatedAt: 'desc' },
+            take: 5,
+            select: {
+              topic: true,
+              status: true,
+              value: true,
+              currency: true,
+            },
+          })
+        : Promise.resolve([]),
+      deal.companyId
+        ? prisma.companyPrice.findMany({
+            where: { companyId: deal.companyId },
+            orderBy: { updatedAt: 'desc' },
+            take: 8,
+            select: {
+              price: true,
+              currency: true,
+              variant: {
+                select: {
+                  formula: true,
+                  product: { select: { name: true } },
+                },
+              },
+            },
+          })
+        : Promise.resolve([]),
+    ]);
+
+  const aiSummaryText = deal.aiIntelligence?.summaryText?.trim() || null;
+  const dealWorkingMemory = parseDealWorkingMemory(deal.aiIntelligence?.openCommitmentsJson);
+  const accountProfile = sanitizeAccountLivingProfile(deal.company?.aiProfile?.profileJson);
+  const accountProfileLastRefreshedAt = deal.company?.aiProfile?.lastRefreshedAt ?? null;
+  const accountHistoricalDeals = rawAccountClosedDeals.map((d) => ({
+    topic: d.topic,
+    status: d.status,
+    value: d.value,
+    currency: d.currency,
+  }));
+  const accountCustomPrices = rawAccountCustomPrices.map((cp) => ({
+    productName: cp.variant.product.name,
+    formula: cp.variant.formula || 'Standard',
+    price: cp.price,
+    currency: cp.currency,
+  }));
+  const siblingOpenDeals = rawSiblingDeals.map((s) => ({
+    id: s.id,
+    topic: s.topic,
+    type: s.type,
+    stageName: s.stage?.name ?? null,
+    summaryText: s.aiIntelligence?.summaryText?.trim() || null,
+  }));
 
   const activities = rawLogs
     .map((l) => ({
@@ -551,6 +664,13 @@ export async function buildDealIntelligenceContext(
     hasInteractiveChatChannel,
     isPhoneOrOfflineOnly,
     detectedPhones,
+    aiSummaryText,
+    dealWorkingMemory,
+    accountProfile,
+    accountProfileLastRefreshedAt,
+    accountHistoricalDeals,
+    accountCustomPrices,
+    siblingOpenDeals,
   };
 }
 
@@ -683,6 +803,9 @@ export function formatDealContextForPrompt(ctx: DealIntelligenceContext): string
           })
           .join('\n');
 
+  const accountProfileBlock = formatAccountLivingProfileForPrompt(ctx.accountProfile);
+  const dealWorkingMemoryBlock = formatDealWorkingMemoryForPrompt(ctx.dealWorkingMemory);
+
   return [
     `=== เวลาปัจจุบันและสถานะความคืบหน้า (CRITICAL TIME AWARENESS) ===`,
     `- วันนี้คือ: ${timing.todayThaiDisplay}`,
@@ -704,6 +827,38 @@ export function formatDealContextForPrompt(ctx: DealIntelligenceContext): string
       ? `- วันโหลดตู้/ส่งมอบ (Loading Date): ${formatBangkokDueDateDisplay(deal.goodsLoadingDate)}`
       : null,
     contactLines.length > 0 ? `- ข้อมูลติดต่ออ้างอิง:\n${contactLines.join('\n')}` : null,
+    accountProfileBlock
+      ? `\n=== Account Living Profile (ความจำระยะยาวของลูกค้า — ใช้ปรับโทน/ภาษาและเข้าใจบริบทลูกค้า) ===\n${accountProfileBlock}`
+      : null,
+    ctx.accountHistoricalDeals.length > 0
+      ? `\n=== ประวัติดีลเก่าของบริษัทนี้ (Account History) ===\n${ctx.accountHistoricalDeals
+          .map(
+            (d) =>
+              `- [${d.status}] ${d.topic}${d.value ? ` (${d.value.toLocaleString()} ${d.currency || 'THB'})` : ''}`
+          )
+          .join('\n')}`
+      : null,
+    ctx.accountCustomPrices.length > 0
+      ? `\n=== ราคาพิเศษที่เคยตกลงกับลูกค้ารายนี้ (Custom Account Prices) ===\n${ctx.accountCustomPrices
+          .map((cp) => `- ${cp.productName} (${cp.formula}): ${cp.price.toLocaleString()} ${cp.currency}`)
+          .join('\n')}`
+      : null,
+    dealWorkingMemoryBlock
+      ? `\n=== Deal Working State (สถานะคำถามค้างและข้อมูลที่ทีมยืนยันแล้วในการ์ดนี้) ===\n${dealWorkingMemoryBlock}`
+      : null,
+    ctx.aiSummaryText
+      ? `\n=== AI Summary ล่าสุดของการ์ดนี้ (ขอบเขตโปรเจกต์ปัจจุบัน) ===\n${ctx.aiSummaryText.slice(0, 600)}`
+      : null,
+    ctx.siblingOpenDeals.length > 0
+      ? `\n=== การ์ด/โปรเจกต์อื่นที่เปิดอยู่ของลูกค้ารายเดียวกัน (ห้ามนำแชทของโปรเจกต์อื่นมาปนลงการ์ดนี้!) ===\n${ctx.siblingOpenDeals
+          .map(
+            (s) =>
+              `- "${s.topic}" (${s.type}${s.stageName ? ` · ${s.stageName}` : ''})${
+                s.summaryText ? `: ${s.summaryText.slice(0, 140)}` : ''
+              }`
+          )
+          .join('\n')}`
+      : null,
     ``,
     `=== ช่องทางสื่อสารที่ผูกไว้กับการ์ดนี้ ===`,
     channelsText,

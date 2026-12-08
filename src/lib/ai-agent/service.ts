@@ -51,6 +51,7 @@ import {
 } from './types';
 import {
   extractPrimaryStepPayloadText,
+  isDuplicateAdviceTodo,
   isInternalTelemetryPattern,
   selectActivePlaybookRulesForPrompt,
 } from './learning-policy';
@@ -608,26 +609,93 @@ export async function unbindChannelFromDealForActor(
 }
 
 /**
- * Loads the latest PENDING AI Action Plan for a deal.
+ * Loads the latest PENDING AI Action Plan for a deal with On-Demand Lazy Synthesis:
+ * - If no new unprocessed ExternalMessages exist -> 0 Gemini calls (instant DB hit).
+ * - If new PENDING chat messages accumulated on this deal -> synthesizes & Rolling-Merges
+ *   them into 1 unified plan on card open (saving 80-90% API quota).
+ * - If new messages are pure noise -> skips cleanly while preserving any existing valid plan.
  */
 export async function getPendingAiActionPlanForDeal(
-  dealId: string
+  dealId: string,
+  actor?: PipelineActor
 ): Promise<AgentActionPlanDTO | null> {
-  const plan = await prisma.agentActionPlan.findFirst({
-    where: { opportunityId: dealId, status: 'PENDING' },
-    orderBy: { createdAt: 'desc' },
-    include: {
-      decidedBy: { select: { name: true } },
-      steps: { orderBy: { stepOrder: 'asc' } },
+  const [existingPlan, boundThreads] = await Promise.all([
+    prisma.agentActionPlan.findFirst({
+      where: { opportunityId: dealId, status: 'PENDING' },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        decidedBy: { select: { name: true } },
+        steps: { orderBy: { stepOrder: 'asc' } },
+      },
+    }),
+    prisma.channelThread.findMany({
+      where: { pinnedOpportunityId: dealId, status: 'ACTIVE' },
+      select: { id: true },
+    }),
+  ]);
+
+  const boundThreadIds = boundThreads.map((t) => t.id);
+  const pendingExtCount = await prisma.externalMessage.count({
+    where: {
+      batchStatus: 'PENDING',
+      ...(boundThreadIds.length > 0
+        ? { OR: [{ opportunityId: dealId }, { threadId: { in: boundThreadIds } }] }
+        : { opportunityId: dealId }),
     },
   });
 
-  return plan ? serializePlan(plan) : null;
+  if (pendingExtCount > 0 && actor) {
+    const synthesized = await generateDealAiActionPlanForActor(actor, dealId, {
+      triggerSource: 'ON_DEMAND_CARD_OPEN',
+    });
+    if (synthesized.success && synthesized.plan) {
+      return synthesized.plan;
+    }
+    // If new messages were pure noise or produced no new plan, preserve existing plan if present
+    if (existingPlan) {
+      return serializePlan(existingPlan);
+    }
+    await prisma.opportunity.updateMany({
+      where: { id: dealId, hasPendingAiPlan: true },
+      data: { hasPendingAiPlan: false },
+    });
+    runBackgroundJob(async () => {
+      await notifyPrivatePipelineUpdate(dealId, {
+        action: 'AI_ACTION_PLAN_UPDATED',
+        dealId,
+        hasPendingAiPlan: false,
+        plan: null,
+        actorId: actor.id,
+      }).catch(() => {});
+    });
+    return null;
+  }
+
+  if (existingPlan) {
+    return serializePlan(existingPlan);
+  }
+
+  // Self-heal stale red border if no pending plan and no unread messages exist
+  await prisma.opportunity.updateMany({
+    where: { id: dealId, hasPendingAiPlan: true },
+    data: { hasPendingAiPlan: false },
+  });
+  return null;
 }
 
 const AI_ACTION_PLAN_SCHEMA = {
   type: 'object',
   properties: {
+    shouldSkipPlan: {
+      type: 'boolean',
+      description:
+        'ส่ง true เฉพาะเมื่อแชทที่เพิ่งเข้ามาเป็นเพียงการคุยเล่น สติกเกอร์ คำทักทาย/ขอบคุณสั้นๆ หรือข้อความที่ไม่มีความคืบหน้า/คำถามเชิงธุรกิจสำหรับดีลนี้ (เพื่อให้ระบบเงียบและไม่สร้างแผนงานขยะ)',
+    },
+    skipReason: {
+      type: 'string',
+      nullable: true,
+      description: 'เหตุผลสั้นๆ เมื่อ shouldSkipPlan = true (มิฉะนั้นส่ง null)',
+    },
     summaryHeadline: {
       type: 'string',
       description: 'สรุปสั้นๆ 1 บรรทัดภาษาไทยว่าเกิดอะไรขึ้นและ AI เสนอให้ทำอะไร',
@@ -726,6 +794,8 @@ const AI_ACTION_PLAN_SCHEMA = {
 };
 
 interface GeneratedPlanLlmResponse {
+  shouldSkipPlan?: boolean;
+  skipReason?: string | null;
   summaryHeadline: string;
   confidence: number;
   riskLevel: 'NONE' | 'WARNING' | 'CRITICAL';
@@ -762,7 +832,7 @@ export async function generateDealAiActionPlanForActor(
     sourcePreviews?: AiSourcePreviewItem[];
     channelHint?: AiChannelPlatform;
   }
-): Promise<{ success: boolean; plan?: AgentActionPlanDTO; error?: string }> {
+): Promise<{ success: boolean; plan?: AgentActionPlanDTO; skippedAsNoise?: boolean; error?: string }> {
   const apiKey =
     process.env.GOOGLE_GEMINI_API_KEY ||
     process.env.GEMINI_API_KEY ||
@@ -870,15 +940,99 @@ export async function generateDealAiActionPlanForActor(
     .filter(Boolean)
     .join('\n\n');
 
-  const effectiveSourceMessageIds =
-    options?.sourceMessageIds && options.sourceMessageIds.length > 0
-      ? options.sourceMessageIds
-      : pendingExtMessages.map((m) => m.id);
+  // Rolling Merge: if an unapproved PENDING plan already exists on this deal,
+  // carry forward its sourceMessageIds so earlier unapproved topics are NEVER lost
+  // when the customer changes topic or follows up over multiple days before approval.
+  const existingPendingPlan = await prisma.agentActionPlan.findFirst({
+    where: { opportunityId: dealId, status: 'PENDING' },
+    orderBy: { createdAt: 'desc' },
+    select: {
+      id: true,
+      sourceMessageIds: true,
+      summaryHeadline: true,
+      createdAt: true,
+    },
+  });
+
+  const priorUnapprovedIds = (existingPendingPlan?.sourceMessageIds || []).filter(Boolean);
+  const priorUnapprovedRows =
+    priorUnapprovedIds.length > 0
+      ? await prisma.externalMessage.findMany({
+          where: { id: { in: priorUnapprovedIds } },
+          orderBy: { occurredAt: 'asc' },
+          take: 25,
+          select: {
+            id: true,
+            threadId: true,
+            senderType: true,
+            senderDisplayName: true,
+            textContent: true,
+            transcriptOrOcr: true,
+            occurredAt: true,
+            thread: { select: { platform: true } },
+          },
+        })
+      : [];
+
+  const mergedById = new Map<
+    string,
+    {
+      id: string;
+      threadId: string;
+      platform: AiChannelPlatform;
+      senderType: string;
+      senderDisplayName: string | null;
+      textContent: string | null;
+      transcriptOrOcr: string | null;
+      occurredAt: Date;
+    }
+  >();
+
+  for (const row of priorUnapprovedRows) {
+    mergedById.set(row.id, {
+      id: row.id,
+      threadId: row.threadId,
+      platform: row.thread.platform as AiChannelPlatform,
+      senderType: row.senderType,
+      senderDisplayName: row.senderDisplayName,
+      textContent: row.textContent,
+      transcriptOrOcr: row.transcriptOrOcr,
+      occurredAt: row.occurredAt,
+    });
+  }
+  for (const m of pendingExtMessages) {
+    mergedById.set(m.id, {
+      id: m.id,
+      threadId: m.threadId,
+      platform: m.platform,
+      senderType: m.senderType,
+      senderDisplayName: m.senderDisplayName,
+      textContent: m.textContent,
+      transcriptOrOcr: m.transcriptOrOcr,
+      occurredAt: m.occurredAt,
+    });
+  }
+
+  const rollingWindowMessages = Array.from(mergedById.values())
+    .sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime())
+    .slice(-35);
+
+  const newPendingMessageIds = pendingExtMessages.map((m) => m.id);
+  const explicitSourceIds = options?.sourceMessageIds ?? [];
+  const effectiveSourceMessageIds = Array.from(
+    new Set([
+      ...rollingWindowMessages.map((m) => m.id),
+      ...explicitSourceIds,
+    ])
+  );
+  const isRollingMergeUpdate = Boolean(
+    existingPendingPlan && (newPendingMessageIds.length > 0 || newChatInput)
+  );
 
   const sourcePreviews: AiSourcePreviewItem[] =
-    options?.sourcePreviews && options.sourcePreviews.length > 0
+    options?.sourcePreviews && options.sourcePreviews.length > 0 && !isRollingMergeUpdate
       ? options.sourcePreviews
-      : newChatInput
+      : newChatInput && rollingWindowMessages.length === 0
       ? [
           {
             senderType: 'CUSTOMER',
@@ -888,12 +1042,12 @@ export async function generateDealAiActionPlanForActor(
             platform: options?.channelHint ?? 'MANUAL',
           },
         ]
-      : pendingExtMessages.slice(-8).map((m) => ({
+      : rollingWindowMessages.slice(-12).map((m) => ({
           id: m.id,
           senderType:
             m.senderType === 'STAFF' || m.senderType === 'SYSTEM' ? m.senderType : 'CUSTOMER',
           senderName: m.senderDisplayName || 'Customer',
-          text: [m.textContent, m.transcriptOrOcr ? `(ถอดเสียง/OCR: ${m.transcriptOrOcr})` : '']
+          text: [m.textContent, m.transcriptOrOcr ? `(OCR/PDF: ${m.transcriptOrOcr})` : '']
             .filter(Boolean)
             .join(' ')
             .slice(0, 600),
@@ -903,7 +1057,7 @@ export async function generateDealAiActionPlanForActor(
 
   const resolvedThreadId =
     options?.threadId ??
-    pendingExtMessages[pendingExtMessages.length - 1]?.threadId ??
+    rollingWindowMessages[rollingWindowMessages.length - 1]?.threadId ??
     ctx.boundChannels[0]?.id ??
     null;
 
@@ -916,11 +1070,14 @@ export async function generateDealAiActionPlanForActor(
 
 กฎเหล็ก (ห้ามละเมิดเด็ดขาด):
 1. ยึดข้อเท็จจริงจากข้อมูลที่ให้เท่านั้น ห้ามแต่งราคา ตัวเลข เบอร์โทร จำนวนลัง หรือวันส่งมอบเอง
-2. ห้ามสร้าง Step ซ้ำซ้อนกัน (เช่น ห้ามพูดเรื่องเดียวกันซ้ำทั้งใน Activity, Due Date และ To-Do)
+2. กฎกรองข้อความขยะ & การแยกโปรเจกต์ของลูกค้ารายเดียวกัน (Noise & Project-Scope Gate):
+   - หากข้อความใหม่ที่เข้ามาเป็นเพียงการคุยเล่น ทักทาย ตอบรับสั้นๆ ("ครับ", "ขอบคุณครับ", "โอเค", "555") หรือไม่เกี่ยวข้องกับความคืบหน้าของดีลนี้เลย ให้ส่ง shouldSkipPlan = true พร้อม skipReason และส่ง null ในฟิลด์ action ทุกตัว (ห้ามปั้น Activity แห้งๆ ลงการ์ดเด็ดขาด!)
+   - ตรวจสอบหัวข้องานและ "AI Summary ล่าสุดของการ์ดนี้" รวมถึงรายชื่อโปรเจกต์อื่นของลูกค้ารายเดียวกัน: หากลูกค้ารายนี้มีหลายโปรเจกต์เปิดอยู่ ให้คัดกรองเฉพาะข้อความที่เกี่ยวกับโปรเจกต์ของการ์ดนี้เท่านั้น (ห้ามนำแชทของโปรเจกต์อื่นมาปนลงการ์ดนี้ ถ้าแชทใหม่พูดถึงโปรเจกต์อื่นทั้งหมดให้ส่ง shouldSkipPlan = true)
+   - ห้ามสร้าง Step ซ้ำซ้อนกัน (โดยเฉพาะห้ามเขียนข้อความเดียวกันซ้ำทั้งใน humanAdvice และ todoContent!)
 3. กฎ Activity Log (activitySummary):
    ${
      hasNewEventInput
-       ? `- มีแชท/บันทึกเสียง/ข้อความใหม่เข้ามา: ให้สรุปความคืบหน้าจริงลง activitySummary (PROGRESS_27H เมื่อมีความคืบหน้าจริง หรือ OUTREACH_27H เมื่อเป็นการติดตาม)`
+       ? `- มีแชท/ไฟล์/ข้อความใหม่ที่มีสาระเชิงธุรกิจเข้ามา: ให้สรุปความคืบหน้าจริงลง activitySummary (PROGRESS_27H เมื่อมีความคืบหน้าจริง หรือ OUTREACH_27H เมื่อเป็นการติดตาม) โดยระบุสาระสำคัญ (สินค้า/ราคา/เงื่อนไข/คำขอ) ไม่ใช่เขียนแค่ว่า "มีการส่งไฟล์เข้ามา"`
        : `- ไม่มีแชทหรือเหตุการณ์ใหม่เข้ามา (เป็นการตรวจการ์ดเดิม): ต้องส่ง activitySummary = null และ activityGrade = null เสมอ! ห้ามเขียนว่า "การ์ดค้าง X วัน ควรโทรตาม" ลง Activity Log เพราะจะทำให้เหมือนมีการทำงานแล้วทั้งที่ยังไม่ได้ทำ`
    }
 4. กฎ Due Date (dueDateIso — วันนี้คือ ${ctx.timing.todayBangkokIso}):
@@ -945,10 +1102,30 @@ export async function generateDealAiActionPlanForActor(
    }
 8. ปฏิบัติตามทั้ง "กฎที่ทีมสอนและยืนยันแล้ว" และ "สิ่งที่ทีมเคยตัดออก/ปฏิเสธ (ห้ามทำซ้ำ!)" อย่างเคร่งครัด`;
 
-  const incomingBlock = newChatInput
+  const rollingTranscript =
+    rollingWindowMessages.length > 0
+      ? rollingWindowMessages
+          .map((m) => {
+            const body = [m.textContent, m.transcriptOrOcr ? `(OCR/PDF: ${m.transcriptOrOcr})` : '']
+              .filter(Boolean)
+              .join(' ')
+              .slice(0, 450);
+            return `[${m.senderType === 'STAFF' ? 'ทีมงาน' : 'ลูกค้า'}: ${m.senderDisplayName || 'Unknown'}] ${body}`;
+          })
+          .join('\n')
+      : '';
+
+  const incomingBlock = isRollingMergeUpdate
+    ? `โหมดผสานแผนต่อเนื่อง (Rolling Merge — มีแผนที่ยังรอ Approve อยู่เดิม: "${existingPendingPlan?.summaryHeadline || ''}"):
+ข้อความทั้งหมดตั้งแต่รอบ Approve ล่าสุด (${rollingWindowMessages.length} ข้อความ รวมของเดิมที่ยังไม่ Approve + ข้อความใหม่):
+"""
+${rollingTranscript || newChatInput.slice(0, 4000)}
+"""
+กรุณาผสานทุกประเด็นที่เกี่ยวกับการ์ดนี้เข้าด้วยกันใน 1 แผนเดียว (แยกหัวข้อให้ชัดเจน ไม่ให้ประเด็นก่อนหน้าที่ยังรอ Approve ตกหล่น และถ้าลูกค้าทักซ้ำหลายวันโดยไม่มีคนตอบให้สรุปรวมเป็นครั้งเดียวพร้อมยกระดับ riskLevel ตามจริง)`
+    : newChatInput
     ? `ข้อความ/บริบทใหม่ที่เพิ่งเข้ามา:\n"""\n${newChatInput.slice(0, 4000)}\n"""`
-    : pendingExtMessages.length > 0
-    ? `มีข้อความใหม่ที่ยังไม่ได้ประมวลผลจากช่องทางที่เชื่อมต่อ (${pendingExtMessages.length} ข้อความ — แสดงอยู่ในหัวข้อประวัติแชทจากช่องทางภายนอกด้านบนแล้ว) กรุณาวิเคราะห์และสร้างแผนงานจากข้อความใหม่เหล่านี้`
+    : rollingWindowMessages.length > 0
+    ? `ข้อความใหม่ที่ยังไม่ได้ประมวลผลจากช่องทางที่เชื่อมต่อ (${rollingWindowMessages.length} ข้อความ):\n"""\n${rollingTranscript}\n"""\nกรุณาวิเคราะห์และสร้างแผนงานจากข้อความใหม่เหล่านี้`
     : 'ยังไม่มีแชทใหม่เข้ามา — กรุณาวิเคราะห์จากบริบทจริงทั้งหมดของการ์ดและระยะเวลาที่ผ่านไป เพื่อเสนอแผนงานถัดไปที่ลงมือทำได้ทันที';
 
   const prompt = `${formattedContext}
@@ -998,6 +1175,35 @@ ${incomingBlock}
   const parsed = aiResult.data;
   const appliedRuleIds = activeRules.map((r) => r.id);
   const validStageMap = new Map(stages.map((s) => [s.id, s.name]));
+
+  // Noise & Relevance Gate: silence low-signal chatter/greetings without creating a noisy red plan
+  // (When an existing PENDING plan already exists, mark only the newly arrived noisy messages SKIPPED
+  //  so the earlier valid pending plan is NEVER wiped out by a casual "thank you" later.)
+  if (hasNewEventInput && parsed.shouldSkipPlan) {
+    const idsToSkip =
+      existingPendingPlan && newPendingMessageIds.length > 0
+        ? newPendingMessageIds
+        : effectiveSourceMessageIds;
+    if (idsToSkip.length > 0) {
+      await prisma.externalMessage.updateMany({
+        where: { id: { in: idsToSkip } },
+        data: { batchStatus: 'SKIPPED', opportunityId: dealId },
+      });
+    }
+    if (!existingPendingPlan) {
+      await prisma.opportunity.updateMany({
+        where: { id: dealId, hasPendingAiPlan: true },
+        data: { hasPendingAiPlan: false },
+      });
+    }
+    return {
+      success: false,
+      skippedAsNoise: true,
+      error:
+        (parsed.skipReason || '').trim() ||
+        'ข้อความใหม่เป็นเพียงการทักทาย/คุยทั่วไป ไม่มีประเด็นงานที่ต้องสร้างแผน',
+    };
+  }
 
   // Build ordered Step 1, 2, 3...
   const stepsToCreate: Array<{
@@ -1050,8 +1256,13 @@ ${incomingBlock}
 
   const humanAdvice = parseHumanAdvice(parsed.humanAdvice);
 
-  // Avoid duplicating a To-Do action step when humanAdvice already carries the call script + 1-click Save To-Do button
-  if (parsed.todoContent && parsed.todoContent.trim() && (!humanAdvice || hasNewEventInput)) {
+  // Avoid duplicating a To-Do action step when humanAdvice already carries the exact same follow-up task
+  if (
+    parsed.todoContent &&
+    parsed.todoContent.trim() &&
+    !isDuplicateAdviceTodo(humanAdvice, parsed.todoContent) &&
+    (!humanAdvice || hasNewEventInput)
+  ) {
     stepsToCreate.push({
       stepOrder: order++,
       actionType: 'CREATE_TODO',
@@ -1194,10 +1405,16 @@ ${incomingBlock}
 
   const planDto = serializePlan(createdPlan);
   const triggerSrc = options?.triggerSource ?? 'AUTO_CONTEXT_ANALYZE';
+  const recentlyNotifiedExistingPlan = Boolean(
+    existingPendingPlan &&
+      Date.now() - existingPendingPlan.createdAt.getTime() < 2 * 60 * 60 * 1000
+  );
+  // LINE Push Quota Protection:
+  // Only push Mobile 1-Click Approve LINE Flex on unanswered customer alerts (already gated by
+  // working hours, holidays & owner leaves in Watchdog) and never spam-push within 2 hours.
   const shouldNotifyMobileLine =
-    (triggerSrc.startsWith('LINE_GROUP') ||
-      triggerSrc.startsWith('WHATSAPP_COEX') ||
-      triggerSrc === 'WATCHDOG_UNANSWERED') &&
+    triggerSrc === 'WATCHDOG_UNANSWERED' &&
+    !recentlyNotifiedExistingPlan &&
     planDto.steps.length > 0;
 
   runBackgroundJob(async () => {

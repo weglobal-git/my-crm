@@ -8,7 +8,6 @@ import {
   normalizeWhatsAppPhoneE164,
 } from '@/lib/whatsapp/whatsapp-client';
 import { ensureAiAgentSystemUser } from './service';
-import { processThreadPendingBatch } from './line-ingestion';
 import { notifyPrivatePipelineUpdate } from '@/lib/pipeline-security';
 import { pipelineCardSelect } from '@/lib/pipeline-card-dto';
 
@@ -158,9 +157,12 @@ export function extractWhatsAppCoexistenceEvents(
   return results;
 }
 
+const MAX_WA_OCR_SUMMARY_CHARS = 1500;
+const MAX_WA_PDF_BYTES = 8 * 1024 * 1024; // 8 MB safety limit for inline Gemini PDF reading
+
 async function transcribeOrOcrWhatsAppMedia(
   mediaId: string,
-  msgType: 'IMAGE' | 'AUDIO'
+  msgType: 'IMAGE' | 'AUDIO' | 'FILE'
 ): Promise<{ text: string | null; mimeType: string | null }> {
   const apiKey =
     process.env.GOOGLE_GEMINI_API_KEY ||
@@ -176,13 +178,27 @@ async function transcribeOrOcrWhatsAppMedia(
   }
 
   const mimeType =
-    downloaded.mimeType || (msgType === 'AUDIO' ? 'audio/ogg' : 'image/jpeg');
+    downloaded.mimeType ||
+    (msgType === 'AUDIO'
+      ? 'audio/ogg'
+      : msgType === 'FILE'
+      ? 'application/pdf'
+      : 'image/jpeg');
+
+  if (msgType === 'FILE') {
+    if (!mimeType.toLowerCase().includes('pdf') || downloaded.buffer.byteLength > MAX_WA_PDF_BYTES) {
+      return { text: null, mimeType };
+    }
+  }
+
   const dataBase64 = downloaded.buffer.toString('base64');
 
   const prompt =
     msgType === 'AUDIO'
-      ? 'Transcribe this customer voice message accurately in its original language (English or Thai), preserving product names, quantities, MOQ, target prices, and dates.'
-      : 'Extract all relevant business information from this image (chat screenshot, product reference, packaging label, PO, or payment slip) concisely and accurately without inventing details.';
+      ? 'Transcribe this customer voice message accurately in its original language (English, Chinese Simplified/Traditional, or Thai), preserving product names, quantities, MOQ, target prices, and dates.'
+      : msgType === 'FILE'
+      ? 'Read this business PDF document (quotation, price list, PO, packaging spec, or inquiry — which may be in English, Chinese, or Thai) and extract key product names, quantities, MOQ, prices, delivery terms, and dates concisely without inventing details.'
+      : 'Extract all relevant business information from this image (chat screenshot, product reference, packaging label, PO, or payment slip — which may be in English, Chinese, or Thai) concisely and accurately without inventing details.';
 
   try {
     const adapter = aiGateway.getAdapter('GOOGLE_GEMINI');
@@ -202,7 +218,8 @@ async function transcribeOrOcrWhatsAppMedia(
       temperature: 0.1,
       timeoutMs: 25_000,
     });
-    return { text: (result.data.extractedText || '').trim() || null, mimeType };
+    const trimmed = (result.data.extractedText || '').trim();
+    return { text: trimmed ? trimmed.slice(0, MAX_WA_OCR_SUMMARY_CHARS) : null, mimeType };
   } catch (err) {
     console.error('[WHATSAPP-MEDIA-GEMINI-ERROR]', mediaId, err);
     return { text: null, mimeType };
@@ -334,7 +351,8 @@ export async function processWhatsAppWebhookEvents(
     return { ingestedCount: 0, batchedThreads: 0 };
   }
 
-  const threadsToDebounce = new Map<string, Date>();
+  const threadsToFlag = new Set<string>();
+  const threadsToClear = new Set<string>();
   let ingestedCount = 0;
 
   for (const ev of events) {
@@ -392,10 +410,16 @@ export async function processWhatsAppWebhookEvents(
       });
       if (duplicate) continue;
 
-      // 3. Optional multimodal OCR / audio transcription
+      // 3. Optional multimodal OCR / PDF reading / audio transcription (English, Chinese, Thai)
       let transcriptOrOcr: string | null = null;
       let mediaMimeType = ev.mediaMimeType;
-      if ((ev.messageType === 'IMAGE' || ev.messageType === 'AUDIO') && ev.mediaId) {
+      if (
+        (ev.messageType === 'IMAGE' ||
+          ev.messageType === 'AUDIO' ||
+          (ev.messageType === 'FILE' &&
+            (ev.mediaMimeType || '').toLowerCase().includes('pdf'))) &&
+        ev.mediaId
+      ) {
         const extracted = await transcribeOrOcrWhatsAppMedia(ev.mediaId, ev.messageType);
         transcriptOrOcr = extracted.text;
         if (extracted.mimeType) mediaMimeType = extracted.mimeType;
@@ -452,11 +476,13 @@ export async function processWhatsAppWebhookEvents(
 
       ingestedCount += 1;
 
-      // Trigger fast 10s debounce only on INBOUND customer messages for AI-enabled open deals
+      // Flag card on inbound customer message; clear pending red border when staff replies from mobile (OUTBOUND_ECHO)
       if (ev.direction === 'INBOUND' && hasUsefulContent && opportunityId && aiEnabled) {
-        const prev = threadsToDebounce.get(thread.id);
-        if (!prev || ev.occurredAt > prev) {
-          threadsToDebounce.set(thread.id, ev.occurredAt);
+        threadsToFlag.add(opportunityId);
+        threadsToClear.delete(opportunityId);
+      } else if (ev.direction === 'OUTBOUND_ECHO' && opportunityId) {
+        if (!threadsToFlag.has(opportunityId)) {
+          threadsToClear.add(opportunityId);
         }
       }
     } catch (err) {
@@ -464,23 +490,42 @@ export async function processWhatsAppWebhookEvents(
     }
   }
 
-  let batchedThreads = 0;
-  if (threadsToDebounce.size > 0) {
-    await new Promise((resolve) => setTimeout(resolve, 10_000));
-    for (const [threadId, lastTs] of threadsToDebounce.entries()) {
-      const newerExists = await prisma.externalMessage.findFirst({
-        where: {
-          threadId,
-          batchStatus: 'PENDING',
-          occurredAt: { gt: lastTs },
-        },
-        select: { id: true },
+  let flaggedDeals = 0;
+  for (const dealId of threadsToFlag) {
+    try {
+      await prisma.opportunity.updateMany({
+        where: { id: dealId, hasPendingAiPlan: false },
+        data: { hasPendingAiPlan: true },
       });
-      if (newerExists) continue;
-      const res = await processThreadPendingBatch(threadId);
-      if (res.processed) batchedThreads += 1;
+      await notifyPrivatePipelineUpdate(dealId, {
+        action: 'AI_ACTION_PLAN_UPDATED',
+        dealId,
+        hasPendingAiPlan: true,
+        aiEnabled: true,
+      }).catch(() => {});
+      flaggedDeals += 1;
+    } catch (err) {
+      console.warn('[WHATSAPP-FLAG-DEAL-WARN]', dealId, err);
     }
   }
 
-  return { ingestedCount, batchedThreads };
+  for (const dealId of threadsToClear) {
+    try {
+      const res = await prisma.opportunity.updateMany({
+        where: { id: dealId, hasPendingAiPlan: true },
+        data: { hasPendingAiPlan: false },
+      });
+      if (res.count > 0) {
+        await notifyPrivatePipelineUpdate(dealId, {
+          action: 'AI_ACTION_PLAN_UPDATED',
+          dealId,
+          hasPendingAiPlan: false,
+        }).catch(() => {});
+      }
+    } catch (err) {
+      console.warn('[WHATSAPP-CLEAR-DEAL-WARN]', dealId, err);
+    }
+  }
+
+  return { ingestedCount, batchedThreads: flaggedDeals };
 }

@@ -10,7 +10,13 @@
     "test:contact": "node --import tsx --test src/lib/contact/account-cards.test.ts",
     "test:product": "node --import tsx --test src/lib/product/product-dto.test.ts src/lib/product/company-cost-overhead.test.ts",
     "test:quotation": "node --import tsx --test src/lib/quotation/quotation-dto.test.ts",
-    "verify:pipeline": "npx tsc --noEmit && npm run test:pipeline"
+    "verify:pipeline": "npx tsc --noEmit && npm run test:pipeline",
+    "export-job:claim": "node --env-file-if-exists=.env.local --env-file-if-exists=.env --import tsx scripts/export-agent-job.ts claim",
+    "export-job:fetch-page": "node --env-file-if-exists=.env.local --env-file-if-exists=.env --import tsx scripts/export-agent-job.ts fetch-page",
+    "export-job:ingest": "node --env-file-if-exists=.env.local --env-file-if-exists=.env --import tsx scripts/export-agent-job.ts ingest",
+    "export-job:sync-gov": "node --env-file-if-exists=.env.local --env-file-if-exists=.env --import tsx scripts/export-agent-job.ts sync-gov",
+    "export-job:import-bl": "node --env-file-if-exists=.env.local --env-file-if-exists=.env --import tsx scripts/import-bl-csv.ts",
+    "export-job:enrich-contacts": "node --env-file-if-exists=.env.local --env-file-if-exists=.env --import tsx scripts/enrich-export-contacts.ts"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.11.3",

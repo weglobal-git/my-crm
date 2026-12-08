@@ -11,7 +11,7 @@ import {
 } from "@/lib/pusher";
 import { releaseAllChannels } from "@/lib/pusher-subscription-manager";
 import { mutate } from "swr";
-import { isAiActionPlanKey, isDealChannelsKey } from "@/lib/ai-agent/types";
+import { isAiActionPlanKey, isDealAiOverviewKey, isDealChannelsKey } from "@/lib/ai-agent/types";
 
 export const DORMANCY_TIMEOUT_MS = 45_000; // 45 seconds after tab is hidden
 export const NOTIFICATIONS_CHANGED_EVENT = "my-crm:notifications-changed";
@@ -106,6 +106,7 @@ export function triggerTargetedRecovery() {
   if (typeof window !== "undefined" && window.location.pathname.startsWith("/pipeline")) {
     void mutate((key) => Array.isArray(key) && key[0] === "pipeline-deals");
     void mutate(isAiActionPlanKey);
+    void mutate(isDealAiOverviewKey);
     void mutate(isDealChannelsKey);
     void mutate((key) => Array.isArray(key) && key[0] === "deal-team-chat");
     void mutate((key) => Array.isArray(key) && key[0] === "team-chat-unread-mentions");

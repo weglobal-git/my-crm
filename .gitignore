@@ -44,3 +44,6 @@ next-env.d.ts
 # /backup_old_code/
 # /target_ux/
 .vscode/
+
+# Local Antigravity export agent staging payloads
+.export-agent-tmp/

@@ -16,6 +16,46 @@ cloudinary.config({
 const ARCHIVE_BATCH_LIMIT = 15;
 const CLOSED_OPPORTUNITY_RETENTION_DAYS = 30;
 const LTC_ATTACHMENT_RETENTION_DAYS = 120;
+const CLOSED_CHAT_MESSAGE_RETENTION_DAYS = 90;
+const PROCESSED_CHAT_MESSAGE_RETENTION_DAYS = 180;
+
+/**
+ * Zero-Bloat External Chat Retention Policy:
+ * Prunes old raw ExternalMessage rows whose business intelligence has already been
+ * permanently summarized into ActivityLog & DealIntelligenceState.
+ * Never deletes PENDING messages on OPEN deals.
+ */
+async function pruneExpiredExternalMessages(nowMs: number): Promise<number> {
+  const closedChatCutoff = new Date(nowMs - CLOSED_CHAT_MESSAGE_RETENTION_DAYS * 86_400_000);
+  const processedChatCutoff = new Date(nowMs - PROCESSED_CHAT_MESSAGE_RETENTION_DAYS * 86_400_000);
+
+  try {
+    const res = await prisma.externalMessage.deleteMany({
+      where: {
+        OR: [
+          {
+            occurredAt: { lt: closedChatCutoff },
+            opportunityId: null,
+          },
+          {
+            occurredAt: { lt: closedChatCutoff },
+            opportunity: {
+              status: { in: ['WON', 'LOST', 'COMPLETED', 'CANCELLED'] },
+            },
+          },
+          {
+            occurredAt: { lt: processedChatCutoff },
+            batchStatus: { in: ['PROCESSED', 'SKIPPED'] },
+          },
+        ],
+      },
+    });
+    return res.count;
+  } catch (err) {
+    console.warn('[cron/archive] ExternalMessage prune skipped:', err);
+    return 0;
+  }
+}
 
 async function ensureCrmArchiveFolder(
   drive: ReturnType<typeof getDriveService>
@@ -43,6 +83,7 @@ async function ensureCrmArchiveFolder(
 
 async function runColdStorageArchiveBatch() {
   const nowMs = Date.now();
+  const prunedExternalMessagesCount = await pruneExpiredExternalMessages(nowMs);
   const closedCutoff = new Date(nowMs - CLOSED_OPPORTUNITY_RETENTION_DAYS * 86_400_000);
   const ltcCutoff = new Date(nowMs - LTC_ATTACHMENT_RETENTION_DAYS * 86_400_000);
 
@@ -82,6 +123,7 @@ async function runColdStorageArchiveBatch() {
       attemptedCount: 0,
       remainingCount: 0,
       freedBytes: 0,
+      prunedExternalMessagesCount,
       message: 'No eligible attachments waiting to be archived.',
     };
   }
@@ -200,6 +242,7 @@ async function runColdStorageArchiveBatch() {
     attemptedCount: attachments.length,
     remainingCount,
     freedBytes,
+    prunedExternalMessagesCount,
     message: `Archived ${archivedCount}/${attachments.length} file(s) to Google Drive (${remainingCount} remaining).`,
   };
 }

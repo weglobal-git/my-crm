@@ -343,3 +343,38 @@ export function validateConsolidationDecision(
     exampleSnippet,
   };
 }
+
+/**
+ * Prevents emitting a redundant CREATE_TODO step when humanAdvice already states
+ * the exact same follow-up task (avoids showing the same sentence twice in the banner).
+ */
+export function isDuplicateAdviceTodo(
+  humanAdvice: { recommendedAction?: string | null; suggestedTodoText?: string | null } | null | undefined,
+  todoContent: string | null | undefined
+): boolean {
+  if (!humanAdvice || !todoContent) return false;
+  const normTodo = normalizeLearningPattern(todoContent);
+  if (!normTodo) return false;
+
+  const candidates = [humanAdvice.recommendedAction, humanAdvice.suggestedTodoText]
+    .map((s) => normalizeLearningPattern(s || ''))
+    .filter((s) => s.length >= 6);
+
+  for (const cand of candidates) {
+    if (normTodo === cand || normTodo.includes(cand) || cand.includes(normTodo)) {
+      return true;
+    }
+    const todoTokens = new Set(normTodo.split(/\s+/).filter((t) => t.length >= 2));
+    const candTokens = cand.split(/\s+/).filter((t) => t.length >= 2);
+    if (todoTokens.size > 0 && candTokens.length > 0) {
+      let overlap = 0;
+      for (const tok of candTokens) {
+        if (todoTokens.has(tok)) overlap += 1;
+      }
+      if (overlap / Math.min(todoTokens.size, candTokens.length) >= 0.65) {
+        return true;
+      }
+    }
+  }
+  return false;
+}

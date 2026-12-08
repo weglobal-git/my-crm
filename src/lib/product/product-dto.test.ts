@@ -27,6 +27,12 @@ import {
   parseExplicitProductCardDensity,
   parseProductCardDensity,
 } from './product-card-density-shared';
+import {
+  createEmptyCatalogManualOverrides,
+  formatCatalogCsvTierPrice,
+  formatCatalogPriceNumber,
+  resolveCatalogVariantPricing,
+} from './catalog-pricing';
 
 const sampleProduct: ProductListItemDTO = {
   id: 'prod-1',
@@ -537,6 +543,114 @@ describe('Catalog Print Variant Filtering & Header Print Contract', () => {
     assert.match(printModalSource, /resolveCatalogProductUrl/);
     assert.match(printModalSource, /Click Image/);
     assert.match(printModalSource, /"Website URL"/);
+  });
+
+  it('converts Product Catalog prices and step tiers between THB and USD with custom FX rate matching Quotation', () => {
+    const tiers = [
+      { minQuantity: 8, maxQuantity: 11, discountPercent: 3 },
+      { minQuantity: 12, maxQuantity: null, discountPercent: 5 },
+    ];
+
+    // THB default mode
+    const thb = resolveCatalogVariantPricing({
+      rawBaseThb: 100,
+      tiers,
+      currency: 'THB',
+      exchangeRate: 34,
+      showOnlyStep: null,
+      pricingMode: 'auto',
+    });
+    assert.equal(thb.baseExportPrice, 100);
+    assert.equal(thb.finalExportPrice, 100);
+    assert.equal(thb.resolveTierPrice(0, 3), 97);
+    assert.equal(thb.resolveTierPrice(1, 5), 95);
+    assert.equal(formatCatalogPriceNumber(thb.finalExportPrice, 'THB'), '100');
+    assert.equal(formatCatalogCsvTierPrice(tiers[0], 97, 'THB'), '8-11 ctns: ฿97');
+
+    // USD conversion with default FX rate (34) matching convertThbToQuoteCurrency + calculateTierPrice
+    const usd34 = resolveCatalogVariantPricing({
+      rawBaseThb: 100,
+      tiers,
+      currency: 'USD',
+      exchangeRate: 34,
+      showOnlyStep: null,
+      pricingMode: 'auto',
+    });
+    assert.equal(usd34.baseExportPrice, 2.94);
+    assert.equal(usd34.finalExportPrice, 2.94);
+    assert.equal(usd34.resolveTierPrice(0, 3), 2.85);
+    assert.equal(usd34.resolveTierPrice(1, 5), 2.79);
+    assert.equal(formatCatalogPriceNumber(usd34.finalExportPrice, 'USD'), '2.94');
+    assert.equal(formatCatalogCsvTierPrice(tiers[1], 2.79, 'USD'), '12-+ ctns: $2.79');
+
+    // Custom FX rate (32.5) + Show only Step 2 + 2-decimal USD formatting
+    const usdCustomFx = resolveCatalogVariantPricing({
+      rawBaseThb: 65,
+      tiers,
+      currency: 'USD',
+      exchangeRate: 32.5,
+      showOnlyStep: 2,
+      pricingMode: 'auto',
+    });
+    assert.equal(usdCustomFx.baseExportPrice, 2);
+    assert.equal(usdCustomFx.targetStepIdx, 1);
+    assert.equal(usdCustomFx.finalExportPrice, 1.9);
+    assert.equal(formatCatalogPriceNumber(usdCustomFx.baseExportPrice, 'USD'), '2.00');
+    assert.equal(formatCatalogPriceNumber(usdCustomFx.finalExportPrice, 'USD'), '1.90');
+
+    // Currency-scoped manual overrides prevent THB edits from leaking into USD
+    const overrides = createEmptyCatalogManualOverrides();
+    overrides.THB['prod-1'] = { 'var-1': { exportPrice: 92, stepPrices: { 0: 88 } } };
+    overrides.USD['prod-1'] = { 'var-1': { exportPrice: 3.1, stepPrices: { 0: 2.95 } } };
+
+    const manualThb = resolveCatalogVariantPricing({
+      rawBaseThb: 100,
+      tiers,
+      currency: 'THB',
+      exchangeRate: 34,
+      showOnlyStep: 1,
+      pricingMode: 'manual',
+      vOverride: overrides.THB['prod-1']['var-1'],
+    });
+    assert.equal(manualThb.baseExportPrice, 92);
+    assert.equal(manualThb.finalExportPrice, 88);
+
+    const manualUsd = resolveCatalogVariantPricing({
+      rawBaseThb: 100,
+      tiers,
+      currency: 'USD',
+      exchangeRate: 34,
+      showOnlyStep: 1,
+      pricingMode: 'manual',
+      vOverride: overrides.USD['prod-1']['var-1'],
+    });
+    assert.equal(manualUsd.baseExportPrice, 3.1);
+    assert.equal(manualUsd.finalExportPrice, 2.95);
+    assert.equal(manualUsd.resolveTierPrice(1, 5), 2.95);
+  });
+
+  it('wires shared flat zero-shadow CurrencyFxSelector and live FX rate fetch into Product Catalog modal', () => {
+    const selectorSource = readFileSync(
+      new URL('../../components/common/CurrencyFxSelector.tsx', import.meta.url),
+      'utf8'
+    );
+    const printModalSource = readFileSync(
+      new URL('../../components/product/ProductCatalogPrintModal.tsx', import.meta.url),
+      'utf8'
+    );
+
+    assert.doesNotMatch(selectorSource, /\bshadow-(?:2xs|xs|sm|md|lg|xl|2xl|inner)\b/);
+    assert.doesNotMatch(selectorSource, /<select\b/);
+    assert.doesNotMatch(selectorSource, /[\u0E01-\u0E3A\u0E40-\u0E5B]/);
+    assert.match(selectorSource, /THB \(฿\)/);
+    assert.match(selectorSource, /USD \(\$\)/);
+    assert.match(selectorSource, /FX Rate \(THB\/USD\)/);
+
+    assert.match(printModalSource, /CurrencyFxSelector/);
+    assert.match(printModalSource, /getLiveUsdThbRate/);
+    assert.match(printModalSource, /resolveCatalogVariantPricing/);
+    assert.match(printModalSource, /Quotation Price \(\$\{catalogCurrency\}\)/);
+    assert.match(printModalSource, /Ex-Factory · \{catalogCurrency\}/);
   });
 });
 

@@ -18,11 +18,10 @@ import type { Session } from 'next-auth';
 import { PendingTodosContext, type OpportunityWithRelations } from '@/components/pipeline/KanbanCard';
 import type { DealSummaryResponse } from '@/lib/actions/deal-summary';
 import type {
-  AgentActionPlanDTO,
-  AgentStepDecisionInput,
-  AiCancelReasonTag,
+  AiAdvisorActionType,
+  DealAiOverviewDTO,
 } from '@/lib/ai-agent/types';
-import { DealAiActionPlanBanner } from './DealAiActionPlanBanner';
+import { DealAiOverviewCard } from './DealAiOverviewCard';
 import { matchesSmartSearch, prepareSmartSearchQuery } from '@/lib/smart-search';
 import { addActivityLog, updateDueDateWithLog } from '@/lib/actions/opportunity';
 import {
@@ -76,14 +75,18 @@ export interface ActivityFeedTabProps {
   lastLogElementRef?: (node: HTMLDivElement | null) => void;
   rawLocalActivityPages?: ActivityLogPage[];
   mutateDealSummary?: KeyedMutator<DealSummaryResponse>;
-  pendingAiPlan?: AgentActionPlanDTO | null;
-  isAiVirtualOwner?: boolean;
+  aiOverview?: DealAiOverviewDTO | null;
+  isLoadingAiOverview?: boolean;
   canDecideAiPlan?: boolean;
-  isSubmittingAiPlan?: boolean;
-  onApproveAiPlan?: (decisions: AgentStepDecisionInput[]) => Promise<void>;
-  onCancelAiPlan?: (reasonTag?: AiCancelReasonTag, feedbackNote?: string) => Promise<void>;
-  onSaveAdviceAsTodo?: () => Promise<void>;
-  onMarkAdviceHelpful?: () => Promise<void>;
+  onRefreshAiOverview?: () => Promise<void>;
+  onMarkAiHandled?: () => Promise<void>;
+  onOverviewUpdated?: (next: DealAiOverviewDTO) => void;
+  onAdvisorActionExecuted?: (result: {
+    actionType: AiAdvisorActionType;
+    createdActivityLog?: unknown;
+    createdNote?: unknown;
+    updatedDeal?: unknown;
+  }) => void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   setActiveTab: (tab: any) => void;
   session: Session | null;
@@ -126,14 +129,13 @@ export function ActivityFeedTab({
   lastLogElementRef,
   rawLocalActivityPages,
   mutateDealSummary,
-  pendingAiPlan,
-  isAiVirtualOwner = false,
+  aiOverview = null,
+  isLoadingAiOverview = false,
   canDecideAiPlan = false,
-  isSubmittingAiPlan = false,
-  onApproveAiPlan,
-  onCancelAiPlan,
-  onSaveAdviceAsTodo,
-  onMarkAdviceHelpful,
+  onRefreshAiOverview,
+  onMarkAiHandled,
+  onOverviewUpdated,
+  onAdvisorActionExecuted,
   setActiveTab,
   session,
   activitySearchQuery = '',
@@ -530,6 +532,7 @@ export function ActivityFeedTab({
                     ...opp,
                     dueDate: resolvedDueDate as Date | null,
                     activityLogs: nextLogs,
+                    hasPendingAiPlan: false,
                   };
                 }
                 return opp;
@@ -739,18 +742,28 @@ export function ActivityFeedTab({
 
       {/* Scrollable Feed Timeline Container */}
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-2 flex flex-col gap-5 custom-scrollbar">
-        {/* AI Agent Pending Action Plan Box (Red Border — Top of Activity above Chat) */}
-        {pendingAiPlan && onApproveAiPlan && onCancelAiPlan && (
+        {/* Google-Style AI Overview + Ask Anything Sales Advisor */}
+        {(aiOverview || isLoadingAiOverview) && onRefreshAiOverview && onOverviewUpdated && (
           <div className="shrink-0 w-full">
-            <DealAiActionPlanBanner
-              plan={pendingAiPlan}
-              isAiVirtualOwner={isAiVirtualOwner}
+            <DealAiOverviewCard
+              dealId={deal.id}
+              companyId={deal.company?.id ?? null}
+              companyName={deal.company?.displayName || deal.company?.name || null}
+              overview={aiOverview}
+              isLoading={isLoadingAiOverview}
               canDecide={canDecideAiPlan}
-              isSubmitting={isSubmittingAiPlan}
-              onApprove={onApproveAiPlan}
-              onCancel={onCancelAiPlan}
-              onSaveAdviceAsTodo={onSaveAdviceAsTodo}
-              onMarkAdviceHelpful={onMarkAdviceHelpful}
+              hasPendingAiPlan={Boolean(deal.hasPendingAiPlan)}
+              onMarkHandled={onMarkAiHandled}
+              onRefreshOverview={onRefreshAiOverview}
+              onOverviewUpdated={onOverviewUpdated}
+              onActionExecuted={onAdvisorActionExecuted}
+              toast={(opts) =>
+                toast({
+                  title: opts.title,
+                  description: opts.description || '',
+                  type: opts.type || 'info',
+                })
+              }
             />
           </div>
         )}

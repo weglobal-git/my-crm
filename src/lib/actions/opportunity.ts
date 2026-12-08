@@ -32,6 +32,7 @@ import { after } from "next/server";
 import { dispatchDashboardInvalidation } from '@/lib/dashboard/dashboard-realtime-server';
 import { markOpportunitySaleReadyAlertsAcknowledged } from '@/lib/progress/sale-ready-ack-server';
 import { recordPipelineActionMetric } from '@/lib/pipeline-action-telemetry';
+import { refreshCompanyAiProfile } from '@/lib/ai-agent/account-profile';
 import { resolveAccessContext } from '@/lib/access/access-context';
 import { hasAnyMenuPermission, requireAnyMenuPermission } from '@/lib/access/menu-guard';
 import {
@@ -127,61 +128,67 @@ export async function createOpportunity(data: {
   });
 
   const typeLabel = data.type === 'INTERNAL_TASK' ? 'Internal Task' : (data.type === 'PARTNERSHIP' ? 'Partnership' : 'Sales Deal');
-  
-  // Background activity log creation (non-blocking)
-  void prisma.activityLog.create({
-    data: {
-      opportunityId: fullDeal.id,
-      userId: actor.id,
-      type: "SYSTEM_UPDATE",
-      content: `Created this opportunity as a ${typeLabel}.`
+
+  // Use Next.js after() via runBackgroundJob so Vercel Serverless NEVER terminates
+  // before Pusher OPPORTUNITY_CREATED, activity log, and team notifications finish delivering.
+  runBackgroundJob(async () => {
+    const jobs: Promise<unknown>[] = [
+      prisma.activityLog
+        .create({
+          data: {
+            opportunityId: fullDeal.id,
+            userId: actor.id,
+            type: "SYSTEM_UPDATE",
+            content: `Created this opportunity as a ${typeLabel}.`,
+          },
+        })
+        .catch((err) => console.warn("[createOpportunity] Failed to create activityLog:", err)),
+      notifyPrivatePipelineUpdate(fullDeal.id, {
+        action: 'OPPORTUNITY_CREATED',
+        deal: fullDeal,
+      }).catch((err) => console.warn("[createOpportunity] Pusher trigger error:", err)),
+      fullDeal.type === 'SALES_DEAL'
+        ? dispatchDashboardInvalidation({
+            resources: ['summary', 'tracking', 'annual', 'map-summary', 'filter-options', 'leaderboard'],
+            affectedYears: fullDeal.goodsLoadingDate
+              ? [new Date(fullDeal.goodsLoadingDate).getFullYear()]
+              : undefined,
+            companyIds: fullDeal.company?.id ? [fullDeal.company.id] : undefined,
+          }).catch(() => {})
+        : dispatchDashboardInvalidation({ resources: ['leaderboard'] }).catch(() => {}),
+    ];
+
+    if (validMemberIds.length > 0) {
+      jobs.push(
+        (async () => {
+          try {
+            const notifications = await prisma.$transaction(
+              validMemberIds.map((recipientId) =>
+                prisma.notification.create({
+                  data: {
+                    type: "SYSTEM_ALERT",
+                    senderId: actor.id,
+                    recipientId,
+                    referenceId: fullDeal.id,
+                    title: "Added to Team",
+                    message: `Added you to the team for deal: ${fullDeal.topic}`,
+                  },
+                  include: { sender: true },
+                })
+              )
+            );
+            await Promise.allSettled(
+              notifications.map((n) => dispatchNotification(n.recipientId, n))
+            );
+          } catch (err) {
+            console.warn("[createOpportunity] Failed to send notifications:", err);
+          }
+        })()
+      );
     }
-  }).catch(err => console.warn("[createOpportunity] Failed to create activityLog:", err));
 
-  // Batch notifications for invited team members (non-blocking)
-  if (validMemberIds.length > 0) {
-    void (async () => {
-      try {
-        const notifications = await prisma.$transaction(
-          validMemberIds.map(recipientId =>
-            prisma.notification.create({
-              data: {
-                type: "SYSTEM_ALERT",
-                senderId: actor.id,
-                recipientId,
-                referenceId: fullDeal.id,
-                title: "Added to Team",
-                message: `Added you to the team for deal: ${fullDeal.topic}`,
-              },
-              include: { sender: true }
-            })
-          )
-        );
-        notifications.forEach(n => {
-          void dispatchNotification(n.recipientId, n);
-        });
-      } catch (err) {
-        console.warn("[createOpportunity] Failed to send notifications:", err);
-      }
-    })();
-  }
-
-  // Non-blocking Pusher trigger
-  void notifyPrivatePipelineUpdate(fullDeal.id, { action: 'OPPORTUNITY_CREATED', deal: fullDeal }).catch(err => {
-    console.warn("[createOpportunity] Pusher trigger error:", err);
+    await Promise.allSettled(jobs);
   });
-
-  if (fullDeal.type === 'SALES_DEAL') {
-    void dispatchDashboardInvalidation({
-      resources: ['summary', 'tracking', 'annual', 'map-summary', 'filter-options', 'leaderboard'],
-      affectedYears: fullDeal.goodsLoadingDate ? [new Date(fullDeal.goodsLoadingDate).getFullYear()] : undefined,
-      companyIds: fullDeal.company?.id ? [fullDeal.company.id] : undefined,
-    });
-  } else {
-    void dispatchDashboardInvalidation({
-      resources: ['leaderboard'],
-    });
-  }
 
   return JSON.stringify(fullDeal);
 }
@@ -360,6 +367,7 @@ export async function moveOpportunity(
               pipelineStageId: newStageId,
               status: newStatus,
               closedAt: isClosing ? now : null,
+              ...(isClosing ? { hasPendingAiPlan: false } : {}),
               ...(endedFlowStatus === "WON" || endedFlowStatus === "LOST"
                 ? { progressBoardBucket: "COMPLETED" }
                 : {}),
@@ -430,6 +438,13 @@ export async function moveOpportunity(
       }
 
       if (isClosing) {
+        // Out-of-band Account Living Profile "Dreaming": learn from every WON/LOST deal automatically
+        if (fullDeal?.company?.id) {
+          void refreshCompanyAiProfile(fullDeal.company.id, { force: true }).catch((err) => {
+            console.warn('[moveOpportunity] Account AI profile refresh failed:', err);
+          });
+        }
+
         const recipients = [
           opportunity.ownerId,
           ...(opportunity.teamMembers?.map(m => m.id) || []),

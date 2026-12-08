@@ -7,8 +7,10 @@ import {
   computeRuleApprovalRate,
   computeStepFeedbackScore,
   dealAiActionPlanKey,
+  dealAiOverviewKey,
   dealChannelsKey,
   isAiActionPlanKey,
+  isDealAiOverviewKey,
   isDealChannelsKey,
   isExternalCustomerStep,
   isNonRevenueGeneralTask,
@@ -24,11 +26,34 @@ import { scoreDealMatchForMessage } from './line-ingestion';
 import { extractWhatsAppCoexistenceEvents } from './whatsapp-ingestion';
 import {
   formatDynamicFewShotPromptBlock,
+  isDuplicateAdviceTodo,
   rankAndSelectFewShotExamples,
   selectActivePlaybookRulesForPrompt,
   validateConsolidationDecision,
 } from './learning-policy';
-import { evaluateWatchdogEligibility } from './watchdog-policy';
+import {
+  evaluateWatchdogEligibility,
+  isWithinStaffWorkingHours,
+} from './watchdog-policy';
+import {
+  expandThaiCosmeticSearchText,
+  filterUnknownProductTerms,
+  matchSharedProductBrain,
+} from './product-brain-policy';
+import {
+  applyAdvisorSlashCommand,
+  getAdvisorSlashMenuState,
+  parseAdvisorSlashCommand,
+} from './slash-commands';
+import {
+  buildScopedAdvisorDirective,
+  formatAccountLivingProfileForPrompt,
+  formatDealWorkingMemoryForPrompt,
+  mergeAccountLivingProfile,
+  mergeDealWorkingMemory,
+  parseDealWorkingMemory,
+  sanitizeAccountLivingProfile,
+} from './memory-profile';
 import {
   resolveQuotationAliasWriteStrategy,
   selectRelevantQuotationAliases,
@@ -696,20 +721,22 @@ test('4-layer AI learning: Conflict Arbitrator validator blocks hallucinated rul
   assert.equal(validSupersede.scopeKey, 'GLOBAL');
 });
 
-test('sales auto-watchdog: prioritizes unanswered customer chats (>=2h) and enforces 72h stale cooldown', () => {
-  const now = new Date('2026-11-29T14:00:00+07:00');
-  const threeHoursAgo = new Date('2026-11-29T11:00:00+07:00');
-  const oneHourAgo = new Date('2026-11-29T13:00:00+07:00');
-  const twentyHoursAgo = new Date('2026-11-28T18:00:00+07:00');
-  const fourDaysAgo = new Date('2026-11-25T10:00:00+07:00');
-  const twentyDaysAgo = new Date('2026-11-09T10:00:00+07:00');
+test('sales auto-watchdog: prioritizes unanswered customer chats (>=2 working hours) and enforces 72h stale cooldown', () => {
+  // Monday 2026-11-30 14:00 Bangkok (active working hours)
+  const now = new Date('2026-11-30T14:00:00+07:00');
+  const threeHoursAgo = new Date('2026-11-30T11:00:00+07:00');
+  const oneHourAgo = new Date('2026-11-30T13:00:00+07:00');
+  const twentyHoursAgo = new Date('2026-11-29T18:00:00+07:00');
+  const fourDaysAgo = new Date('2026-11-26T10:00:00+07:00');
+  const twentyDaysAgo = new Date('2026-11-10T10:00:00+07:00');
 
-  // 1. Unanswered customer chat >= 2h triggers immediately even if an older plan ran yesterday
+  // 1. Unanswered customer chat >= 2 working hours triggers immediately even if card already has unread flag
   const unanswered = evaluateWatchdogEligibility({
     dealId: 'deal-chat',
     aiEnabled: true,
     status: 'OPEN',
-    hasPendingAiPlan: false,
+    hasPendingAiPlan: true,
+    hasSynthesizedPendingPlan: false,
     dueDate: null,
     createdAt: twentyDaysAgo,
     latestActivityAt: twentyHoursAgo,
@@ -776,6 +803,104 @@ test('sales auto-watchdog: prioritizes unanswered customer chats (>=2h) and enfo
   assert.ok(unanswered.priority > stalePastCooldown.priority);
 });
 
+test('sales auto-watchdog: respects Bangkok working hours (08:00-17:00), Sundays, holidays, personal leaves & overnight 2h SLA', () => {
+  const mondayNight = new Date('2026-11-30T22:00:00+07:00');
+  const midnightCheck = new Date('2026-11-30T23:55:00+07:00');
+  const tuesday9am = new Date('2026-12-01T09:00:00+07:00'); // Only 1 working hour elapsed
+  const tuesday1005am = new Date('2026-12-01T10:05:00+07:00'); // 2h 5m working time elapsed
+  const sundayAfternoon = new Date('2026-11-29T14:00:00+07:00');
+
+  assert.equal(isWithinStaffWorkingHours(midnightCheck), false, 'Night is off-duty');
+  assert.equal(isWithinStaffWorkingHours(sundayAfternoon), false, 'Sunday is off-duty');
+  assert.equal(isWithinStaffWorkingHours(tuesday1005am), true, 'Tuesday 10:05 is active working hours');
+  assert.equal(
+    isWithinStaffWorkingHours(tuesday1005am, new Set(['2026-12-01'])),
+    false,
+    'Company holiday pauses Watchdog'
+  );
+  assert.equal(
+    isWithinStaffWorkingHours(tuesday1005am, new Set(), new Set(['2026-12-01'])),
+    false,
+    'Owner personal leave pauses Watchdog'
+  );
+
+  // Overnight customer message at 22:00 MUST NOT wake staff at midnight
+  const atMidnight = evaluateWatchdogEligibility({
+    dealId: 'deal-night',
+    aiEnabled: true,
+    status: 'OPEN',
+    hasPendingAiPlan: true,
+    hasSynthesizedPendingPlan: false,
+    dueDate: null,
+    createdAt: new Date('2026-11-20T09:00:00+07:00'),
+    latestActivityAt: new Date('2026-11-30T15:00:00+07:00'),
+    latestPlanAt: null,
+    latestCustomerMessageAt: mondayNight,
+    latestStaffMessageAt: new Date('2026-11-30T15:00:00+07:00'),
+    hasInteractiveChat: true,
+    now: midnightCheck,
+  });
+  assert.equal(atMidnight.eligible, false);
+  assert.equal(atMidnight.skippedOutsideWorkHours, true);
+
+  // At 09:00 next morning, only 1 working hour elapsed -> still wait until 10:00
+  const at9am = evaluateWatchdogEligibility({
+    dealId: 'deal-night',
+    aiEnabled: true,
+    status: 'OPEN',
+    hasPendingAiPlan: true,
+    hasSynthesizedPendingPlan: false,
+    dueDate: null,
+    createdAt: new Date('2026-11-20T09:00:00+07:00'),
+    latestActivityAt: new Date('2026-11-30T15:00:00+07:00'),
+    latestPlanAt: null,
+    latestCustomerMessageAt: mondayNight,
+    latestStaffMessageAt: new Date('2026-11-30T15:00:00+07:00'),
+    hasInteractiveChat: true,
+    now: tuesday9am,
+  });
+  assert.equal(at9am.eligible, false);
+
+  // At 10:05 next morning (2h 5m working time), Watchdog alerts Sales cleanly
+  const at1005am = evaluateWatchdogEligibility({
+    dealId: 'deal-night',
+    aiEnabled: true,
+    status: 'OPEN',
+    hasPendingAiPlan: true,
+    hasSynthesizedPendingPlan: false,
+    dueDate: null,
+    createdAt: new Date('2026-11-20T09:00:00+07:00'),
+    latestActivityAt: new Date('2026-11-30T15:00:00+07:00'),
+    latestPlanAt: null,
+    latestCustomerMessageAt: mondayNight,
+    latestStaffMessageAt: new Date('2026-11-30T15:00:00+07:00'),
+    hasInteractiveChat: true,
+    now: tuesday1005am,
+  });
+  assert.equal(at1005am.eligible, true);
+  assert.equal(at1005am.reason, 'WATCHDOG_UNANSWERED');
+
+  // If owner is on personal leave on Tuesday 2026-12-01, do NOT buzz them
+  const onLeave = evaluateWatchdogEligibility({
+    dealId: 'deal-night',
+    aiEnabled: true,
+    status: 'OPEN',
+    hasPendingAiPlan: true,
+    hasSynthesizedPendingPlan: false,
+    dueDate: null,
+    createdAt: new Date('2026-11-20T09:00:00+07:00'),
+    latestActivityAt: new Date('2026-11-30T15:00:00+07:00'),
+    latestPlanAt: null,
+    latestCustomerMessageAt: mondayNight,
+    latestStaffMessageAt: new Date('2026-11-30T15:00:00+07:00'),
+    hasInteractiveChat: true,
+    ownerPersonalLeaves: new Set(['2026-12-01']),
+    now: tuesday1005am,
+  });
+  assert.equal(onLeave.eligible, false);
+  assert.equal(onLeave.skippedOutsideWorkHours, true);
+});
+
 test('AI Quick Quote fixes: protects high-trust GLOBAL alias with CUSTOMER override and ranks relevant hints first', () => {
   // 1. High-trust GLOBAL alias (usageCount >= 3) redirected to CUSTOMER override when companyId is known
   const protectedWrite = resolveQuotationAliasWriteStrategy({
@@ -838,4 +963,274 @@ test('AI Quick Quote fixes: protects high-trust GLOBAL alias with CUSTOMER overr
     'rare-match',
     'Relevant alias from pasted order text must rank #1 even when >60 aliases exist'
   );
+});
+
+test('ai-agent banner dedupe: detects duplicate CREATE_TODO overlapping humanAdvice without blocking distinct tasks', () => {
+  assert.equal(
+    isDuplicateAdviceTodo(
+      { recommendedAction: 'ตรวจสอบไฟล์ Price List (Khalet).pdf และอีเมลโรงงานที่ YUI ส่งมา' },
+      'ตรวจสอบไฟล์ Price List (Khalet).pdf และอีเมลโรงงานที่ YUI ส่งมา (planning@carebeau-enjoy.com)'
+    ),
+    true,
+    'Exact/overlapping To-Do must be suppressed when humanAdvice already shows it'
+  );
+
+  assert.equal(
+    isDuplicateAdviceTodo(
+      { recommendedAction: 'โทรติดตามสถานะ อย. กับเจ้าหน้าที่ DITP' },
+      'ส่งใบเสนอราคา SPF50 ฉบับปรับราคาให้ลูกค้าทางอีเมล'
+    ),
+    false,
+    'Distinct actionable To-Do must remain allowed'
+  );
+});
+
+test('AI Overview SWR boundary & Shared Product Brain matcher unify catalog + AI Quick Quote aliases', () => {
+  // 1. Strict On-Demand SWR key boundary
+  assert.equal(dealAiOverviewKey('deal-1', 'activity', false, true), null);
+  assert.equal(dealAiOverviewKey('deal-1', 'notes', true, true), null);
+  assert.equal(dealAiOverviewKey('deal-1', 'activity', true, false), null);
+  assert.deepEqual(dealAiOverviewKey('deal-1', 'activity', true, true), ['deal-ai-overview', 'deal-1']);
+  assert.equal(isDealAiOverviewKey(['deal-ai-overview', 'deal-1']), true);
+  assert.equal(isDealAiOverviewKey(['pipeline-deals', 'u1']), false);
+
+  // 2. Shared Product Brain matches learned AI Quick Quote aliases & live catalog cartonQuantity
+  const brain = matchSharedProductBrain({
+    searchText: 'Hello, we want to order น้ำมันนวด 450 and Aloe Vera oil 2 boxes. How many bottles per box?',
+    companyId: 'comp-1',
+    catalog: [
+      {
+        id: 'prod-oil',
+        name: 'Carebeau Massage Oil 450ml',
+        brand: 'Carebeau',
+        category: 'Body Oil',
+        description: 'น้ำมันนวดตัว 450ml',
+        cartonQuantity: 12,
+        variants: [
+          { id: 'v-aloe', formula: 'Aloe Vera', fullName: 'Carebeau Massage Oil Aloe Vera', thaiName: 'ว่านหางจระเข้', price: 95 },
+        ],
+      },
+      {
+        id: 'prod-unrelated',
+        name: 'Deya Whitening Scrub 500g',
+        brand: 'Deya',
+        category: 'Scrub',
+        description: null,
+        cartonQuantity: 24,
+        variants: [{ id: 'v-scrub', formula: 'Milk', fullName: null, thaiName: null, price: 80 }],
+      },
+    ],
+    aliases: [
+      {
+        id: 'alias-1',
+        scopeKey: 'GLOBAL',
+        companyId: null,
+        normalizedPhrase: 'น้ำมันนวด 450',
+        rawExamples: ['น้ำมันนวด 450'],
+        productId: 'prod-oil',
+        variantId: 'v-aloe',
+        defaultUnitType: 'CARTON',
+        usageCount: 12,
+        rejectCount: 0,
+        lastUsedAt: '2026-11-30T00:00:00.000Z',
+      },
+    ],
+  });
+
+  assert.equal(brain.matchedAliases.length, 1);
+  assert.equal(brain.matchedProducts[0]?.id, 'prod-oil');
+  assert.ok(brain.promptBlock.includes('12 ชิ้น/ลัง'), 'Injects real cartonQuantity from Product catalog');
+  assert.ok(brain.promptBlock.includes('น้ำมันนวด 450'), 'Injects shared AI Quick Quote alias');
+
+  // 3. Unknown product term filter removes dismissed non-catalog items & already-learned aliases
+  const filteredUnknowns = filterUnknownProductTerms({
+    rawTerms: [
+      { rawPhrase: 'น้ำมันนวด 450', contextNote: 'Already learned' },
+      { rawPhrase: 'Custom Brand Serum XYZ', contextNote: 'Marked not our product' },
+      { rawPhrase: 'Aloe Vera oil', contextNote: '2 boxes' },
+    ],
+    dismissedNormalizedPhrases: new Set(['custom brand serum xyz']),
+    knownAliasNormalizedPhrases: new Set(['น้ำมันนวด 450']),
+  });
+  assert.deepEqual(
+    filteredUnknowns.map((u) => u.rawPhrase),
+    ['Aloe Vera oil']
+  );
+});
+
+test('advisor slash commands: parse, dropup filtering, and non-destructive pill insertion', () => {
+  // 1. Parsing /reply with user explanation
+  const replyParsed = parseAdvisorSlashCommand(
+    '/reply ฉันจะตอบประมาณว่า โรงงานไม่มีน้ำมัน มีแต่ Aloe Vera Gel แนะนำแทน'
+  );
+  assert.equal(replyParsed.command?.name, 'reply');
+  assert.equal(replyParsed.actionType, 'SEND_EXTERNAL_REPLY');
+  assert.equal(
+    replyParsed.instruction,
+    'ฉันจะตอบประมาณว่า โรงงานไม่มีน้ำมัน มีแต่ Aloe Vera Gel แนะนำแทน'
+  );
+
+  // 2. Parsing bare /todo (no extra text) still resolves action type cleanly
+  const bareTodo = parseAdvisorSlashCommand('/todo');
+  assert.equal(bareTodo.actionType, 'CREATE_TODO');
+  assert.equal(bareTodo.instruction, '');
+
+  // 3. Unknown slash command or normal text stays plain question
+  const unknownCmd = parseAdvisorSlashCommand('/unknown hello');
+  assert.equal(unknownCmd.command, null);
+  assert.equal(unknownCmd.actionType, null);
+
+  const plainQuestion = parseAdvisorSlashCommand('Aloe Vera Gel มีกี่ขวดต่อลัง?');
+  assert.equal(plainQuestion.command, null);
+  assert.equal(plainQuestion.actionType, null);
+
+  // 4. Slash dropup opens on "/" and filters on "/re", closes after Space
+  const openAll = getAdvisorSlashMenuState('/');
+  assert.equal(openAll.isOpen, true);
+  assert.equal(openAll.matches.length, 4);
+
+  const filtered = getAdvisorSlashMenuState('/re');
+  assert.equal(filtered.isOpen, true);
+  assert.deepEqual(
+    filtered.matches.map((m) => m.name),
+    ['reply']
+  );
+
+  const closedAfterSpace = getAdvisorSlashMenuState('/reply ฉันจะตอบว่า');
+  assert.equal(closedAfterSpace.isOpen, false);
+
+  // 5. Clicking a pill inserts `/cmd ` or swaps existing command while preserving guidance
+  assert.equal(applyAdvisorSlashCommand('', 'reply'), '/reply ');
+  assert.equal(applyAdvisorSlashCommand('/ac', 'activity'), '/activity ');
+  assert.equal(
+    applyAdvisorSlashCommand('/reply แจ้งลูกค้าว่ามี Aloe Vera Gel', 'activity'),
+    '/activity แจ้งลูกค้าว่ามี Aloe Vera Gel'
+  );
+  assert.equal(
+    applyAdvisorSlashCommand('แจ้งลูกค้าว่ามี Aloe Vera Gel', 'reply'),
+    '/reply แจ้งลูกค้าว่ามี Aloe Vera Gel'
+  );
+});
+
+test('product brain: Thai cosmetic synonyms match English catalog products and carton specs', () => {
+  const expanded = expandThaiCosmeticSearchText('น้ำมันว่านหางจระเข้ไม่มีครับ มีแต่เจลว่านหางจระเข้');
+  assert.ok(expanded.includes('aloe'), 'Expands ว่านหางจระเข้ -> aloe');
+  assert.ok(expanded.includes('gel'), 'Expands เจล -> gel');
+
+  const brain = matchSharedProductBrain({
+    searchText: 'น้ำมันว่านหางจระเข้ไม่มีครับ มีแต่เจลว่านหางจระเข้ครับ',
+    companyId: null,
+    catalog: [
+      {
+        id: 'prod-aloe-gel-450',
+        name: 'Carebeau Aloe Vera Soothing Massage Gel 450ml',
+        brand: 'Carebeau',
+        category: 'Massage Gel',
+        description: null,
+        cartonQuantity: 12,
+        variants: [{ id: 'v1', formula: 'Aloe Vera', fullName: null, thaiName: null, price: 110 }],
+      },
+      {
+        id: 'prod-shampoo',
+        name: 'Carebeau Hair Shampoo 1000ml',
+        brand: 'Carebeau',
+        category: 'Hair Care',
+        description: null,
+        cartonQuantity: 6,
+        variants: [{ id: 'v2', formula: 'Keratin', fullName: null, thaiName: null, price: 150 }],
+      },
+    ],
+    aliases: [],
+  });
+
+  assert.equal(brain.matchedProducts[0]?.id, 'prod-aloe-gel-450');
+  assert.ok(brain.promptBlock.includes('12 ชิ้น/ลัง'));
+});
+
+test('long-term memory: Account Living Profile enforces bounded ~300-token overwrite & never bloats', () => {
+  const initial = mergeAccountLivingProfile(
+    {},
+    {
+      preferredLanguage: 'english',
+      marketRegion: 'Belgium (EU)',
+      buyerType: 'Spa Distributor',
+      keyContacts: [
+        { name: 'Paul', role: 'Buyer', salutation: null },
+        { name: 'Sivilai', role: 'Coordinator', salutation: null },
+      ],
+      preferredProducts: ['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8'],
+      specialRequirements: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6'],
+      relationshipSummary: 'A'.repeat(400),
+    },
+    '2026-12-01T00:00:00.000Z'
+  );
+
+  assert.equal(initial.preferredLanguage, 'en');
+  assert.equal(initial.preferredProducts.length, 6, 'Preferred products capped at 6');
+  assert.equal(initial.commercialPreferences.specialRequirements.length, 5, 'Special requirements capped at 5');
+  assert.equal(initial.relationshipSummary?.length, 220, 'Summary capped at 220 chars');
+
+  // Overwrite merge updates changed scalar fields without duplicating existing products
+  const updated = mergeAccountLivingProfile(
+    initial,
+    {
+      deliveryPreference: 'Factory pickup or Pattaya dealer',
+      preferredProducts: ['Aloe Vera Gel 450ml', 'P1'],
+    },
+    '2026-12-02T00:00:00.000Z'
+  );
+  assert.equal(updated.marketRegion, 'Belgium (EU)', 'Preserves unchanged durable fields');
+  assert.equal(updated.commercialPreferences.deliveryPreference, 'Factory pickup or Pattaya dealer');
+  assert.equal(updated.preferredProducts[0], 'Aloe Vera Gel 450ml', 'Prioritizes newest product');
+  assert.equal(updated.preferredProducts.length, 6, 'Stays strictly bounded after merge');
+
+  const promptBlock = formatAccountLivingProfileForPrompt(sanitizeAccountLivingProfile(updated));
+  assert.ok(promptBlock && promptBlock.length < 1200, 'Rendered Account Core Block stays well under ~300-token budget');
+});
+
+test('deal working memory & scoped prompts: ticks off resolved questions and isolates command rules', () => {
+  const legacyParsed = parseDealWorkingMemory(['จำนวนขวดต่อลัง', 'ร้านตัวแทนพัทยาหรือรับที่โรงงาน']);
+  assert.equal(legacyParsed.openCustomerQuestions.length, 2);
+
+  const afterSalesAnswer = mergeDealWorkingMemory(legacyParsed, {
+    resolvedQuestions: ['ร้านตัวแทนพัทยา'],
+    newDealFacts: [
+      'ไม่มีน้ำมันว่านหางจระเข้ มีแต่ Carebeau Aloe Vera Gel 450ml (12 ชิ้น/ลัง)',
+      'ให้ลูกค้ามารับสินค้าที่โรงงานได้เลย',
+    ],
+  });
+
+  assert.deepEqual(
+    afterSalesAnswer.openCustomerQuestions,
+    ['จำนวนขวดต่อลัง'],
+    'Resolved question is ticked off cleanly'
+  );
+  assert.equal(afterSalesAnswer.knownDealFacts.length, 2);
+
+  const memBlock = formatDealWorkingMemoryForPrompt(afterSalesAnswer);
+  assert.ok(memBlock?.includes('[ ] จำนวนขวดต่อลัง'));
+  assert.ok(memBlock?.includes('[✓] ให้ลูกค้ามารับสินค้าที่โรงงานได้เลย'));
+
+  // Scoped directives keep prompts short and isolated per command
+  const replyPrompt = buildScopedAdvisorDirective({
+    actionType: 'SEND_EXTERNAL_REPLY',
+    slashName: 'reply',
+    todayBangkokIso: '2026-12-01',
+  });
+  assert.ok(replyPrompt.includes('SEND_EXTERNAL_REPLY'));
+  assert.ok(!replyPrompt.includes('SET_DUE_DATE'), 'Reply mode does not include unused Due Date rules');
+
+  const duePrompt = buildScopedAdvisorDirective({
+    actionType: 'SET_DUE_DATE',
+    slashName: 'due',
+    todayBangkokIso: '2026-12-01',
+  });
+  assert.ok(duePrompt.includes('2026-12-01'));
+  assert.ok(!duePrompt.includes('SEND_EXTERNAL_REPLY'), 'Due mode does not include unused Reply rules');
+
+  const generalPrompt = buildScopedAdvisorDirective({
+    todayBangkokIso: '2026-12-01',
+  });
+  assert.ok(generalPrompt.includes('Open Customer Questions'));
+  assert.ok(generalPrompt.includes('memoryUpdates'));
 });

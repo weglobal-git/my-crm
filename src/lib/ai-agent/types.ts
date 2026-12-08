@@ -364,3 +364,104 @@ export function dealChannelsKey(
 export function isDealChannelsKey(key: unknown): boolean {
   return Array.isArray(key) && key[0] === 'deal-ai-channels';
 }
+
+// =============================================================================
+// Google AI Overview + Ask Anything Sales Advisor + Shared Product Brain Types
+// =============================================================================
+
+export type AiOverviewSourceKind =
+  | 'LINE'
+  | 'WHATSAPP'
+  | 'EMAIL'
+  | 'ACTIVITY'
+  | 'QUOTATION'
+  | 'CATALOG';
+
+export interface AiOverviewBullet {
+  label: string;
+  text: string;
+  sources?: AiOverviewSourceKind[];
+}
+
+export interface AiOverviewUnknownProduct {
+  rawPhrase: string;
+  contextNote?: string | null;
+}
+
+export interface DealAiOverviewDTO {
+  leadBeforeHighlight: string;
+  highlightedPhrase: string;
+  leadAfterHighlight: string;
+  leadSources: AiOverviewSourceKind[];
+  sectionHeading: string;
+  bullets: AiOverviewBullet[];
+  closingNote: string | null;
+  unknownProducts: AiOverviewUnknownProduct[];
+  sourcePreviews: AiSourcePreviewItem[];
+  riskLevel: 'NONE' | 'WARNING' | 'CRITICAL';
+  generatedAt: string;
+  hasInteractiveChat: boolean;
+  activeInteractiveChannel: 'LINE_GROUP' | 'WHATSAPP_COEX' | null;
+}
+
+export type AiAdvisorActionType =
+  | 'LOG_ACTIVITY'
+  | 'CREATE_TODO'
+  | 'SEND_EXTERNAL_REPLY'
+  | 'SET_DUE_DATE';
+
+export interface AiAdvisorDraftAction {
+  actionType: AiAdvisorActionType;
+  title: string;
+  draftText: string;
+  channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | null;
+  grade?: 'PROGRESS_27H' | 'OUTREACH_27H';
+  dueDateIso?: string | null;
+  dueDateReason?: string | null;
+}
+
+export interface AiAdvisorChatMessage {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface AiAdvisorAskResponse {
+  replyText: string;
+  sources: AiOverviewSourceKind[];
+  clarifyingQuestions?: string[];
+  suggestedNextCommand?: 'reply' | 'activity' | 'todo' | 'due' | null;
+  draftAction: AiAdvisorDraftAction | null;
+  unknownProducts: AiOverviewUnknownProduct[];
+}
+
+export interface CatalogProductPickerOption {
+  productId: string;
+  productName: string;
+  brand: string | null;
+  cartonQuantity: number | null;
+  variants: Array<{
+    id: string;
+    formula: string;
+    price: number;
+  }>;
+}
+
+/**
+ * On-demand SWR key factory for a deal's Google-style AI Overview.
+ * Fetches ONLY when the drawer is open on the Activity tab AND AI is enabled or pending.
+ */
+export function dealAiOverviewKey(
+  dealId?: string,
+  activeTab?: string,
+  isOpen?: boolean,
+  shouldLoadOverview?: boolean
+): ['deal-ai-overview', string] | null {
+  if (!isOpen || activeTab !== 'activity' || !dealId || !shouldLoadOverview) {
+    return null;
+  }
+  return ['deal-ai-overview', dealId];
+}
+
+export function isDealAiOverviewKey(key: unknown): boolean {
+  return Array.isArray(key) && key[0] === 'deal-ai-overview';
+}

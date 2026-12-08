@@ -181,6 +181,8 @@ model Company {
   productAliases QuotationProductAlias[]
   channelThreads ChannelThread[]
   aiLearningRules AgentLearningRule[]
+  aiProfile      CompanyAiProfile?
+  exportEntities ExportEntity[]
 
   @@index([status])
   @@index([starRating])
@@ -250,6 +252,7 @@ model Contact {
   department        Department?   @relation(fields: [departmentId], references: [id])
   logs              ContactLog[]
   quotations        Quotation[]   @relation("QuotationContact")
+  exportEntityContacts ExportEntityContact[]
 
   @@index([companyId])
   @@index([departmentId])
@@ -1235,6 +1238,20 @@ model ExternalMessage {
   @@index([batchStatus, occurredAt])
 }
 
+model CompanyAiProfile {
+  id              String    @id @default(cuid())
+  companyId       String    @unique
+  profileJson     Json      @default("{}")
+  summaryText     String?   @db.Text
+  version         Int       @default(1)
+  lastRefreshedAt DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  company         Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([lastRefreshedAt])
+}
+
 model DealIntelligenceState {
   id                    String      @id @default(cuid())
   opportunityId         String      @unique
@@ -1339,4 +1356,510 @@ model AgentLearningRule {
   @@index([companyId])
   @@index([departmentId])
   @@index([lastUsedAt(sort: Desc)])
+}
+
+// ============================================================================
+// Admin-Only Export Intelligence & Importer Plan (/plan)
+// ============================================================================
+
+model ExportPlanApiConfig {
+  id                     String   @id @default("global")
+  searchProvider         String   @default("serpapi")
+  searchApiKeyEnc        String?  @db.Text
+  blProvider             String   @default("billofladingdata")
+  blApiKeyEnc            String?  @db.Text
+  blBaseUrl              String?
+  ukChApiKeyEnc          String?  @db.Text
+  googlePlacesKeyEnc     String?  @db.Text
+  searchApiMonthlyBudget Int      @default(1000)
+  searchApiUsedMonth     String?
+  searchApiUsedCount     Int      @default(0)
+  updatedAt              DateTime @updatedAt
+}
+
+model ExportMocStat {
+  id            String   @id @default(cuid())
+  year          Int
+  month         Int
+  hsCode        String
+  countryCode   String
+  countryNameEn String
+  countryNameTh String
+  monthQty      Float    @default(0)
+  accQty        Float    @default(0)
+  monthValueUsd Float    @default(0)
+  accValueUsd   Float    @default(0)
+  monthValueThb Float    @default(0)
+  accValueThb   Float    @default(0)
+  syncedAt      DateTime @default(now())
+
+  @@unique([year, month, hsCode, countryCode])
+  @@index([year, month, hsCode])
+  @@index([countryCode, hsCode])
+}
+
+model ExportMarketListing {
+  id              String   @id @default(cuid())
+  countryCode     String
+  hsCode          String
+  platform        String
+  query           String
+  title           String
+  brand           String?
+  normalizedBrand String?
+  seller          String?
+  priceLocal      Float?
+  currency        String?
+  priceThb        Float?
+  itemsSold       Int?
+  rating          Float?
+  reviews         Int?
+  thumbnailUrl    String?  @db.Text
+  productUrl      String?  @db.Text
+  adActiveDays    Int?
+  snippet         String?  @db.Text
+  fetchedAt       DateTime @default(now())
+
+  @@index([countryCode, platform, fetchedAt(sort: Desc)])
+  @@index([countryCode, hsCode])
+  @@index([countryCode, normalizedBrand])
+  @@index([countryCode, hsCode, platform, query])
+}
+
+model ExportRdBrief {
+  id                    String   @id @default(cuid())
+  countryCode           String
+  hsCode                String
+  track                 String   @default("FAST_TRACK")
+  title                 String
+  conceptSummary        String   @db.Text
+  heroIngredients       String?  @db.Text
+  packSizeSpec          String?
+  shelfPriceMinThb      Float?
+  shelfPriceMaxThb      Float?
+  maxFobThb             Float?
+  targetFactoryCostThb  Float?
+  painPointsJson        Json     @default("[]")
+  regulatoryNotes       String?  @db.Text
+  closestCatalogProduct String?
+  status                String   @default("IDEA")
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@index([countryCode, createdAt(sort: Desc)])
+  @@index([status])
+}
+
+model ExportImporterLead {
+  id                   String   @id @default(cuid())
+  countryCode          String
+  hsCode               String?
+  companyName          String
+  normalizedName       String
+  source               String
+  shipmentCount        Int?
+  avgShipmentUsd       Float?
+  totalValueUsd        Float?
+  totalWeightKg        Float?
+  brandsOrProductsJson Json     @default("[]")
+  topSuppliersJson     Json     @default("[]")
+  address              String?  @db.Text
+  phone                String?
+  website              String?
+  email                String?
+  lastActiveDate       String?
+  aiAnalysisJson       Json?
+  crmCompanyId         String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@unique([countryCode, normalizedName, source])
+  @@index([countryCode, source])
+  @@index([countryCode, hsCode])
+  @@index([crmCompanyId])
+}
+
+// ============================================================================
+// Export Intelligence Schema v2.1 — 10 Lean Tables (Hardened Knowledge Graph)
+// Compatible with Prisma 6 + PostgreSQL (Neon) + Local Antigravity Cron
+// Principle: Pay Once / Research Once -> Store Forever -> Zero Duplicate Spend
+// ============================================================================
+
+/// 1. GOLDEN MASTER ENTITY: 1 ACTIVE row = 1 real legal importer/distributor per country
+/// Unifies Gov FDA + Customs B/L + Corp Registry + Places + Local Antigravity AI
+model ExportEntity {
+  id                     String    @id @default(cuid())
+  countryCode            String    // Strict ISO-2: PH, VN, MY, SG, ID, AE, SA, JP, AU, GB...
+  canonicalName          String
+  normalizedName         String    // Unified NFD/Unicode/suffix-stripped key
+  rootDomain             String?   // PSL-extracted corporate domain (SKIP_DOMAINS filtered)
+  brandStemKey           String?   // e.g. "stem:nanabeauty" (group multi-branch chains)
+  matchingCoreKey        String?   // Secondary fuzzy core key for candidate blocking
+
+  // Entity Lifecycle, Soft-Merge Tombstone & Corporate Hierarchy
+  status                 String    @default("ACTIVE") // ACTIVE | MERGED | ARCHIVED
+  mergedIntoEntityId     String?   // Non-null when status="MERGED" (prevents zombie re-spawn)
+  mergedAt               DateTime?
+  mergedById             String?
+  mergeReason            String?
+  parentGroupId          String?   // Optional parent holding group (e.g. DKSH regional)
+
+  // Governance, Verification & Field-Level Survivorship
+  verificationStatus     String    @default("UNVERIFIED_AI") // VERIFIED_GOV | VERIFIED_BL | HUMAN_VERIFIED | UNVERIFIED_AI | FLAGGED_CONFLICT | REJECTED
+  verifiedById           String?
+  verifiedAt             DateTime?
+  fieldProvenanceJson    Json      @default("{}") // { website: { tier: "T4", rank: 80, source: "SG_ACRA", updatedAt: "..." } }
+  lockedFields           String[]  @default([])   // Human-locked fields immutable to all T2-T8 automated writes
+  websiteFailCount       Int       @default(0)    // Consecutive HTTP failures (never null-clobber website!)
+
+  // Classification & Factory Readiness
+  entityRole             String    @default("UNCLEAR") // IMPORTER_DISTRIBUTOR | RETAIL_CHAIN | WHOLESALER | SALON_EQUIPMENT | BRAND_OWNER | UNCLEAR
+  importExperience       String    @default("UNKNOWN") // Monotonic: PROVEN_FDA > PROVEN_BL > PROVEN_WEB > LIKELY > LOW > UNKNOWN
+  factoryFit             String    @default("UNKNOWN") // HIGH | MEDIUM | LOW | UNKNOWN
+  obmFit                 Boolean   @default(false)
+  oemFit                 Boolean   @default(false)
+  baseFitScore           Int       @default(0)         // Filter-independent score; HS filter boost applied at read time
+
+  // Canonical Direct Contact (Best verified value per Survivorship Matrix)
+  website                String?
+  phone                  String?   // E.164 validated via libphonenumber-js
+  whatsappDigits         String?   // E.164 digits only for 1-click wa.me
+  generalEmail           String?
+  address                String?   @db.Text
+  city                   String?
+
+  // System-Computed Rollups ONLY (updated via recomputeExportEntityRollups under SELECT ... FOR UPDATE)
+  primaryHs6             String?
+  fdaHsCountsJson        Json      @default("{}")      // Strictly from ACTIVE ExportFdaRegistration
+  blHsCountsJson         Json      @default("{}")      // Strictly from canonical IMPORTER ExportCustomsShipment
+  carriedBrandsJson      Json      @default("[]")
+  provenOriginsJson      Json      @default("[]")      // Strictly from Gov FDA / Customs B/L child tables
+  aiOriginsJson          Json      @default("[]")      // From website/AI audits (never mixes into provenOriginsJson)
+  topThaiSuppliersJson   Json      @default("[]")
+  totalActiveFdaSkus     Int       @default(0)
+  totalBlShipments24m    Int       @default(0)         // Active 24-month rolling window (prevents dormant 2023 bias)
+  totalBlValueUsd24m     Decimal   @default(0) @db.Decimal(14, 2)
+  totalBlShipments       Int       @default(0)         // Lifetime canonical B/L shipments
+  totalBlValueUsd        Decimal   @default(0) @db.Decimal(14, 2)
+  avgValuedShipmentUsd   Decimal?  @db.Decimal(14, 2)  // AVG("valueUsd") FILTER (WHERE "valueUsd" > 0 AND "canonicalShipmentId" IS NULL)
+  totalWeightKg          Decimal   @default(0) @db.Decimal(14, 4)
+  lastFdaDate            DateTime? @db.Date
+  lastShipmentDate       DateTime? @db.Date
+  rollupsDirtyAt         DateTime?
+  rollupsComputedAt      DateTime?
+
+  // AI Qualification, Per-SKU Pitch Memory & Local Antigravity Cron Cooldown
+  qualificationSummaryTh String?   @db.Text
+  aiPitchesByProductJson Json?     // Keyed by productId/SKU so per-SKU pitches never overwrite each other
+  qualifiedAt            DateTime?
+  enrichedAt             DateTime?
+  nextResearchAfter      DateTime? // Cooldown timestamp driving sleep-safe Local Antigravity Cron selection
+  lastResearchRunId      String?   // Latest cron run correlation ID
+
+  // Bridge to Core CRM (non-unique: multi-subsidiary entities e.g. DKSH MY + SG may link 1 Company)
+  crmCompanyId           String?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  // Relations
+  crmCompany             Company?                   @relation(fields: [crmCompanyId], references: [id], onDelete: SetNull)
+  mergedIntoEntity       ExportEntity?              @relation("ExportEntityMergeTarget", fields: [mergedIntoEntityId], references: [id], onDelete: SetNull)
+  mergedFromEntities     ExportEntity[]             @relation("ExportEntityMergeTarget")
+  parentGroup            ExportEntity?              @relation("ExportEntityParentGroup", fields: [parentGroupId], references: [id], onDelete: SetNull)
+  subsidiaryEntities     ExportEntity[]             @relation("ExportEntityParentGroup")
+  aliases                ExportEntityAlias[]
+  sources                ExportEntitySource[]
+  fdaRegistrations       ExportFdaRegistration[]
+  customsShipments       ExportCustomsShipment[]
+  brandLinks             ExportCountryBrandEntity[]
+  contacts               ExportEntityContact[]
+  researchArtifacts      ExportResearchArtifact[]
+
+  @@index([countryCode, status, baseFitScore(sort: Desc)])
+  @@index([countryCode, status, normalizedName])
+  @@index([countryCode, status, nextResearchAfter])
+  @@index([countryCode, entityRole, factoryFit])
+  @@index([countryCode, rootDomain])
+  @@index([countryCode, brandStemKey])
+  @@index([countryCode, matchingCoreKey])
+  @@index([mergedIntoEntityId])
+  @@index([parentGroupId])
+  @@index([rollupsDirtyAt])
+  @@index([crmCompanyId])
+}
+
+/// 2. UNIFIED IDENTIFIERS, ALIASES & LEGACY LEAD MAP (Prevents Duplicates & Zombie Loops)
+/// Rule: Block auto-merge if two ACTIVE entities hold conflicting isAuthoritative=true values for the same keyType
+model ExportEntityAlias {
+  id              String   @id @default(cuid())
+  entityId        String
+  countryCode     String   // Strict ISO-2
+  keyType         String   // SG_UEN | MY_SSM | ID_NPWP | ID_NIB | PH_LTO | PH_SEC | AU_ABN | UK_CH | FR_SIREN | NO_ORGNR | FI_YTUNNUS | JP_NTA | GOOGLE_PLACE_ID | LEGACY_LEAD_ID | LEGAL_NAME | DBA_NAME | BL_CONSIGNEE | FDA_NAME | VERIFIED_DOMAIN
+  normalizedValue String
+  rawValue        String?
+  isAuthoritative Boolean  @default(false) // Only T1/T2/T4 may set true; T3/T5-T8 MUST write false
+  sourceType      String?
+  createdAt       DateTime @default(now())
+
+  entity          ExportEntity @relation(fields: [entityId], references: [id], onDelete: Restrict)
+
+  @@unique([countryCode, keyType, normalizedValue])
+  @@index([entityId, keyType])
+}
+
+/// 3. MULTI-SOURCE PROVENANCE: Structured Observation Log per Source (Merge-Safe, Capped <= 16KB)
+model ExportEntitySource {
+  id                 String    @id @default(cuid())
+  entityId           String
+  sourceType         String    // MY_NPRA | SG_HSA | SG_ACRA | ID_BPOM | PH_FDA | BL_VOLZA | BL_CSV | GOOGLE_PLACES | AI_RESEARCH | ANTIGRAVITY_LOCAL_AGENT | UK_CH | AU_ABR | FR_INSEE | NO_BRREG | FI_PRH | JP_NTA
+  sourceRecordKey    String    // Deterministic per-observation key, independent of entityId (safe on merge!)
+  externalId         String?   // Nullable (place_id, UEN, SIREN, etc.) — MUST write null, NEVER ""
+  rawEntityName      String?
+  originalEntityId   String?   // Audit pointer if reparented during entity merge
+  sourceUrl          String?   @db.Text
+  confidenceScore    Int       @default(80)
+  sourceSnapshotJson Json?     // Structured JSON ONLY, capped <= 16KB (NEVER persist raw HTML or Jina Markdown!)
+  payloadHash        String?   // SHA-256 of canonical structured payload
+  fetchedAt          DateTime  @default(now())
+  expiresAt          DateTime?
+
+  entity             ExportEntity @relation(fields: [entityId], references: [id], onDelete: Restrict)
+
+  @@unique([sourceType, sourceRecordKey])
+  @@unique([sourceType, externalId]) // Postgres NULLS DISTINCT allows multiple nulls without collision
+  @@index([entityId, sourceType])
+  @@index([sourceType, fetchedAt(sort: Desc)])
+}
+
+/// 4. FOREIGN FDA / COSMETIC NOTIFICATIONS (T2 GOV_FDA ONLY — AI/B/L ZERO WRITE ACCESS!)
+model ExportFdaRegistration {
+  id               String    @id @default(cuid())
+  entityId         String
+  countryCode      String
+  registrySource   String    // MY_NPRA | SG_HSA | ID_BPOM | PH_FDA | SA_SFDA | TW_TFDA
+  recordKey        String    // "reg:<UPPER_NO>" or "hsa:<sha256(normCompany|normBrand|normProduct)>"
+  registrationNo   String?   // Nullable: SKU-level official IDs only (SG_HSA lacks regNo; PH LTO goes in ExportEntityAlias)
+  brandName        String?
+  normalizedBrand  String?   // Shared normalizeBrandKey() token
+  productName      String
+  hsCode6          String?   // Classified 6-digit HS
+  originCountry    String?   // e.g. "TH"
+  originSource     String    @default("OFFICIAL") // OFFICIAL | BRAND_INFERRED
+  manufacturerName String?
+  status           String    @default("ACTIVE")   // ACTIVE | EXPIRED | REVOKED
+  notifiedDate     DateTime? @db.Date
+  expiryDate       DateTime? @db.Date
+  lastSeenInSyncAt DateTime  @default(now())      // Drives expiry sweep on every sync
+  fetchedAt        DateTime  @default(now())
+
+  entity           ExportEntity @relation(fields: [entityId], references: [id], onDelete: Restrict)
+
+  @@unique([countryCode, registrySource, recordKey])
+  @@index([countryCode, registrySource, status, lastSeenInSyncAt])
+  @@index([countryCode, normalizedBrand])
+  @@index([countryCode, hsCode6])
+  @@index([originCountry, countryCode])
+  @@index([entityId, status])
+}
+
+/// 5. CUSTOMS BILL OF LADING (B/L) VAULT (T3 CUSTOMS_BL ONLY — AI/FDA ZERO WRITE ACCESS!)
+/// Note: Add PostgreSQL pg_trgm GIN index on productDescription in DB-3 SQL migration
+model ExportCustomsShipment {
+  id                  String    @id @default(cuid())
+  importerEntityId    String?   // Nullable: FORWARDER_BROKER / BANK_LC / MASKED rows stay unlinked until resolved
+  originCountry       String    @default("TH")
+  destinationCountry  String
+  shipmentDate        DateTime  @db.Date
+  hsCode              String    // 6-10 digits as declared
+  declaredHs6         String?   // Normalized 6-digit declared HS
+  inferredHs6         String?   // Reclassified 6-digit HS from productDescription (resolves HS 330499 bucket)
+  consigneeRawName    String?
+  notifyPartyRawName  String?   // Promoted when consignee is a Bank/L/C or Freight Forwarder
+  consigneeRole       String    @default("IMPORTER") // IMPORTER | FORWARDER_BROKER | BANK_LC | MASKED | CONSOLIDATOR
+  exporterName        String?   // Thai competitor factory (e.g. Lolane, Karmart, Srichand)
+  normalizedExporter  String?
+  productDescription  String?   @db.Text
+  detectedBrands      String[]  @default([])
+  billOfLadingNo      String?
+  declarationNo       String?
+  lineItemNo          Int?
+  valuationBasis      String?   // FOB | CIF | ASSESSED
+  weightBasis         String?   // NET | GROSS
+  valueUsd            Decimal?  @db.Decimal(14, 2)
+  weightKg            Decimal?  @db.Decimal(14, 4)
+  usdPerKg            Decimal?  @db.Decimal(14, 4)
+  quantity            Decimal?  @db.Decimal(14, 4)
+  quantityUnit        String?
+  portOfLoading       String?
+  portOfDischarge     String?
+  sourceProvider      String    // VOLZA_API | EXIMNEXT_CSV | SEAIR_CSV | BILLOFLADING_CSV | IMPORTYETI
+  importBatchId       String
+  providerRowKey      String    // Deterministic key within provider (preserves same-day split containers!)
+  canonicalShipmentId String?   // Non-null = reconciled cross-provider duplicate (excluded from rollups!)
+  importedAt          DateTime  @default(now())
+
+  importer            ExportEntity?          @relation(fields: [importerEntityId], references: [id], onDelete: SetNull)
+  canonicalShipment   ExportCustomsShipment? @relation("ExportShipmentCanonical", fields: [canonicalShipmentId], references: [id], onDelete: SetNull)
+  duplicateShipments  ExportCustomsShipment[] @relation("ExportShipmentCanonical")
+
+  @@unique([sourceProvider, providerRowKey])
+  @@index([billOfLadingNo])
+  @@index([canonicalShipmentId])
+  @@index([destinationCountry, declaredHs6])
+  @@index([destinationCountry, inferredHs6])
+  @@index([importerEntityId, shipmentDate(sort: Desc)])
+  @@index([normalizedExporter])
+  @@index([detectedBrands], type: Gin)
+}
+
+/// 6. MULTI-IMPORTER BRAND-TO-ENTITY LINK TABLE (Replaces ExportMarketListing.resolvedEntityId)
+/// Survives ExportMarketListing deleteMany rescans & supports 2-8 parallel importers per brand
+model ExportCountryBrandEntity {
+  id                       String    @id @default(cuid())
+  countryCode              String
+  normalizedBrand          String
+  displayBrand             String?
+  entityId                 String
+  evidenceType             String    // FDA_SKU_EXACT | FDA_BRAND_ACTIVE | BL_BRAND_RECENT | SELLER_MATCH | AI_RESEARCH_CITED | FDA_EXPIRED
+  confidenceScore          Int       // AI_RESEARCH_CITED capped <= 75 (<= 45 if stale >24m)
+  reviewStatus             String    @default("APPROVED") // APPROVED for Gov/B/L; PENDING_REVIEW | REJECTED for AI
+  activeSkuOrShipmentCount Int       @default(0)
+  latestEvidenceDate       DateTime? @db.Date
+  isActive                 Boolean   @default(true)
+  evidenceRefId            String?   // Optional reference to FDA/Artifact/Batch ID
+  updatedAt                DateTime  @updatedAt
+
+  entity                   ExportEntity @relation(fields: [entityId], references: [id], onDelete: Restrict)
+
+  @@unique([countryCode, normalizedBrand, entityId, evidenceType])
+  @@index([countryCode, normalizedBrand, isActive, reviewStatus, confidenceScore(sort: Desc)])
+  @@index([entityId])
+}
+
+/// 7. DECISION MAKERS & ROLE INBOXES (Pay-Once Contact Vault with Survivorship)
+model ExportEntityContact {
+  id                  String    @id @default(cuid())
+  entityId            String
+  contactType         String    @default("PERSON") // PERSON | ROLE_INBOX
+  fullName            String?   // Nullable for ROLE_INBOX (purchasing@, import@)
+  normalizedName      String?
+  jobTitle            String?
+  department          String?   // PROCUREMENT | EXECUTIVE | COMMERCIAL | BRAND | REGULATORY
+  email               String?
+  emailNormalized     String?   // Lowercase trimmed — MUST write null, NEVER ""
+  emailStatus         String    @default("UNVERIFIED") // VERIFIED | CATCH_ALL | UNVERIFIED | BOUNCED
+  phone               String?
+  whatsappDigits      String?
+  linkedinUrl         String?
+  linkedinSlug        String?   // Canonical profile slug — MUST write null, NEVER ""
+  employmentStatus    String    @default("ACTIVE") // ACTIVE | DEPARTED | BOUNCED_LEFT
+  sourceProvider      String    // APOLLO | HUNTER | PROSPEO | SERP_LINKEDIN | WEBSITE_SCRAPE | AI_RESEARCH | ANTIGRAVITY_LOCAL_AGENT | MANUAL
+  confidence          Int       @default(80)
+  outreachStatus      String    @default("NEW") // NEW | CONTACTED | REPLIED | MEETING | DISQUALIFIED (T1 Human/CRM ONLY!)
+  lockedFields        String[]  @default([])
+  providerSignalsJson Json      @default("{}")
+  crmContactId        String?
+  verifiedAt          DateTime? // NO @default(now())! Set ONLY on actual verification
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  entity              ExportEntity @relation(fields: [entityId], references: [id], onDelete: Restrict)
+  crmContact          Contact?     @relation(fields: [crmContactId], references: [id], onDelete: SetNull)
+
+  @@unique([entityId, emailNormalized]) // Postgres NULLS DISTINCT
+  @@unique([entityId, linkedinSlug])    // Postgres NULLS DISTINCT
+  @@index([entityId, normalizedName])
+  @@index([entityId, department])
+  @@index([email])
+  @@index([linkedinSlug])
+  @@index([crmContactId])
+}
+
+/// 8. AI DEEP RESEARCH & QUARANTINE VAULT (Local Antigravity Cron + Optional Web Gemini API)
+model ExportResearchArtifact {
+  id                     String    @id @default(cuid())
+  entityId               String?
+  countryCode            String
+  hsCode                 String?
+  brandQuery             String?
+  researchType           String    // BRAND_IMPORTER_LOOKUP | WEBSITE_DEEP_AUDIT | CONTACT_CATALOG_VERIFY | COMPETITOR_MAP | REGULATORY_CHECK
+  sourceChannel          String    @default("LOCAL_ANTIGRAVITY_CRON") // LOCAL_ANTIGRAVITY_CRON | WEB_GEMINI_API | MANUAL
+  agentRunId             String?   // Per-item idempotency key (write null, NEVER "", for manual entries)
+  promptOrQuery          String    @db.Text
+  summaryTh              String    @db.Text
+  structuredFindingsJson Json      @default("{}") // Capped <= 16KB
+  citationsJson          Json      @default("[]") // Verified non-marketplace URLs (<= 10/item)
+  groundingMetadataJson  Json?     // Verified groundingChunks (for WEB_GEMINI_API)
+  evidencePublishedAt    DateTime? @db.Date       // Drives 24-month staleness gate
+  reviewStatus           String    @default("PENDING_REVIEW") // PENDING_REVIEW | APPROVED | REJECTED | SUPERSEDED
+  rejectionReason        String?   // Deterministic 5-Layer Gate or admin rejection reason code
+  reviewedById           String?
+  reviewedAt             DateTime?
+  modelUsed              String    // e.g. "antigravity-ultra-local", "gemini-2.5-flash-grounded"
+  costUsd                Decimal   @default(0) @db.Decimal(12, 6) // 0 for LOCAL_ANTIGRAVITY_CRON
+  usageLogId             String?
+  createdAt              DateTime  @default(now())
+
+  entity                 ExportEntity?      @relation(fields: [entityId], references: [id], onDelete: SetNull)
+  usageLog               ExportApiUsageLog? @relation(fields: [usageLogId], references: [id], onDelete: SetNull)
+
+  @@unique([sourceChannel, agentRunId]) // Postgres NULLS DISTINCT -> idempotent retries without blocking manual rows
+  @@index([countryCode, brandQuery])
+  @@index([entityId, createdAt(sort: Desc)])
+  @@index([researchType, createdAt(sort: Desc)])
+  @@index([reviewStatus, createdAt(sort: Desc)])
+  @@index([sourceChannel, reviewStatus, createdAt(sort: Desc)])
+  @@index([usageLogId])
+}
+
+/// 9. MUTABLE API CACHE, DISTRIBUTED IN_FLIGHT LEASE & LOCAL CRON MUTEX
+/// Eliminates double-spend on slow APIs & replaces any need for an 11th job queue table!
+model ExportApiCacheEntry {
+  id                  String    @id @default(cuid())
+  provider            String    // SERPAPI | GOOGLE_PLACES | GEMINI_GROUNDING | ANTIGRAVITY_LOCAL_AGENT | VOLZA | APIFY | APOLLO | HUNTER | TAVILY | EXA | UN_COMTRADE | MY_NPRA | SG_HSA | SG_ACRA | UK_CH | AU_ABR
+  endpointKey         String    // e.g. "job_mutex", "brand_importer_discovery", "website_deep_audit", "contact_catalog_verify", "gov_sync", "people_enrich", "bl_vn_3305"
+  requestHash         String    // SHA-256 of canonical request params (or sha256(jobName) for job_mutex)
+  canonicalParamsJson Json?
+  status              String    @default("IN_FLIGHT") // IN_FLIGHT | SUCCESS | EMPTY | TRANSIENT_ERROR | PERMANENT_ERROR
+  lockToken           String?   // UUID verified before IN_FLIGHT -> terminal transition
+  lockExpiresAt       DateTime? // Auto-reclaim stuck leases (e.g. 15m on Mac sleep/crash)
+  httpStatus          Int?
+  recordsReturned     Int       @default(0)
+  consecutiveErrors   Int       @default(0)
+  responseSummaryJson Json?     // Capped <= 4KB
+  lastUsageLogId      String?
+  fetchedAt           DateTime?
+  expiresAt           DateTime  // NOT NULL! Prevents permanent error poisoning or infinite empty burn
+  updatedAt           DateTime  @updatedAt
+
+  usageLogs           ExportApiUsageLog[]
+
+  @@unique([provider, endpointKey, requestHash])
+  @@index([expiresAt])
+  @@index([status, lockExpiresAt])
+}
+
+/// 10. STRICTLY APPEND-ONLY API SPEND & AUDIT LEDGER (Never Overwritten on TTL Refresh!)
+model ExportApiUsageLog {
+  id                String   @id @default(cuid())
+  cacheEntryId      String?
+  provider          String   // Includes ANTIGRAVITY_LOCAL_AGENT (creditsCharged=0, estimatedCostUsd=0)
+  endpointKey       String
+  requestHash       String
+  actorUserId       String?
+  status            String   // SUCCESS | EMPTY | TRANSIENT_ERROR | PERMANENT_ERROR
+  httpStatus        Int?
+  recordsReturned   Int      @default(0)
+  creditsCharged    Decimal  @default(0) @db.Decimal(12, 4)
+  estimatedCostUsd  Decimal  @default(0) @db.Decimal(12, 6)
+  latencyMs         Int?
+  errorCode         String?  // e.g. "BLOCKED_CAPTCHA", "RATE_LIMITED", "DEAD_URL_404"
+  createdAt         DateTime @default(now())
+
+  cacheEntry        ExportApiCacheEntry?     @relation(fields: [cacheEntryId], references: [id], onDelete: SetNull)
+  researchArtifacts ExportResearchArtifact[]
+
+  @@index([provider, createdAt(sort: Desc)])
+  @@index([provider, status, createdAt(sort: Desc)])
+  @@index([cacheEntryId])
 }

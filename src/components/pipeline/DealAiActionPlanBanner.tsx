@@ -12,6 +12,7 @@ import {
   X,
   AlertTriangle,
   Copy,
+  Mail,
   Phone,
   ListTodo,
   ThumbsUp,
@@ -247,14 +248,18 @@ export function DealAiActionPlanBanner({
       {/* Human Advice Section (Clean Focus — zero redundant sub-headers) */}
       {plan.humanAdvice && (
         <div className="px-3.5 py-3 bg-[#252728] border-b border-[#3A3B3C] flex flex-col gap-2">
-          <div className="flex items-start justify-between gap-2.5">
-            <p className="text-xs font-semibold text-slate-100 leading-relaxed">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <p className="text-xs font-semibold text-slate-100 leading-relaxed min-w-0 flex-1 basis-[200px]">
               {plan.humanAdvice.recommendedAction}
             </p>
             {plan.humanAdvice.contactRef && (
-              <span className="px-2 py-0.5 rounded-lg bg-[#3A3B3C] border border-[#4E4F50] text-[11px] font-mono font-semibold text-slate-100 inline-flex items-center gap-1.5 shrink-0">
-                <Phone className="w-3 h-3 text-slate-400" />
-                <span>{plan.humanAdvice.contactRef}</span>
+              <span className="px-2 py-0.5 rounded-lg bg-[#3A3B3C] border border-[#4E4F50] text-[11px] font-mono font-medium text-slate-200 inline-flex items-center gap-1.5 max-w-full break-all">
+                {plan.humanAdvice.contactRef.includes('@') ? (
+                  <Mail className="w-3 h-3 text-slate-400 shrink-0" />
+                ) : (
+                  <Phone className="w-3 h-3 text-slate-400 shrink-0" />
+                )}
+                <span className="break-all">{plan.humanAdvice.contactRef}</span>
               </span>
             )}
           </div>

@@ -21,7 +21,7 @@ const prismaClientSingleton = () => {
   })
 }
 
-const SCHEMA_VERSION = 'v15_sale_ready_ack_alerts_20261128';
+const SCHEMA_VERSION = 'v16_export_intelligence_v2_1_20261207';
 
 declare global {
   var prismaGlobal: undefined | ReturnType<typeof prismaClientSingleton>;

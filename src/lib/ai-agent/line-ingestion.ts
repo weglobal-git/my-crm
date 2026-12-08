@@ -6,7 +6,10 @@ import { aiGateway } from '@/lib/ai/gateway';
 import { GoogleGeminiAdapter } from '@/lib/ai/adapters/gemini';
 import { buildOpportunityAccessWhere, evaluateOpportunityAccess } from '@/lib/access/pipeline-policy';
 import { can } from '@/lib/access/pipeline-capabilities';
-import type { PipelineActor } from '@/lib/pipeline-security';
+import {
+  notifyPrivatePipelineUpdate,
+  type PipelineActor,
+} from '@/lib/pipeline-security';
 import {
   downloadLineMessageContent,
   getLineConfig,
@@ -139,9 +142,13 @@ function mapLineMessageType(
   }
 }
 
+const MAX_LINE_PDF_BYTES = 8 * 1024 * 1024; // 8 MB safety ceiling for inline Gemini PDF reading
+const MAX_OCR_SUMMARY_CHARS = 1500; // Strict storage cap so OCR/PDF summaries never bloat DB rows
+
 async function transcribeOrOcrLineMedia(
   messageId: string,
-  msgType: 'IMAGE' | 'AUDIO'
+  msgType: 'IMAGE' | 'AUDIO' | 'PDF',
+  fileName?: string | null
 ): Promise<{ text: string | null; mimeType: string | null }> {
   const apiKey =
     process.env.GOOGLE_GEMINI_API_KEY ||
@@ -156,13 +163,22 @@ async function transcribeOrOcrLineMedia(
     return { text: null, mimeType: null };
   }
 
+  if (msgType === 'PDF' && downloaded.buffer.length > MAX_LINE_PDF_BYTES) {
+    console.warn('[LINE-MEDIA-PDF-TOO-LARGE]', messageId, downloaded.buffer.length);
+    return { text: null, mimeType: 'application/pdf' };
+  }
+
   const mimeType =
-    downloaded.mimeType || (msgType === 'AUDIO' ? 'audio/m4a' : 'image/jpeg');
+    msgType === 'PDF'
+      ? 'application/pdf'
+      : downloaded.mimeType || (msgType === 'AUDIO' ? 'audio/m4a' : 'image/jpeg');
   const dataBase64 = downloaded.buffer.toString('base64');
 
   const prompt =
     msgType === 'AUDIO'
       ? 'ถอดความข้อความเสียงนี้เป็นภาษาไทย (หรืออังกฤษตามที่ผู้พูดพูดจริง) อย่างถูกต้องครบถ้วน โดยเฉพาะชื่อบริษัท ชื่อสินค้า เบอร์โทร วันที่นัดหมาย จำนวน และข้อตกลง ตอบเฉพาะข้อความที่ถอดได้เท่านั้น ไม่ต้องอธิบายเพิ่ม'
+      : msgType === 'PDF'
+      ? `อ่านไฟล์เอกสาร PDF นี้${fileName ? ` (${fileName})` : ''} (อาจเป็น Price List, ใบสั่งซื้อ PO, ใบเสนอราคา หรือสเปกสินค้า) แล้วสรุปข้อเท็จจริงสำคัญ: ชื่อลูกค้า/แบรนด์ รายการสินค้าหลัก จำนวน ราคา สกุลเงิน และเงื่อนไขสำคัญ ให้กระชับชัดเจน ห้ามแต่งเติม`
       : 'อ่านข้อความและรายละเอียดสำคัญทั้งหมดจากรูปภาพนี้ (อาจเป็นภาพแคปแชทลูกค้า ใบสั่งซื้อ ฉลากสินค้า หรือสลิป) สรุปข้อเท็จจริง ชื่อลูกค้า ชื่อสินค้า จำนวน ราคา และวันที่เป็นข้อความภาษาไทยที่ชัดเจน กระชับ ห้ามแต่งเติม';
 
   try {
@@ -183,7 +199,8 @@ async function transcribeOrOcrLineMedia(
       temperature: 0.1,
       timeoutMs: 25_000,
     });
-    return { text: (result.data.extractedText || '').trim() || null, mimeType };
+    const trimmed = (result.data.extractedText || '').trim();
+    return { text: trimmed ? trimmed.slice(0, MAX_OCR_SUMMARY_CHARS) : null, mimeType };
   } catch (err) {
     console.error('[LINE-MEDIA-GEMINI-ERROR]', messageId, err);
     return { text: null, mimeType };
@@ -351,6 +368,14 @@ export async function processThreadPendingBatch(threadId: string): Promise<{
     };
   }
 
+  if (result.skippedAsNoise) {
+    await prisma.externalMessage.updateMany({
+      where: { id: { in: messageIds } },
+      data: { batchStatus: 'SKIPPED', opportunityId: thread.pinnedOpportunityId },
+    });
+    return { processed: true, messageCount: messageIds.length };
+  }
+
   // Revert back to PENDING so cron retry can recover transient Gemini errors
   await prisma.externalMessage.updateMany({
     where: { id: { in: messageIds }, batchStatus: 'BATCHED' },
@@ -461,8 +486,20 @@ export async function processLineGroupMessage(
 
   let transcriptOrOcr: string | null = null;
   let mediaMimeType: string | null = null;
-  if ((msgType === 'IMAGE' || msgType === 'AUDIO') && event.message?.id) {
-    const extracted = await transcribeOrOcrLineMedia(event.message.id, msgType);
+  if (msgType === 'IMAGE' && event.message?.id) {
+    const extracted = await transcribeOrOcrLineMedia(event.message.id, 'IMAGE');
+    transcriptOrOcr = extracted.text;
+    mediaMimeType = extracted.mimeType;
+  } else if (
+    msgType === 'FILE' &&
+    event.message?.id &&
+    (event.message?.fileName || '').toLowerCase().endsWith('.pdf')
+  ) {
+    const extracted = await transcribeOrOcrLineMedia(
+      event.message.id,
+      'PDF',
+      event.message.fileName
+    );
     transcriptOrOcr = extracted.text;
     mediaMimeType = extracted.mimeType;
   }
@@ -508,24 +545,40 @@ export async function processLineGroupMessage(
     return;
   }
 
-  // 4. Smart 10-second quiet-window debounce inside after() so multi-bubble LINE bursts merge into 1 plan
-  await new Promise((resolve) => setTimeout(resolve, 10_000));
-
-  const newerExists = await prisma.externalMessage.findFirst({
-    where: {
-      threadId: thread.id,
-      batchStatus: 'PENDING',
-      occurredAt: { gt: occurredAt },
-    },
-    select: { id: true },
-  });
-
-  if (newerExists) {
-    // Let the newer message's debounce window (or cron safety net) bundle all messages together
+  // 4. Zero-Bloat On-Demand Capture + Viewing ≠ Handling:
+  // - Inbound CUSTOMER messages flag `hasPendingAiPlan = true` (0 Gemini tokens on webhook burst).
+  // - Outbound/in-group STAFF replies prove a human responded -> clear `hasPendingAiPlan = false`.
+  const dealId = thread.pinnedOpportunityId;
+  if (senderType === 'STAFF') {
+    const cleared = await prisma.opportunity.updateMany({
+      where: { id: dealId, hasPendingAiPlan: true },
+      data: { hasPendingAiPlan: false },
+    });
+    if (cleared.count > 0) {
+      await notifyPrivatePipelineUpdate(dealId, {
+        action: 'AI_ACTION_PLAN_UPDATED',
+        dealId,
+        hasPendingAiPlan: false,
+      }).catch((err) => {
+        console.warn('[LINE-GROUP-CLEAR-PUSHER-WARN]', dealId, err);
+      });
+    }
     return;
   }
 
-  await processThreadPendingBatch(thread.id);
+  await prisma.opportunity.updateMany({
+    where: { id: dealId, hasPendingAiPlan: false },
+    data: { hasPendingAiPlan: true },
+  });
+
+  await notifyPrivatePipelineUpdate(dealId, {
+    action: 'AI_ACTION_PLAN_UPDATED',
+    dealId,
+    hasPendingAiPlan: true,
+    aiEnabled: true,
+  }).catch((err) => {
+    console.warn('[LINE-GROUP-PUSHER-WARN]', dealId, err);
+  });
 }
 
 /**

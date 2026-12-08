@@ -64,9 +64,30 @@ export async function createNote(opportunityId: string, content: string, color?:
       },
     });
 
-    runBackgroundJob(() =>
-      notifyPrivatePipelineUpdate(opportunityId, { action: 'NOTE_ADDED', dealId: opportunityId, note })
-    );
+    // Creating a To-Do counts as real human handling — clear unread AI red border if active
+    const aiCleared = await prisma.opportunity
+      .updateMany({
+        where: { id: opportunityId, hasPendingAiPlan: true },
+        data: { hasPendingAiPlan: false },
+      })
+      .then((r) => r.count > 0)
+      .catch(() => false);
+
+    runBackgroundJob(async () => {
+      await notifyPrivatePipelineUpdate(opportunityId, {
+        action: 'NOTE_ADDED',
+        dealId: opportunityId,
+        note,
+      });
+      if (aiCleared) {
+        await notifyPrivatePipelineUpdate(opportunityId, {
+          action: 'AI_ACTION_PLAN_UPDATED',
+          dealId: opportunityId,
+          hasPendingAiPlan: false,
+          actorId: actor.id,
+        }).catch(() => {});
+      }
+    });
 
     return note;
   } catch (error) {

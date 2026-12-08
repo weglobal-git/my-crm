@@ -393,7 +393,7 @@ export function DealSummaryTab({
                     ) : (
                       <Bot className="w-3.5 h-3.5" />
                     )}
-                    <span>{isGeneratingAiPlan ? 'กำลังเตรียมแผน...' : 'เตรียมแผน Action บน Activity'}</span>
+                    <span>{isGeneratingAiPlan ? 'Updating AI Overview...' : 'Open AI Overview'}</span>
                   </button>
                 )}
               </div>
@@ -684,7 +684,7 @@ export function DealSummaryTab({
                     ) : (
                       <Bot className="w-3.5 h-3.5" />
                     )}
-                    <span>{isGeneratingAiPlan ? 'กำลังเตรียมแผน...' : 'เตรียมแผน Action บน Activity'}</span>
+                    <span>{isGeneratingAiPlan ? 'Updating AI Overview...' : 'Open AI Overview'}</span>
                   </button>
                 )}
               </div>

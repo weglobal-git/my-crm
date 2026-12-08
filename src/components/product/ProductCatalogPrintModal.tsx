@@ -39,18 +39,27 @@ import {
   ExternalLink,
 } from "lucide-react";
 import {
+  DEFAULT_USD_THB_RATE,
   ProductListItemDTO,
   ProductOverviewDTO,
   parsePriceConditions,
-  calculateTierPrice,
   PriceStepTier,
   resolveCatalogPrintProductVariants,
 } from "@/lib/product/product-dto";
 import {
+  CatalogManualOverridesByCurrency,
+  createEmptyCatalogManualOverrides,
+  formatCatalogCsvTierPrice,
+  formatCatalogPriceNumber,
+  resolveCatalogVariantPricing,
+} from "@/lib/product/catalog-pricing";
+import {
   getBatchProductOverviews,
+  getLiveUsdThbRate,
   getProductsWithFilters,
 } from "@/lib/actions/product";
 import {
+  QuotationCurrency,
   QuotationDetailDTO,
   QuotationDocumentType,
   QuotationListItemDTO,
@@ -73,6 +82,7 @@ import {
 } from "@/lib/quotation/quotation-history-tree";
 import { getOptimizedCloudinaryUrl } from "@/lib/utils";
 import { SBHeader } from "@/components/common/SBHeader";
+import { CurrencyFxSelector } from "@/components/common/CurrencyFxSelector";
 import { QuotationFormalDocument } from "@/components/quotation/QuotationFormalDocument";
 import { QuotationSidebarControls } from "@/components/quotation/QuotationSidebarControls";
 import { QuotationFgProductPicker } from "@/components/quotation/QuotationFgProductPicker";
@@ -231,38 +241,6 @@ function CatalogProductImage({
   );
 }
 
-// Calculate effective display price for a variant given baseExportPrice and tiers
-function getEffectivePrice({
-  baseExportPrice,
-  tiers,
-  showOnlyStep,
-  pricingMode,
-  vOverride,
-}: {
-  baseExportPrice: number;
-  tiers: PriceStepTier[];
-  showOnlyStep: number | null;
-  pricingMode: "auto" | "manual";
-  vOverride?: {
-    exportPrice?: number;
-    stepPrices?: Record<number, number>;
-  };
-}) {
-  if (showOnlyStep === null || tiers.length === 0) {
-    return { displayPrice: baseExportPrice, targetStepIdx: -1 };
-  }
-  const targetStepIdx = Math.min(showOnlyStep - 1, tiers.length - 1);
-  const autoTierPrice = calculateTierPrice(
-    baseExportPrice,
-    tiers[targetStepIdx].discountPercent
-  );
-  const displayPrice =
-    pricingMode === "manual" && vOverride?.stepPrices?.[targetStepIdx] !== undefined
-      ? vOverride.stepPrices[targetStepIdx]
-      : autoTierPrice;
-  return { displayPrice, targetStepIdx };
-}
-
 export function ProductCatalogPrintModal({
   isOpen,
   onClose,
@@ -402,20 +380,46 @@ export function ProductCatalogPrintModal({
   // Group by Category Toggle
   const [groupByCategory, setGroupByCategory] = useState(true);
 
-  // Pricing Mode: Auto vs Manual Overrides (Catalog mode)
-  const [pricingMode, setPricingMode] = useState<"auto" | "manual">("auto");
-  const [manualOverrides, setManualOverrides] = useState<
-    Record<
-      string,
-      Record<
-        string,
-        {
-          exportPrice?: number;
-          stepPrices?: Record<number, number>;
+  // Currency & FX Rate (Catalog mode — mirrors Quotation THB/USD & live FX Rate behavior)
+  const [catalogCurrency, setCatalogCurrency] = useState<QuotationCurrency>("THB");
+  const [catalogExchangeRate, setCatalogExchangeRate] = useState<number>(DEFAULT_USD_THB_RATE);
+  const catalogFxFetchedRef = useRef(false);
+  const catalogFxEditedRef = useRef(false);
+
+  const handleChangeCatalogExchangeRate = useCallback((rate: number) => {
+    catalogFxEditedRef.current = true;
+    setCatalogExchangeRate(rate);
+  }, []);
+
+  // Fetch live USD/THB rate on demand when switching Catalog to USD (same pattern as Quotation)
+  useEffect(() => {
+    if (
+      !isOpen ||
+      docMode !== "catalog" ||
+      catalogCurrency !== "USD" ||
+      catalogFxFetchedRef.current
+    ) {
+      return;
+    }
+    catalogFxFetchedRef.current = true;
+    let mounted = true;
+    getLiveUsdThbRate()
+      .then((rate) => {
+        if (mounted && rate && rate > 0 && !catalogFxEditedRef.current) {
+          setCatalogExchangeRate(rate);
         }
-      >
-    >
-  >({});
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [isOpen, docMode, catalogCurrency]);
+
+  // Pricing Mode: Auto vs Manual Overrides (Catalog mode, scoped per currency)
+  const [pricingMode, setPricingMode] = useState<"auto" | "manual">("auto");
+  const [manualOverridesByCurrency, setManualOverridesByCurrency] =
+    useState<CatalogManualOverridesByCurrency>(() => createEmptyCatalogManualOverrides());
+  const activeManualOverrides = manualOverridesByCurrency[catalogCurrency];
 
   // Ensure full overview (variants/weights/step prices) is loaded for any dynamically added FG product
   const ensureProductOverview = React.useCallback(
@@ -971,23 +975,29 @@ export function ProductCatalogPrintModal({
     window.print();
   };
 
-  // Helper to update manual price
+  // Helper to update manual price (scoped to active catalogCurrency)
   const updateManualPrice = (
     productId: string,
     variantId: string,
     field: "exportPrice",
     val: number
   ) => {
-    setManualOverrides((prev) => ({
-      ...prev,
-      [productId]: {
-        ...(prev[productId] || {}),
-        [variantId]: {
-          ...(prev[productId]?.[variantId] || {}),
-          [field]: val,
+    setManualOverridesByCurrency((prev) => {
+      const curMap = prev[catalogCurrency];
+      return {
+        ...prev,
+        [catalogCurrency]: {
+          ...curMap,
+          [productId]: {
+            ...(curMap[productId] || {}),
+            [variantId]: {
+              ...(curMap[productId]?.[variantId] || {}),
+              [field]: val,
+            },
+          },
         },
-      },
-    }));
+      };
+    });
   };
 
   const updateManualStepPrice = (
@@ -996,18 +1006,22 @@ export function ProductCatalogPrintModal({
     stepIdx: number,
     val: number
   ) => {
-    setManualOverrides((prev) => {
-      const curVar = prev[productId]?.[variantId] || {};
+    setManualOverridesByCurrency((prev) => {
+      const curMap = prev[catalogCurrency];
+      const curVar = curMap[productId]?.[variantId] || {};
       const curSteps = curVar.stepPrices || {};
       return {
         ...prev,
-        [productId]: {
-          ...(prev[productId] || {}),
-          [variantId]: {
-            ...curVar,
-            stepPrices: {
-              ...curSteps,
-              [stepIdx]: val,
+        [catalogCurrency]: {
+          ...curMap,
+          [productId]: {
+            ...(curMap[productId] || {}),
+            [variantId]: {
+              ...curVar,
+              stepPrices: {
+                ...curSteps,
+                [stepIdx]: val,
+              },
             },
           },
         },
@@ -1016,15 +1030,7 @@ export function ProductCatalogPrintModal({
   };
 
   const resetManualOverrides = () => {
-    setManualOverrides({});
-  };
-
-  const fmt = (num: number | null | undefined, maxDecimals: number = 2) => {
-    if (num === null || num === undefined || isNaN(num)) return "—";
-    return num.toLocaleString("en-US", {
-      minimumFractionDigits: 0,
-      maximumFractionDigits: maxDecimals,
-    });
+    setManualOverridesByCurrency(createEmptyCatalogManualOverrides());
   };
 
   const applyPreset = (preset: "minimal" | "full") => {
@@ -1076,7 +1082,7 @@ export function ProductCatalogPrintModal({
       "SKU",
       "Formula Code",
       "HS-Code",
-      "Quotation Price (THB)",
+      `Quotation Price (${catalogCurrency})`,
       "Step Tier 1",
       "Step Tier 2",
       "Step Tier 3",
@@ -1127,16 +1133,13 @@ export function ProductCatalogPrintModal({
 
       if (hasLoadedVariants) {
         inStockVariants.forEach((v) => {
-          const vOverride = manualOverrides[sp.id]?.[v.id];
-          const exportPrice =
-            pricingMode === "manual" && vOverride?.exportPrice !== undefined
-              ? vOverride.exportPrice
-              : v.price || sp.minPrice || 0;
-
+          const vOverride = activeManualOverrides[sp.id]?.[v.id];
           const tiers = parsePriceConditions(v.priceCondition);
-          const { displayPrice: finalExportPrice } = getEffectivePrice({
-            baseExportPrice: exportPrice,
+          const { finalExportPrice, resolveTierPrice } = resolveCatalogVariantPricing({
+            rawBaseThb: v.price || sp.minPrice || 0,
             tiers,
+            currency: catalogCurrency,
+            exchangeRate: catalogExchangeRate,
             showOnlyStep,
             pricingMode,
             vOverride,
@@ -1144,21 +1147,27 @@ export function ProductCatalogPrintModal({
 
           const tier1Str =
             showOnlyStep === null && tiers[0]
-              ? `${tiers[0].minQuantity}-${tiers[0].maxQuantity || "+"} ctns: ฿${fmt(
-                  calculateTierPrice(exportPrice, tiers[0].discountPercent)
-                )}`
+              ? formatCatalogCsvTierPrice(
+                  tiers[0],
+                  resolveTierPrice(0, tiers[0].discountPercent),
+                  catalogCurrency
+                )
               : "";
           const tier2Str =
             showOnlyStep === null && tiers[1]
-              ? `${tiers[1].minQuantity}-${tiers[1].maxQuantity || "+"} ctns: ฿${fmt(
-                  calculateTierPrice(exportPrice, tiers[1].discountPercent)
-                )}`
+              ? formatCatalogCsvTierPrice(
+                  tiers[1],
+                  resolveTierPrice(1, tiers[1].discountPercent),
+                  catalogCurrency
+                )
               : "";
           const tier3Str =
             showOnlyStep === null && tiers[2]
-              ? `${tiers[2].minQuantity}-${tiers[2].maxQuantity || "+"} ctns: ฿${fmt(
-                  calculateTierPrice(exportPrice, tiers[2].discountPercent)
-                )}`
+              ? formatCatalogCsvTierPrice(
+                  tiers[2],
+                  resolveTierPrice(2, tiers[2].discountPercent),
+                  catalogCurrency
+                )
               : "";
 
           const vGrossWeight = v.cartonGrossWeight ?? grossWeight;
@@ -1192,11 +1201,16 @@ export function ProductCatalogPrintModal({
         });
       } else if (formulaList.length > 0) {
         formulaList.forEach((formulaName) => {
-          const vOverride = manualOverrides[sp.id]?.["default"];
-          const exportPrice =
-            pricingMode === "manual" && vOverride?.exportPrice !== undefined
-              ? vOverride.exportPrice
-              : sp.minPrice || 0;
+          const vOverride = activeManualOverrides[sp.id]?.["default"];
+          const { finalExportPrice: exportPrice } = resolveCatalogVariantPricing({
+            rawBaseThb: sp.minPrice || 0,
+            tiers: [],
+            currency: catalogCurrency,
+            exchangeRate: catalogExchangeRate,
+            showOnlyStep: null,
+            pricingMode,
+            vOverride,
+          });
 
           rows.push(
             [
@@ -1226,11 +1240,16 @@ export function ProductCatalogPrintModal({
           );
         });
       } else if (sp.status !== "UNAVAILABLE") {
-        const vOverride = manualOverrides[sp.id]?.["default"];
-        const exportPrice =
-          pricingMode === "manual" && vOverride?.exportPrice !== undefined
-            ? vOverride.exportPrice
-            : sp.minPrice || 0;
+        const vOverride = activeManualOverrides[sp.id]?.["default"];
+        const { finalExportPrice: exportPrice } = resolveCatalogVariantPricing({
+          rawBaseThb: sp.minPrice || 0,
+          tiers: [],
+          currency: catalogCurrency,
+          exchangeRate: catalogExchangeRate,
+          showOnlyStep: null,
+          pricingMode,
+          vOverride,
+        });
 
         rows.push(
           [
@@ -1268,7 +1287,7 @@ export function ProductCatalogPrintModal({
     link.href = url;
     link.setAttribute(
       "download",
-      `SB_Product_Catalog_${new Date().toISOString().slice(0, 10)}.csv`
+      `SB_Product_Catalog_${catalogCurrency}_${new Date().toISOString().slice(0, 10)}.csv`
     );
     document.body.appendChild(link);
     link.click();
@@ -1849,10 +1868,17 @@ export function ProductCatalogPrintModal({
                   </div>
 
                   {/* Pricing Columns Toggles */}
-                  <div className="space-y-1 pt-3 border-t border-[#353638]">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 block mb-1">
+                  <div className="space-y-2 pt-3 border-t border-[#353638]">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 block">
                       Price Display
                     </span>
+                    <CurrencyFxSelector
+                      currency={catalogCurrency}
+                      exchangeRate={catalogExchangeRate}
+                      onChangeCurrency={setCatalogCurrency}
+                      onChangeExchangeRate={handleChangeCatalogExchangeRate}
+                    />
+                    <div className="space-y-1 pt-0.5">
                     <ModernToggleRow
                       icon={<DollarSign className="w-3.5 h-3.5" />}
                       label="Export Price"
@@ -1934,6 +1960,7 @@ export function ProductCatalogPrintModal({
                       checked={showExclusiveDistributor}
                       onChange={setShowExclusiveDistributor}
                     />
+                    </div>
                   </div>
 
                   {/* Pricing Override Mode */}
@@ -2606,12 +2633,7 @@ export function ProductCatalogPrintModal({
                         const cartons40ft = numericCbm > 0 ? Math.floor(58 / numericCbm) : 0;
 
                         const primaryVarId = primaryVariant?.id || "default";
-                        const vOverride = manualOverrides[sp.id]?.[primaryVarId];
-
-                        const baseExportPrice =
-                          pricingMode === "manual" && vOverride?.exportPrice !== undefined
-                            ? vOverride.exportPrice
-                            : primaryVariant?.price || sp.minPrice;
+                        const vOverride = activeManualOverrides[sp.id]?.[primaryVarId];
 
                         const tiers: PriceStepTier[] = primaryVariant
                           ? parsePriceConditions(primaryVariant.priceCondition)
@@ -2621,13 +2643,16 @@ export function ProductCatalogPrintModal({
                             ? tiers
                             : tiers.slice(0, typeof maxSteps === "number" ? maxSteps : 1);
 
-                        const { displayPrice: finalExportPrice, targetStepIdx } = getEffectivePrice({
-                          baseExportPrice,
-                          tiers,
-                          showOnlyStep,
-                          pricingMode,
-                          vOverride,
-                        });
+                        const { finalExportPrice, targetStepIdx, resolveTierPrice } =
+                          resolveCatalogVariantPricing({
+                            rawBaseThb: primaryVariant?.price || sp.minPrice || 0,
+                            tiers,
+                            currency: catalogCurrency,
+                            exchangeRate: catalogExchangeRate,
+                            showOnlyStep,
+                            pricingMode,
+                            vOverride,
+                          });
 
                         const isBestSelling = (sp.starRating || dp?.starRating || 0) > 0;
                         const productUrl = resolveCatalogProductUrl(dp?.websiteUrl || sp.websiteUrl);
@@ -2822,7 +2847,12 @@ export function ProductCatalogPrintModal({
                                 {(showExportPrice || (showStepPrice && showOnlyStep !== null)) && (
                                   <div className="shrink-0 text-right flex flex-col items-end">
                                     <div className="flex flex-col items-end">
-                                      <div className="flex items-baseline gap-0.5 tabular-nums">
+                                      <div className="flex items-baseline tabular-nums">
+                                        {catalogCurrency === "USD" && (
+                                          <span className="text-[14px] sm:text-[15px] font-black text-black tracking-tight leading-none">
+                                            $
+                                          </span>
+                                        )}
                                         {pricingMode === "manual" ? (
                                           <input
                                             type="number"
@@ -2845,15 +2875,17 @@ export function ProductCatalogPrintModal({
                                           />
                                         ) : (
                                           <span className="text-[14px] sm:text-[15px] font-black text-black tracking-tight leading-none">
-                                            {fmt(finalExportPrice)}
+                                            {formatCatalogPriceNumber(finalExportPrice, catalogCurrency)}
                                           </span>
                                         )}
-                                        <span className="text-[14px] sm:text-[15px] font-black text-black tracking-tight leading-none">
-                                          ฿
-                                        </span>
+                                        {catalogCurrency === "THB" && (
+                                          <span className="text-[14px] sm:text-[15px] font-black text-black tracking-tight leading-none ml-0.5">
+                                            ฿
+                                          </span>
+                                        )}
                                       </div>
                                       <div className="text-[7.5px] text-slate-500 print:text-black font-medium text-right mt-0.5 uppercase tracking-wide">
-                                        Ex-Factory · THB
+                                        Ex-Factory · {catalogCurrency}
                                       </div>
                                     </div>
 
@@ -2862,15 +2894,7 @@ export function ProductCatalogPrintModal({
                                       <div className="mt-1 flex flex-col items-end gap-0.5">
                                         {displayedTiers.length > 0 ? (
                                           displayedTiers.map((t, idx) => {
-                                            const autoTierPrice = calculateTierPrice(
-                                              baseExportPrice,
-                                              t.discountPercent
-                                            );
-                                            const tierPrice =
-                                              pricingMode === "manual" &&
-                                              vOverride?.stepPrices?.[idx] !== undefined
-                                                ? vOverride.stepPrices[idx]
-                                                : autoTierPrice;
+                                            const tierPrice = resolveTierPrice(idx, t.discountPercent);
 
                                             const rangeText = t.maxQuantity
                                               ? `${t.minQuantity}-${t.maxQuantity} ctns:`
@@ -2882,32 +2906,39 @@ export function ProductCatalogPrintModal({
                                                 className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded bg-[#E6F9F7] text-[#005E56] text-[8px] font-medium border border-[#008C7F]/25 whitespace-nowrap tabular-nums"
                                               >
                                                 <span className="text-[#00756B] font-normal">{rangeText}</span>
-                                                {pricingMode === "manual" ? (
-                                                  <input
-                                                    type="number"
-                                                    step="0.01"
-                                                    value={tierPrice || ""}
-                                                    onChange={(e) =>
-                                                      updateManualStepPrice(
-                                                        sp.id,
-                                                        primaryVarId,
-                                                        idx,
-                                                        parseFloat(e.target.value) || 0
-                                                      )
-                                                    }
-                                                    style={{
-                                                      width: `${Math.max(String(tierPrice || "").length, 1.8)}ch`,
-                                                      fieldSizing: "content",
-                                                    }}
-                                                    className="print-manual-input text-right text-[8px] font-bold text-[#005E56] bg-transparent border-0 outline-none p-0 hover:bg-[#00C4B4]/15 focus:bg-[#00C4B4]/20 rounded transition-colors cursor-text tabular-nums"
-                                                    title="Click to edit tier price"
-                                                  />
-                                                ) : (
-                                                  <strong className="text-[#005E56] font-bold">
-                                                    {fmt(tierPrice)}
-                                                  </strong>
-                                                )}
-                                                <span className="text-[#005E56] font-bold">฿</span>
+                                                <span className="inline-flex items-center">
+                                                  {catalogCurrency === "USD" && (
+                                                    <span className="text-[#005E56] font-bold">$</span>
+                                                  )}
+                                                  {pricingMode === "manual" ? (
+                                                    <input
+                                                      type="number"
+                                                      step="0.01"
+                                                      value={tierPrice || ""}
+                                                      onChange={(e) =>
+                                                        updateManualStepPrice(
+                                                          sp.id,
+                                                          primaryVarId,
+                                                          idx,
+                                                          parseFloat(e.target.value) || 0
+                                                        )
+                                                      }
+                                                      style={{
+                                                        width: `${Math.max(String(tierPrice || "").length, 1.8)}ch`,
+                                                        fieldSizing: "content",
+                                                      }}
+                                                      className="print-manual-input text-right text-[8px] font-bold text-[#005E56] bg-transparent border-0 outline-none p-0 hover:bg-[#00C4B4]/15 focus:bg-[#00C4B4]/20 rounded transition-colors cursor-text tabular-nums"
+                                                      title="Click to edit tier price"
+                                                    />
+                                                  ) : (
+                                                    <strong className="text-[#005E56] font-bold">
+                                                      {formatCatalogPriceNumber(tierPrice, catalogCurrency)}
+                                                    </strong>
+                                                  )}
+                                                  {catalogCurrency === "THB" && (
+                                                    <span className="text-[#005E56] font-bold">฿</span>
+                                                  )}
+                                                </span>
                                               </span>
                                             );
                                           })
@@ -2992,12 +3023,7 @@ export function ProductCatalogPrintModal({
                       const cartons40ft = numericCbm > 0 ? Math.floor(58 / numericCbm) : 0;
 
                       const primaryVarId = primaryVariant?.id || "default";
-                      const vOverride = manualOverrides[sp.id]?.[primaryVarId];
-
-                      const baseExportPrice =
-                        pricingMode === "manual" && vOverride?.exportPrice !== undefined
-                          ? vOverride.exportPrice
-                          : primaryVariant?.price || sp.minPrice;
+                      const vOverride = activeManualOverrides[sp.id]?.[primaryVarId];
 
                       const tiers: PriceStepTier[] = primaryVariant
                         ? parsePriceConditions(primaryVariant.priceCondition)
@@ -3007,13 +3033,16 @@ export function ProductCatalogPrintModal({
                           ? tiers
                           : tiers.slice(0, typeof maxSteps === "number" ? maxSteps : 1);
 
-                      const { displayPrice: finalExportPrice, targetStepIdx } = getEffectivePrice({
-                        baseExportPrice,
-                        tiers,
-                        showOnlyStep,
-                        pricingMode,
-                        vOverride,
-                      });
+                      const { finalExportPrice, targetStepIdx, resolveTierPrice } =
+                        resolveCatalogVariantPricing({
+                          rawBaseThb: primaryVariant?.price || sp.minPrice || 0,
+                          tiers,
+                          currency: catalogCurrency,
+                          exchangeRate: catalogExchangeRate,
+                          showOnlyStep,
+                          pricingMode,
+                          vOverride,
+                        });
 
                       const isBestSelling = (sp.starRating || dp?.starRating || 0) > 0;
                       const productUrl = resolveCatalogProductUrl(dp?.websiteUrl || sp.websiteUrl);
@@ -3216,38 +3245,47 @@ export function ProductCatalogPrintModal({
 
                                 <div className="flex flex-col items-end">
                                   <div className="flex items-baseline gap-0.5 mt-0.5 tabular-nums">
-                                    {pricingMode === "manual" ? (
-                                      <input
-                                        type="number"
-                                        step="0.01"
-                                        value={finalExportPrice || ""}
-                                        onChange={(e) => {
-                                          const val = parseFloat(e.target.value) || 0;
-                                          if (showOnlyStep !== null && targetStepIdx >= 0) {
-                                            updateManualStepPrice(sp.id, primaryVarId, targetStepIdx, val);
-                                          } else {
-                                            updateManualPrice(sp.id, primaryVarId, "exportPrice", val);
-                                          }
-                                        }}
-                                        style={{
-                                          width: `${Math.max(String(finalExportPrice || "").length, 1.8)}ch`,
-                                          fieldSizing: "content",
-                                        }}
-                                        className="print-manual-input text-right text-[13px] sm:text-[14px] font-black text-black tracking-tight leading-tight bg-transparent border-0 outline-none p-0 hover:bg-[#00C4B4]/10 focus:bg-[#00C4B4]/12 rounded transition-colors cursor-text tabular-nums"
-                                        title="Click to edit quotation price"
-                                      />
-                                    ) : (
-                                      <span className="text-[13px] sm:text-[14px] font-black text-black tracking-tight leading-tight">
-                                        {fmt(finalExportPrice)}
-                                      </span>
-                                    )}
-                                    <span className="text-[13px] sm:text-[14px] font-black text-black tracking-tight leading-tight">
-                                      ฿
+                                    <span className="inline-flex items-baseline">
+                                      {catalogCurrency === "USD" && (
+                                        <span className="text-[13px] sm:text-[14px] font-black text-black tracking-tight leading-tight">
+                                          $
+                                        </span>
+                                      )}
+                                      {pricingMode === "manual" ? (
+                                        <input
+                                          type="number"
+                                          step="0.01"
+                                          value={finalExportPrice || ""}
+                                          onChange={(e) => {
+                                            const val = parseFloat(e.target.value) || 0;
+                                            if (showOnlyStep !== null && targetStepIdx >= 0) {
+                                              updateManualStepPrice(sp.id, primaryVarId, targetStepIdx, val);
+                                            } else {
+                                              updateManualPrice(sp.id, primaryVarId, "exportPrice", val);
+                                            }
+                                          }}
+                                          style={{
+                                            width: `${Math.max(String(finalExportPrice || "").length, 1.8)}ch`,
+                                            fieldSizing: "content",
+                                          }}
+                                          className="print-manual-input text-right text-[13px] sm:text-[14px] font-black text-black tracking-tight leading-tight bg-transparent border-0 outline-none p-0 hover:bg-[#00C4B4]/10 focus:bg-[#00C4B4]/12 rounded transition-colors cursor-text tabular-nums"
+                                          title="Click to edit quotation price"
+                                        />
+                                      ) : (
+                                        <span className="text-[13px] sm:text-[14px] font-black text-black tracking-tight leading-tight">
+                                          {formatCatalogPriceNumber(finalExportPrice, catalogCurrency)}
+                                        </span>
+                                      )}
+                                      {catalogCurrency === "THB" && (
+                                        <span className="text-[13px] sm:text-[14px] font-black text-black tracking-tight leading-tight ml-0.5">
+                                          ฿
+                                        </span>
+                                      )}
                                     </span>
                                     <span className="text-[8.5px] text-[#1F2937] print:text-black font-medium">/pc</span>
                                   </div>
                                   <div className="text-[7.5px] text-slate-500 print:text-black font-medium uppercase tracking-wide">
-                                    Ex-Factory · THB
+                                    Ex-Factory · {catalogCurrency}
                                   </div>
                                 </div>
                               </div>
@@ -3262,15 +3300,7 @@ export function ProductCatalogPrintModal({
                                 </div>
                                 <div>
                                   {displayedTiers.map((tier, idx) => {
-                                    const autoTierPrice = calculateTierPrice(
-                                      baseExportPrice,
-                                      tier.discountPercent
-                                    );
-                                    const tierPrice =
-                                      pricingMode === "manual" &&
-                                      vOverride?.stepPrices?.[idx] !== undefined
-                                        ? vOverride.stepPrices[idx]
-                                        : autoTierPrice;
+                                    const tierPrice = resolveTierPrice(idx, tier.discountPercent);
 
                                     return (
                                       <div
@@ -3283,7 +3313,10 @@ export function ProductCatalogPrintModal({
                                             : `${tier.minQuantity}+`}{" "}
                                           ctns
                                         </span>
-                                        <div className="flex items-center gap-0.5">
+                                        <div className="flex items-center">
+                                          {catalogCurrency === "USD" && (
+                                            <span className="text-[8.5px] font-bold text-[#00756B]">$</span>
+                                          )}
                                           {pricingMode === "manual" ? (
                                             <input
                                               type="number"
@@ -3306,10 +3339,12 @@ export function ProductCatalogPrintModal({
                                             />
                                           ) : (
                                             <span className="font-bold text-[#00756B]">
-                                              {fmt(tierPrice)}
+                                              {formatCatalogPriceNumber(tierPrice, catalogCurrency)}
                                             </span>
                                           )}
-                                          <span className="text-[8.5px] font-bold text-[#00756B]">฿</span>
+                                          {catalogCurrency === "THB" && (
+                                            <span className="text-[8.5px] font-bold text-[#00756B] ml-0.5">฿</span>
+                                          )}
                                         </div>
                                       </div>
                                     );

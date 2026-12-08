@@ -33,7 +33,7 @@ interface FlattenedMenuItem {
 export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
-  const { visibleMainMenus, visibleSubMenus, canSee, isLoading } = usePermissions();
+  const { visibleMainMenus, visibleSubMenus, canSee, isAdmin, isLoading } = usePermissions();
   const { 
     isTabletSidebarOpen, 
     setIsTabletSidebarOpen, 
@@ -191,12 +191,27 @@ export function Sidebar() {
       searchable.push(productItem);
     }
 
+    // Admin-only Export Plan menu (never exposed to non-admin users or department matrix)
+    if (isAdmin && !direct.some((item) => item.key === "export_plan")) {
+      const planItem: FlattenedMenuItem = {
+        key: "export_plan",
+        label: "Export Plan",
+        href: "/plan",
+        iconName: "Globe",
+        parentLabel: "Admin Only",
+        parentKey: "dashboard",
+        isSubItem: false,
+      };
+      direct.push(planItem);
+      searchable.push(planItem);
+    }
+
     return {
       directMenuItems: direct,
       systemMenuItems: system,
       allSearchableItems: searchable,
     };
-  }, [visibleMainMenus, visibleSubMenus, canSee]);
+  }, [visibleMainMenus, visibleSubMenus, canSee, isAdmin]);
 
   // Filtered direct items for desktop sidebar
   const filteredDirectItems = useMemo(() => {

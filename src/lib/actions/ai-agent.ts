@@ -24,14 +24,27 @@ import {
   consolidateAgentLearningMemory,
   reviewProposedAgentLearningRuleForActor,
 } from '@/lib/ai-agent/memory-consolidator';
+import {
+  askDealAiAdvisorForActor,
+  executeDealAiAdvisorActionForActor,
+  getOrGenerateDealAiOverviewForActor,
+  listCatalogOptionsForProductBrain,
+  markDealAiHandledForActor,
+  resolveDealUnknownProductForActor,
+} from '@/lib/ai-agent/overview';
 import type {
   AgentActionPlanDTO,
   AgentLearningRuleDTO,
   AgentStepDecisionInput,
+  AiAdvisorActionType,
+  AiAdvisorAskResponse,
+  AiAdvisorChatMessage,
   AiCancelReasonTag,
   AiChannelPlatform,
   AiLearningRuleCategory,
   AiMemoryConsolidationResult,
+  CatalogProductPickerOption,
+  DealAiOverviewDTO,
   DealChannelBindingsResponse,
 } from '@/lib/ai-agent/types';
 
@@ -55,7 +68,7 @@ export async function getDealPendingAiActionPlan(
       capability: 'deal:view',
     });
     await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
-    const plan = await getPendingAiActionPlanForDeal(dealId);
+    const plan = await getPendingAiActionPlanForDeal(dealId, actor);
     return { success: true, data: plan };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to load AI Action Plan';
@@ -303,6 +316,139 @@ export async function reviewProposedAgentLearningRule(input: {
     return {
       success: false,
       error: err instanceof Error ? err.message : 'ไม่สามารถบันทึกผลการอนุมัติได้',
+    };
+  }
+}
+
+// =============================================================================
+// Google-Style AI Overview + Ask Anything Sales Advisor + Shared Product Brain
+// =============================================================================
+
+export async function getDealAiOverview(
+  dealId: string,
+  options?: { forceRefresh?: boolean }
+): Promise<{ success: boolean; data?: DealAiOverviewDTO | null; error?: string }> {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(dealId, {
+      context,
+      capability: 'deal:view',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    return await getOrGenerateDealAiOverviewForActor(actor, dealId, options);
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to load AI Overview',
+    };
+  }
+}
+
+export async function askDealAiAdvisor(input: {
+  dealId: string;
+  question: string;
+  history?: AiAdvisorChatMessage[];
+  requestedActionType?: AiAdvisorActionType;
+}): Promise<{ success: boolean; data?: AiAdvisorAskResponse; error?: string }> {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(input.dealId, {
+      context,
+      capability: 'deal:view',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    return await askDealAiAdvisorForActor(actor, input);
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to get AI Advisor response',
+    };
+  }
+}
+
+export async function executeDealAiAdvisorAction(input: {
+  dealId: string;
+  actionType: AiAdvisorActionType;
+  draftText: string;
+  originalDraftText?: string;
+  channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | null;
+  grade?: 'PROGRESS_27H' | 'OUTREACH_27H';
+  dueDateIso?: string | null;
+  dueDateReason?: string | null;
+}) {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(input.dealId, {
+      context,
+      capability: 'deal:decide_ai_plan',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    return await executeDealAiAdvisorActionForActor(actor, input);
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to execute action',
+    };
+  }
+}
+
+export async function getCatalogOptionsForAiProductMapping(): Promise<{
+  success: boolean;
+  data?: CatalogProductPickerOption[];
+  error?: string;
+}> {
+  try {
+    const actor = await requirePipelineActor();
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    const data = await listCatalogOptionsForProductBrain();
+    return { success: true, data };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to load product catalog',
+    };
+  }
+}
+
+export async function resolveDealUnknownProductTerm(input: {
+  dealId: string;
+  rawPhrase: string;
+  decision: 'MAP_TO_PRODUCT' | 'NOT_OUR_PRODUCT';
+  productId?: string | null;
+  variantId?: string | null;
+  scope?: 'GLOBAL' | 'CUSTOMER';
+}) {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(input.dealId, {
+      context,
+      capability: 'deal:decide_ai_plan',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    return await resolveDealUnknownProductForActor(actor, input);
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to save product mapping',
+    };
+  }
+}
+
+export async function markDealAiHandled(
+  dealId: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(dealId, {
+      context,
+      capability: 'deal:decide_ai_plan',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    return await markDealAiHandledForActor(actor, dealId);
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to mark deal as handled',
     };
   }
 }

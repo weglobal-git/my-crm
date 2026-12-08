@@ -111,7 +111,39 @@
     background: #6b6c6d;
   }
 
+  @keyframes planSlideFromRight {
+    from {
+      opacity: 0;
+      transform: translateX(22px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+
+  @keyframes planSlideFromLeft {
+    from {
+      opacity: 0;
+      transform: translateX(-22px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+
+  .plan-slide-forward {
+    animation: planSlideFromRight 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .plan-slide-back {
+    animation: planSlideFromLeft 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
   @media (prefers-reduced-motion: reduce) {
+    .plan-slide-forward,
+    .plan-slide-back,
     .calendar-surface *,
     .calendar-dialog,
     .calendar-dialog-backdrop {
@@ -233,6 +265,26 @@
 
   #dashboard-print-report .print-data-table tbody tr:last-child > td {
     border-bottom: 0 !important;
+  }
+
+  /* Export Plan Executive Brief A4 Print: isolate white brief cleanly */
+  body:has(#plan-executive-brief-print) * {
+    visibility: hidden;
+  }
+  #plan-executive-brief-print,
+  #plan-executive-brief-print * {
+    visibility: visible;
+  }
+  #plan-executive-brief-print {
+    position: absolute !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border: 0 !important;
   }
 
   /* Force hide all standard page chrome and navigation during print */

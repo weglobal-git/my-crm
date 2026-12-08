@@ -10,19 +10,11 @@ import { getAccountOverviewKey } from "@/lib/contact/account-cache-keys";
 import type { TeamMemberItem } from "./DealTeamMembersSection";
 import { useDealMembersMutation } from "@/hooks/useDealMembersMutation";
 import { getLatestDealSummary, generateDealSummary } from "@/lib/actions/deal-summary";
+import { getDealAiOverview, markDealAiHandled } from "@/lib/actions/ai-agent";
 import {
-  getDealPendingAiActionPlan,
-  generateDealAiActionPlan,
-  approveDealAiActionPlan,
-  cancelDealAiActionPlan,
-  saveAiAdviceAsTodo,
-  markAiAdviceHelpful,
-} from "@/lib/actions/ai-agent";
-import {
-  dealAiActionPlanKey,
-  type AgentActionPlanDTO,
-  type AgentStepDecisionInput,
-  type AiCancelReasonTag,
+  dealAiOverviewKey,
+  type AiAdvisorActionType,
+  type DealAiOverviewDTO,
 } from "@/lib/ai-agent/types";
 import dynamic from "next/dynamic";
 import { requestDealTransfer } from "@/lib/actions/notification";
@@ -503,212 +495,124 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [isCopiedSummary, setIsCopiedSummary] = useState(false);
 
-  // AI Agent Action Plan State (on-demand ONLY when Activity tab is active AND deal has a pending AI plan)
-  const [localHasPendingAiPlan, setLocalHasPendingAiPlan] = useState(Boolean(deal.hasPendingAiPlan));
-  const [prevDealPendingSync, setPrevDealPendingSync] = useState(
-    `${deal.id}:${Boolean(deal.hasPendingAiPlan)}`
+  // Google-Style AI Overview State (on-demand ONLY when Activity tab is active AND AI is enabled/pending)
+  const [forceShowOverviewDealId, setForceShowOverviewDealId] = useState<string | null>(null);
+  const shouldLoadAiOverview = Boolean(
+    deal.aiEnabled || deal.hasPendingAiPlan || forceShowOverviewDealId === deal.id
   );
-  const nextDealPendingSync = `${deal.id}:${Boolean(deal.hasPendingAiPlan)}`;
-  if (nextDealPendingSync !== prevDealPendingSync) {
-    setPrevDealPendingSync(nextDealPendingSync);
-    setLocalHasPendingAiPlan(Boolean(deal.hasPendingAiPlan));
-  }
 
   const {
-    data: aiPlanResponse,
-    mutate: mutateAiPlan,
+    data: aiOverviewResponse,
+    isLoading: isLoadingAiOverview,
+    mutate: mutateAiOverview,
   } = useSWR(
-    dealAiActionPlanKey(deal.id, activeTab, isOpen, localHasPendingAiPlan),
-    ([, id]) => getDealPendingAiActionPlan(id),
-    { revalidateOnFocus: false, dedupingInterval: 5000 }
+    dealAiOverviewKey(deal.id, activeTab, isOpen, shouldLoadAiOverview),
+    ([, id]) => getDealAiOverview(id),
+    { revalidateOnFocus: false, dedupingInterval: 10_000 }
   );
-  const pendingAiPlan: AgentActionPlanDTO | null = localHasPendingAiPlan
-    ? (aiPlanResponse?.data ?? null)
-    : null;
+  const aiOverview: DealAiOverviewDTO | null = aiOverviewResponse?.data ?? null;
   const [isGeneratingAiPlan, setIsGeneratingAiPlan] = useState(false);
-  const [isSubmittingAiPlan, setIsSubmittingAiPlan] = useState(false);
+
+  const handleRefreshAiOverview = async () => {
+    setForceShowOverviewDealId(deal.id);
+    const res = await getDealAiOverview(deal.id, { forceRefresh: true });
+    if (res.success && res.data) {
+      void mutate(['deal-ai-overview', deal.id], res, false);
+      void mutateAiOverview(res, false);
+      // Viewing / refreshing AI Overview does NOT clear `hasPendingAiPlan` (Viewing ≠ Handling)
+      const nextRisk = res.data.riskLevel === 'NONE' ? null : res.data.riskLevel ?? null;
+      if (nextRisk) {
+        void mutate(
+          (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
+          (current: OpportunityWithRelations[] | undefined) =>
+            current?.map((d) => (d.id === deal.id ? { ...d, aiRiskLevel: nextRisk } : d)),
+          { revalidate: false }
+        );
+      }
+    } else if (res.error) {
+      toast({
+        title: 'AI Overview error',
+        description: res.error,
+        type: 'error',
+      });
+    }
+  };
+
+  const handleMarkAiHandled = async () => {
+    const prevPending = Boolean(deal.hasPendingAiPlan);
+    void mutate(
+      (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
+      (current: OpportunityWithRelations[] | undefined) =>
+        current?.map((d) => (d.id === deal.id ? { ...d, hasPendingAiPlan: false } : d)),
+      { revalidate: false }
+    );
+    const res = await markDealAiHandled(deal.id);
+    if (!res.success) {
+      void mutate(
+        (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
+        (current: OpportunityWithRelations[] | undefined) =>
+          current?.map((d) => (d.id === deal.id ? { ...d, hasPendingAiPlan: prevPending } : d)),
+        { revalidate: false }
+      );
+      toast({
+        title: 'Could not mark handled',
+        description: res.error || 'Please try again.',
+        type: 'error',
+      });
+      return;
+    }
+    toast({
+      title: 'Marked as handled',
+      description: 'Red alert indicator cleared for this card.',
+      type: 'success',
+    });
+  };
 
   const handlePrepareAiPlanFromContext = async () => {
     if (isGeneratingAiPlan) return;
     setIsGeneratingAiPlan(true);
     try {
-      const res = await generateDealAiActionPlan(deal.id);
-      if (res.success && res.data) {
-        setLocalHasPendingAiPlan(true);
-        void mutate(['deal-ai-action-plan', deal.id], { success: true, data: res.data }, false);
-        void mutateAiPlan({ success: true, data: res.data }, false);
-        void mutate(
-          (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
-          (current: OpportunityWithRelations[] | undefined) =>
-            current?.map((d) =>
-              d.id === deal.id ? { ...d, aiEnabled: true, hasPendingAiPlan: true } : d
-            ),
-          { revalidate: false }
-        );
-        setActiveTab('activity');
-        toast({
-          title: 'AI เตรียมแผนงานเรียบร้อย',
-          description: `วิเคราะห์บริบททั้งหมดและเสนอ ${res.data.steps.length} ขั้นตอนไว้ด้านบนแชทแล้ว`,
-          type: 'success',
-        });
-      } else {
-        toast({
-          title: 'สร้างแผน AI ไม่สำเร็จ',
-          description: res.error || 'ไม่สามารถวิเคราะห์แผนงานได้',
-          type: 'error',
-        });
-      }
-    } catch (err) {
-      toast({
-        title: 'สร้างแผน AI ไม่สำเร็จ',
-        description: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
-        type: 'error',
-      });
+      setForceShowOverviewDealId(deal.id);
+      setActiveTab('activity');
+      await handleRefreshAiOverview();
     } finally {
       setIsGeneratingAiPlan(false);
     }
   };
 
-  const handleApproveAiPlan = async (decisions: AgentStepDecisionInput[]) => {
-    if (!pendingAiPlan || isSubmittingAiPlan) return;
-    setIsSubmittingAiPlan(true);
-    try {
-      const res = await approveDealAiActionPlan({
-        planId: pendingAiPlan.id,
-        decisions,
-      });
-      if (res.success) {
-        setLocalHasPendingAiPlan(false);
-        void mutate(['deal-ai-action-plan', deal.id], { success: true, data: null }, false);
-        void mutateAiPlan({ success: true, data: null }, false);
-        if (res.createdActivityLog && loadActivityLogs) {
-          const newLogItem = res.createdActivityLog as ActivityLogWithRelations;
-          void loadActivityLogs(
-            (pages) => {
-              if (!pages || pages.length === 0) return [{ data: [newLogItem] }];
-              return [{ ...pages[0], data: [newLogItem, ...pages[0].data] }, ...pages.slice(1)];
-            },
-            { revalidate: false }
-          );
-        }
-        if (res.updatedDeal) {
-          const updated = res.updatedDeal as OpportunityWithRelations;
-          void mutate(
-            (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
-            (current: OpportunityWithRelations[] | undefined) =>
-              current?.map((d) => (d.id === deal.id ? { ...d, ...updated, hasPendingAiPlan: false } : d)),
-            { revalidate: false }
-          );
-        }
-        void mutate((key) => Array.isArray(key) && key[0] === 'dashboard:leaderboard');
-        toast({
-          title: res.claimedFromAi
-            ? 'อนุมัติแผนและรับดูแลการ์ดนี้แล้ว'
-            : 'อนุมัติแผน AI เรียบร้อย',
-          description: `ดำเนินการ ${res.approvedCount ?? 0} ขั้นตอน • AI บันทึกการเรียนรู้แล้ว`,
-          type: 'success',
-        });
-      } else {
-        toast({
-          title: 'อนุมัติไม่สำเร็จ',
-          description: res.error || 'เกิดข้อผิดพลาดในการดำเนินการตามแผน',
-          type: 'error',
-        });
-      }
-    } catch (err) {
-      toast({
-        title: 'อนุมัติไม่สำเร็จ',
-        description: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
-        type: 'error',
-      });
-    } finally {
-      setIsSubmittingAiPlan(false);
+  const handleAdvisorActionExecuted = (result: {
+    actionType: AiAdvisorActionType;
+    createdActivityLog?: unknown;
+    createdNote?: unknown;
+    updatedDeal?: unknown;
+  }) => {
+    if (result.createdActivityLog && loadActivityLogs) {
+      const newLogItem = result.createdActivityLog as ActivityLogWithRelations;
+      void loadActivityLogs(
+        (pages) => {
+          if (!pages || pages.length === 0) return [{ data: [newLogItem] }];
+          return [{ ...pages[0], data: [newLogItem, ...pages[0].data] }, ...pages.slice(1)];
+        },
+        { revalidate: false }
+      );
     }
-  };
-
-  const handleSaveAdviceAsTodo = async () => {
-    if (!pendingAiPlan || isSubmittingAiPlan) return;
-    setIsSubmittingAiPlan(true);
-    try {
-      const res = await saveAiAdviceAsTodo(pendingAiPlan.id);
-      if (res.success) {
-        setLocalHasPendingAiPlan(false);
-        void mutate(['deal-ai-action-plan', deal.id], { success: true, data: null }, false);
-        void mutateAiPlan({ success: true, data: null }, false);
-        void mutate(['deal-notes', deal.id]);
-        void mutate(
-          (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
-          (current: OpportunityWithRelations[] | undefined) =>
-            current?.map((d) => (d.id === deal.id ? { ...d, hasPendingAiPlan: false } : d)),
-          { revalidate: false }
-        );
-        toast({
-          title: 'บันทึกเป็น To-Do แล้ว',
-          description: 'เพิ่มโพยคำแนะนำลงแท็บ Notes / To-Do เรียบร้อยแล้ว',
-          type: 'success',
-        });
-      } else {
-        toast({
-          title: 'บันทึกไม่สำเร็จ',
-          description: res.error || 'เกิดข้อผิดพลาด',
-          type: 'error',
-        });
-      }
-    } finally {
-      setIsSubmittingAiPlan(false);
+    if (result.createdNote) {
+      void mutate(['deal-notes', deal.id]);
     }
-  };
-
-  const handleMarkAdviceHelpful = async () => {
-    if (!pendingAiPlan) return;
-    const res = await markAiAdviceHelpful(pendingAiPlan.id);
-    if (res.success) {
-      toast({
-        title: 'บันทึกคะแนนให้ AI แล้ว (+2)',
-        type: 'success',
-      });
-    }
-  };
-
-  const handleCancelAiPlan = async (reasonTag?: AiCancelReasonTag, feedbackNote?: string) => {
-    if (!pendingAiPlan || isSubmittingAiPlan) return;
-    setIsSubmittingAiPlan(true);
-    try {
-      const res = await cancelDealAiActionPlan({
-        planId: pendingAiPlan.id,
-        cancelReasonTag: reasonTag,
-        feedbackNote,
-      });
-      if (res.success) {
-        setLocalHasPendingAiPlan(false);
-        void mutate(['deal-ai-action-plan', deal.id], { success: true, data: null }, false);
-        void mutateAiPlan({ success: true, data: null }, false);
-        void mutate(
-          (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
-          (current: OpportunityWithRelations[] | undefined) =>
-            current?.map((d) => (d.id === deal.id ? { ...d, hasPendingAiPlan: false } : d)),
-          { revalidate: false }
-        );
-        toast({
-          title: 'ยกเลิกแผนงาน AI แล้ว',
-          description: 'AI บันทึก feedback เพื่อปรับปรุงรอบถัดไปแล้ว',
-          type: 'info',
-        });
-      } else {
-        toast({
-          title: 'ยกเลิกไม่สำเร็จ',
-          description: res.error || 'เกิดข้อผิดพลาด',
-          type: 'error',
-        });
-      }
-    } catch (err) {
-      toast({
-        title: 'ยกเลิกไม่สำเร็จ',
-        description: err instanceof Error ? err.message : 'เกิดข้อผิดพลาด',
-        type: 'error',
-      });
-    } finally {
-      setIsSubmittingAiPlan(false);
+    // Approving ANY Advisor action (/reply, /activity, /todo, /due) clears the unread red border immediately
+    const updated = result.updatedDeal as OpportunityWithRelations | undefined;
+    void mutate(
+      (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
+      (current: OpportunityWithRelations[] | undefined) =>
+        current?.map((d) =>
+          d.id === deal.id
+            ? { ...d, ...(updated ?? {}), hasPendingAiPlan: false }
+            : d
+        ),
+      { revalidate: false }
+    );
+    if (result.actionType === 'LOG_ACTIVITY') {
+      void mutate((key) => Array.isArray(key) && key[0] === 'dashboard:leaderboard');
     }
   };
 
@@ -790,7 +694,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       dealId?: string;
       action?: string;
       hasPendingAiPlan?: boolean;
-      plan?: AgentActionPlanDTO | null;
       message?: DealTeamChatMessageDTO;
       messageId?: string;
       summary?: {
@@ -937,14 +840,8 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
         } else if (data?.action === 'DEAL_SUMMARY_UPDATED') {
           void mutate(['deal-summary-on-demand', deal.id]);
         } else if (data?.action === 'AI_ACTION_PLAN_UPDATED') {
-          if (typeof data?.hasPendingAiPlan === 'boolean') {
-            setLocalHasPendingAiPlan(data.hasPendingAiPlan);
-          }
-          if (data?.plan !== undefined) {
-            void mutate(['deal-ai-action-plan', deal.id], { success: true, data: data.plan }, false);
-            void mutateAiPlan({ success: true, data: data.plan }, false);
-          } else {
-            void mutateAiPlan();
+          if (data?.hasPendingAiPlan === true) {
+            void mutateAiOverview();
           }
         } else if (data?.action === 'MEMBERS_ADDED' || data?.action === 'MEMBER_ADDED' || data?.action === 'MEMBER_REMOVED') {
           applyPusherMemberEvent(data);
@@ -1035,7 +932,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       window.removeEventListener(PIPELINE_REALTIME_BRIDGE_EVENT, handleBridgeEvent);
     };
     });
-  }, [deal.id, isOpen, loadActivityLogs, mutate, mutateAiPlan, session?.user?.id, applyPusherMemberEvent]);
+  }, [deal.id, isOpen, loadActivityLogs, mutate, mutateAiOverview, session?.user?.id, applyPusherMemberEvent]);
   const uniqueLogsMap = new Map();
   allLogs.forEach(log => {
     if (!uniqueLogsMap.has(log.id)) {
@@ -1402,7 +1299,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                 {
                   id: 'activity',
                   label: 'Activity',
-                  badge: pendingAiPlan ? (
+                  badge: deal.hasPendingAiPlan ? (
                     <span className="ml-1.5 w-2 h-2 rounded-full bg-rose-500 animate-pulse inline-block" />
                   ) : undefined,
                 },
@@ -1413,7 +1310,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               if (canDecideAiPlan) {
                 actions.push({
                   id: 'ai-agent-plan',
-                  label: isGeneratingAiPlan ? 'AI Planning...' : 'AI เตรียมแผน Action',
+                  label: isGeneratingAiPlan ? 'Updating AI Overview...' : 'AI Overview',
                   icon: Bot,
                   loading: isGeneratingAiPlan,
                   disabled: isGeneratingAiPlan,
@@ -1697,14 +1594,15 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               lastLogElementRef={lastLogElementRef}
               rawLocalActivityPages={rawLocalActivityPages}
               mutateDealSummary={mutateDealSummary}
-              pendingAiPlan={pendingAiPlan}
-              isAiVirtualOwner={isAiVirtualOwner}
+              aiOverview={aiOverview}
+              isLoadingAiOverview={shouldLoadAiOverview && isLoadingAiOverview}
               canDecideAiPlan={canDecideAiPlan}
-              isSubmittingAiPlan={isSubmittingAiPlan}
-              onApproveAiPlan={handleApproveAiPlan}
-              onCancelAiPlan={handleCancelAiPlan}
-              onSaveAdviceAsTodo={handleSaveAdviceAsTodo}
-              onMarkAdviceHelpful={handleMarkAdviceHelpful}
+              onRefreshAiOverview={handleRefreshAiOverview}
+              onMarkAiHandled={handleMarkAiHandled}
+              onOverviewUpdated={(next) => {
+                void mutateAiOverview({ success: true, data: next }, false);
+              }}
+              onAdvisorActionExecuted={handleAdvisorActionExecuted}
               setActiveTab={setActiveTab}
               session={session}
               activitySearchQuery={activitySearchQuery}

@@ -901,6 +901,18 @@ export function KanbanBoard({
             false
           );
         }
+        if (data.hasPendingAiPlan === true) {
+          void globalMutate(['deal-ai-overview', dealId]);
+        }
+        const currentPool =
+          rawOpportunitiesRef.current ??
+          (tabRef.current === initialTabRef.current ? initialOpportunitiesRef.current : undefined);
+        if (!currentPool?.some((opp) => opp.id === dealId)) {
+          // User has access to this card (e.g. newly invited member or department AI inbox card)
+          // but it isn't in local SWR cache yet — revalidate once so the card appears automatically.
+          void mutate();
+          return;
+        }
         void updatePipelineDealsCacheRef.current((source) =>
           source.map((opp) =>
             opp.id === dealId

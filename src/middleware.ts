@@ -6,8 +6,8 @@ export default withAuth(
     const { token } = req.nextauth;
     const path = req.nextUrl.pathname;
     
-    // Protect /system - only ADMIN
-    if (path.startsWith("/system") && token?.role !== "ADMIN") {
+    // Protect /system and /plan - only ADMIN
+    if ((path.startsWith("/system") || path.startsWith("/plan")) && token?.role !== "ADMIN") {
        return NextResponse.redirect(new URL("/", req.url));
     }
     

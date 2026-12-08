@@ -4,6 +4,14 @@
     {
       "path": "/api/cron/archive",
       "schedule": "0 0 * * *"
+    },
+    {
+      "path": "/api/cron/export-moc-sync",
+      "schedule": "0 2 22 * *"
+    },
+    {
+      "path": "/api/cron/export-market-radar",
+      "schedule": "0 2 * * 1"
     }
   ],
   "functions": {
@@ -14,6 +22,9 @@
       "memory": 1792
     },
     "src/app/dashboard/overview/page.tsx": {
+      "memory": 1792
+    },
+    "src/app/plan/page.tsx": {
       "memory": 1792
     },
     "src/app/calendar/page.tsx": {

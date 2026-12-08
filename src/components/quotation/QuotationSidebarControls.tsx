@@ -23,6 +23,7 @@ import {
   Truck,
 } from "lucide-react";
 import { FlatSelect } from "@/components/ui/FormControls";
+import { CurrencyFxSelector } from "@/components/common/CurrencyFxSelector";
 import {
   QuotationCurrency,
   QuotationCustomerOptionDTO,
@@ -281,38 +282,12 @@ export function QuotationSidebarControls({
           Currency &amp; Adjustments
         </span>
 
-        <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#18191A] rounded-lg border border-[#353638]">
-          {(["THB", "USD"] as const).map((cur) => (
-            <button
-              key={cur}
-              type="button"
-              onClick={() => onChangeCurrency(cur)}
-              className={`py-1 rounded text-[10.5px] font-bold cursor-pointer transition-colors ${
-                currency === cur
-                  ? "bg-[#C7F33C] text-black"
-                  : "text-slate-400 hover:text-white"
-              }`}
-            >
-              {cur === "THB" ? "THB (฿)" : "USD ($)"}
-            </button>
-          ))}
-        </div>
-
-        {currency === "USD" && (
-          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#18191A] border border-[#353638] text-[10.5px]">
-            <span className="text-slate-400">FX Rate (THB/USD)</span>
-            <input
-              type="number"
-              step="0.05"
-              value={exchangeRate || ""}
-              onChange={(e) => {
-                const parsed = parseFloat(e.target.value);
-                if (parsed > 0) onChangeExchangeRate(parsed);
-              }}
-              className="w-16 text-right bg-[#252728] border border-[#3E4042] rounded px-1.5 py-0.5 text-xs font-semibold text-slate-100 outline-none focus:border-[#C7F33C]"
-            />
-          </div>
-        )}
+        <CurrencyFxSelector
+          currency={currency}
+          exchangeRate={exchangeRate}
+          onChangeCurrency={onChangeCurrency}
+          onChangeExchangeRate={onChangeExchangeRate}
+        />
 
         <div className="space-y-1.5">
           <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-500 block px-0.5">

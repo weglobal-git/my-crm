@@ -269,9 +269,9 @@ export async function addActivityLogForActor(
     );
   }
 
-  // Lean atomic transaction: create comment + conditionally clear fulfilled due date in Asia/Bangkok time
+  // Lean atomic transaction: create comment + conditionally clear fulfilled due date & pending AI indicator
   // Notifications are persisted post-commit in background to cut interactive transaction latency by ~50-75%.
-  const { newLogRaw, dueDateCleared } = await prisma.$transaction(
+  const { newLogRaw, dueDateCleared, aiPendingCleared } = await prisma.$transaction(
     async (tx) => {
       const createdLog = await tx.activityLog.create({
         data: {
@@ -287,6 +287,7 @@ export async function addActivityLogForActor(
       });
 
       let cleared = false;
+      let aiCleared = false;
       const isTopLevelProgressComment =
         !parentId &&
         !isSpecialSystemComment &&
@@ -296,7 +297,7 @@ export async function addActivityLogForActor(
         // Re-read current opportunity state inside the transaction to avoid stale snapshot race
         const currentOpp = await tx.opportunity.findUnique({
           where: { id: opportunityId },
-          select: { dueDate: true },
+          select: { dueDate: true, hasPendingAiPlan: true },
         });
 
         if (
@@ -313,11 +314,27 @@ export async function addActivityLogForActor(
           });
           cleared = updateResult.count > 0;
         }
+
+        if (currentOpp?.hasPendingAiPlan) {
+          const aiClearRes = await tx.opportunity.updateMany({
+            where: { id: opportunityId, hasPendingAiPlan: true },
+            data: { hasPendingAiPlan: false },
+          });
+          aiCleared = aiClearRes.count > 0;
+        }
+      } else if (!parentId && !isSpecialSystemComment) {
+        // Even a brief top-level manual activity counts as real human handling on the card
+        const aiClearRes = await tx.opportunity.updateMany({
+          where: { id: opportunityId, hasPendingAiPlan: true },
+          data: { hasPendingAiPlan: false },
+        });
+        aiCleared = aiClearRes.count > 0;
       }
 
       return {
         newLogRaw: createdLog,
         dueDateCleared: cleared,
+        aiPendingCleared: aiCleared,
       };
     }
   );
@@ -360,6 +377,15 @@ export async function addActivityLogForActor(
           deal: fullDeal,
         });
       }
+    }
+
+    if (aiPendingCleared) {
+      await notifyPusher(opportunityId, {
+        action: "AI_ACTION_PLAN_UPDATED",
+        dealId: opportunityId,
+        hasPendingAiPlan: false,
+        actorId: actor.id,
+      }).catch(() => {});
     }
 
     await notifyPusher(opportunityId, {
