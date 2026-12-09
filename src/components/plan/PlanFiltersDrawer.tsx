@@ -211,7 +211,9 @@ export function PlanFiltersDrawer({
           </div>
           <div>
             <h3 className="text-sm font-bold text-slate-100">Filters &amp; MOC Data</h3>
-            <p className="text-xs text-slate-400 font-normal">ตั้งค่ารอบเดือน, Sync ข้อมูลส่งออก และตัวกรอง</p>
+            <p className="text-xs text-slate-400 font-normal">
+              Configure reporting period, sync export data, and manage filters
+            </p>
           </div>
         </div>
       }
@@ -280,7 +282,7 @@ export function PlanFiltersDrawer({
             </div>
 
             <div className="space-y-1.5">
-              <div className="text-[11px] text-slate-400">เลือกแหล่งไฟล์ B/L Provider</div>
+              <div className="text-[11px] text-slate-400">Select B/L CSV Data Provider</div>
               <div className="flex flex-wrap gap-1.5">
                 {BL_CSV_PROVIDER_OPTIONS.map((opt) => {
                   const active = blProvider === opt.id;
@@ -343,8 +345,8 @@ export function PlanFiltersDrawer({
                 )}
                 <span>
                   {isUploadingBlCsv
-                    ? "กำลังนำเข้า B/L..."
-                    : `อัปโหลด ${
+                    ? "Importing B/L CSV..."
+                    : `Upload ${
                         BL_CSV_PROVIDER_OPTIONS.find((p) => p.id === blProvider)?.label ?? "B/L"
                       } CSV`}
                 </span>
@@ -360,7 +362,7 @@ export function PlanFiltersDrawer({
               <div className="rounded-xl bg-[#3A3B3C] border border-[#4E4F50] p-3.5 space-y-2.5 text-xs">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="font-bold text-slate-100">
-                    ผลการนำเข้าล่าสุด ({lastBlImportStats.provider})
+                    Latest Import Summary ({lastBlImportStats.provider})
                   </span>
                   <span className="text-[10px] font-mono text-slate-400">
                     {lastBlImportStats.parsedRows}/{lastBlImportStats.totalRows} rows parsed
@@ -422,7 +424,7 @@ export function PlanFiltersDrawer({
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              MOC Period (ยอดสะสม YTD ม.ค.–เดือนล่าสุด)
+              MOC Period (YTD Jan–Latest Month)
             </span>
           </div>
           <div className="flex flex-wrap gap-1.5">

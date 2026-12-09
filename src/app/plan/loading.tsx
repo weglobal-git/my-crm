@@ -1,5 +1,5 @@
 import React from "react";
-import { Check, FlaskConical, Plus, Search, SlidersHorizontal } from "lucide-react";
+import { Check, Plus, Search, SlidersHorizontal } from "lucide-react";
 
 export default function ExportPlanLoading() {
   return (
@@ -110,9 +110,6 @@ export default function ExportPlanLoading() {
                     </div>
                     <div className="w-8 h-8 rounded-full border border-[#3A3B3C] bg-[#252728] flex items-center justify-center text-slate-400">
                       <SlidersHorizontal className="w-3.5 h-3.5" />
-                    </div>
-                    <div className="w-8 h-8 rounded-full border border-[#3A3B3C] bg-[#252728] flex items-center justify-center text-slate-400">
-                      <FlaskConical className="w-3.5 h-3.5" />
                     </div>
                     <div className="w-8 h-8 rounded-full bg-[#C7F33C] flex items-center justify-center text-black">
                       <Plus className="w-4 h-4 stroke-[2.5]" />

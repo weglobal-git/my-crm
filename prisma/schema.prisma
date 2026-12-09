@@ -60,6 +60,7 @@ model User {
   quotations            Quotation[]              @relation("QuotationCreator")
   ownedQuotations       Quotation[]              @relation("QuotationSalesOwner")
   createdProductAliases QuotationProductAlias[]  @relation("QuotationAliasCreator")
+  productCatalogHistories ProductCatalogHistory[] @relation("ProductCatalogHistoryCreator")
   sessions              Session[]
   departments           Department[]             @relation("DepartmentToUser")
   teamOpportunities     Opportunity[]            @relation("OpportunityTeam")
@@ -709,6 +710,30 @@ model QuotationProductAlias {
   @@index([productId])
   @@index([variantId])
   @@index([lastUsedAt(sort: Desc)])
+}
+
+model ProductCatalogHistory {
+  id                      String   @id @default(cuid())
+  name                    String
+  currency                String   @default("THB")
+  exchangeRate            Float    @default(34)
+  layoutMode              String   @default("list")
+  pricingMode             String   @default("auto")
+  itemCount               Int      @default(0)
+  previewProductNames     String[] @default([])
+  optionsSnapshot         Json
+  itemsSnapshot           Json
+  manualOverridesSnapshot Json?
+  creatorId               String
+  savedAt                 DateTime @default(now())
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  creator                 User     @relation("ProductCatalogHistoryCreator", fields: [creatorId], references: [id])
+
+  @@index([savedAt(sort: Desc)])
+  @@index([creatorId, savedAt(sort: Desc)])
+  @@index([currency, savedAt(sort: Desc)])
 }
 
 enum Role {
@@ -1527,6 +1552,10 @@ model ExportEntity {
   generalEmail           String?
   address                String?   @db.Text
   city                   String?
+  latitude               Float?
+  longitude              Float?
+  geocodeSource          String?   // GOOGLE_PLACES | SG_ONEMAP | GOOGLE_GEOCODE | OSM_NOMINATIM
+  geocodedAt             DateTime?
 
   // System-Computed Rollups ONLY (updated via recomputeExportEntityRollups under SELECT ... FOR UPDATE)
   primaryHs6             String?

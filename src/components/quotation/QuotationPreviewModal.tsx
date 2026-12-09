@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { QuoteStatus } from "@prisma/client";
 import {
   Check,
@@ -279,7 +280,9 @@ export function QuotationPreviewModal({
     URL.revokeObjectURL(url);
   };
 
-  return (
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
     <div
       id="quotation-preview-overlay"
       className="fixed inset-0 z-[210] flex items-center justify-center bg-black/80 p-3 sm:p-6 overflow-y-auto"
@@ -292,34 +295,38 @@ export function QuotationPreviewModal({
           margin: 10mm 0;
         }
         @media print {
+          html,
           body {
+            margin: 0 !important;
+            padding: 0 !important;
+            height: auto !important;
+            min-height: 0 !important;
+            overflow: visible !important;
             background: white !important;
             color: #0f172a !important;
           }
-          body * {
-            visibility: hidden !important;
-          }
-          #quotation-preview-overlay,
-          #quotation-preview-overlay * {
-            visibility: visible !important;
+          body > *:not(#quotation-preview-overlay):not(:has(#quotation-preview-overlay)) {
+            display: none !important;
           }
           #quotation-preview-overlay {
-            position: absolute !important;
-            left: 0 !important;
-            top: 0 !important;
+            position: static !important;
+            inset: auto !important;
             width: 100% !important;
+            height: auto !important;
+            min-height: 0 !important;
+            max-height: none !important;
             margin: 0 !important;
             padding: 0 !important;
             background: white !important;
             overflow: visible !important;
             display: block !important;
-            z-index: 99999 !important;
           }
           #quotation-preview-card {
             position: static !important;
             width: 100% !important;
             max-width: 100% !important;
             height: auto !important;
+            min-height: 0 !important;
             max-height: none !important;
             overflow: visible !important;
             border: none !important;
@@ -330,6 +337,9 @@ export function QuotationPreviewModal({
             display: block !important;
           }
           #quotation-preview-scroll {
+            display: block !important;
+            height: auto !important;
+            min-height: 0 !important;
             overflow: visible !important;
             max-height: none !important;
             padding: 0 10mm !important;
@@ -555,6 +565,7 @@ export function QuotationPreviewModal({
           <QuotationFormalDocument data={formalData} editable={false} />
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

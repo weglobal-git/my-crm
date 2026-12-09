@@ -1,31 +1,36 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import {
+  Anchor,
   Building2,
   Calculator,
   Check,
-  ChevronDown,
-  ChevronUp,
   ExternalLink,
   FileBarChart2,
   Flag,
   Globe,
   Link2,
-  Loader2,
+  Map as MapIcon,
   MapPin,
-  Plus,
   RefreshCw,
-  Search,
   ShieldCheck,
   Ship,
   ShoppingBag,
-  X,
+  Sparkles,
+  TrendingUp,
 } from "lucide-react";
 import { SlideOverPanel, type SlideOverTab } from "@/components/ui/SlideOverPanel";
-import { SlideOverSubBar } from "@/components/ui/SlideOverSubBar";
+import { SlideOverSubBar, type SubBarActionItem } from "@/components/ui/SlideOverSubBar";
 import { getCountryConfig, type MarketPlatform } from "@/lib/plan/constants";
 import { extractThaiBrandsFromText } from "@/lib/plan/core/brand-normalizer";
+import {
+  findNearestCountryPort,
+  formatPortDistanceKm,
+  getCountrySeaPorts,
+  type NearestSeaPortResult,
+} from "@/lib/plan/core/country-ports";
 import type {
   ExportCatalogProductDto,
   ExportCountryRadarRow,
@@ -40,33 +45,54 @@ import {
   getDefaultChannelPresetForCountry,
 } from "@/lib/plan/pricing-waterfall";
 import { ReverseExWorkCalculator } from "./ReverseExWorkCalculator";
+import type { ExportMapPin } from "./ExportLocationMap";
+
+const ExportLocationMap = dynamic(
+  () => import("./ExportLocationMap").then((m) => m.ExportLocationMap),
+  { ssr: false }
+);
+
+type ImporterItem = ExportPlanSnapshot["importers"][number] & {
+  latitude?: number | null;
+  longitude?: number | null;
+  geocodeSource?: string | null;
+  city?: string | null;
+  contacts?: Array<{
+    id: string;
+    contactType: string;
+    fullName: string | null;
+    jobTitle: string | null;
+    department: string | null;
+    email: string | null;
+    emailStatus: string;
+    phone: string | null;
+    whatsappDigits: string | null;
+    linkedinUrl: string | null;
+    sourceProvider: string;
+  }>;
+  deepResearchStatus?: "IDLE" | "QUEUED" | "IN_FLIGHT" | "DONE";
+};
 
 interface CountryDetailDrawerProps {
   country: ExportCountryRadarRow | null;
   hsCode: string;
-  importers: ExportPlanSnapshot["importers"];
+  importers: ImporterItem[];
   listings: ExportPlanSnapshot["listings"];
   referenceProduct: ExportCatalogProductDto | null;
+  selectedImporterId?: string | null;
   isFetchingImporters: boolean;
   isScanning: boolean;
   searchApiConfigured: boolean;
   ukConfigured: boolean;
   onClose: () => void;
-  onSelectImporter: (importer: ExportPlanSnapshot["importers"][number]) => void;
-  onPushToCrm: (importerId: string) => Promise<void>;
+  onSelectImporter: (importer: ImporterItem) => void;
+  onPushToCrm?: (importerId: string) => Promise<void>;
   onFetchSource: (action: string, countryCode: string) => Promise<void>;
+  onAutoEnrichCountry: (countryCode: string, govAction?: string | null) => Promise<void>;
   onScanNow: (
     platform: Exclude<MarketPlatform, "ALL">,
     options?: { mode?: "category" | "thai_footprint"; countryCode?: string }
   ) => Promise<void>;
-  onCreateRdBriefFromCalc: (payload: {
-    track: "FAST_TRACK" | "FULL_RD";
-    selectedProductId?: string | null;
-    targetShelfPriceThb: number;
-    maxFobThb: number;
-    targetExWorkThb: number;
-    targetFactoryCostThb: number;
-  }) => Promise<void>;
   onOpenBriefModal: (countryCode: string) => void;
 }
 
@@ -105,11 +131,11 @@ const SOURCE_META: Record<string, { label: string; cls: string }> = {
 };
 
 const GOV_SYNC_BY_COUNTRY: Record<string, { action: string; label: string }> = {
-  MY: { action: "MY_NPRA", label: "Sync MY NPRA" },
-  SG: { action: "SG_HSA", label: "Sync SG HSA" },
-  FR: { action: "FR_INSEE", label: "Sync FR INSEE" },
-  NO: { action: "NO_BRREG", label: "Sync NO BRREG" },
-  FI: { action: "FI_PRH", label: "Sync FI PRH" },
+  MY: { action: "MY_NPRA", label: "Sync Gov Registry (MY NPRA)" },
+  SG: { action: "SG_HSA", label: "Sync Gov Registry (SG HSA)" },
+  FR: { action: "FR_INSEE", label: "Sync Gov Registry (FR INSEE)" },
+  NO: { action: "NO_BRREG", label: "Sync Gov Registry (NO BRREG)" },
+  FI: { action: "FI_PRH", label: "Sync Gov Registry (FI PRH)" },
 };
 
 const THAI_ORIGIN_SIGNAL_REGEX =
@@ -134,11 +160,11 @@ function getEvidenceBadgeMeta(evidenceType: string): {
 } {
   if (evidenceType.startsWith("FDA_")) {
     return {
-      tag: "อย.",
+      tag: "FDA",
       chipCls:
         "bg-emerald-950/60 border-emerald-500/35 text-emerald-300 hover:border-[#C7F33C] hover:text-[#C7F33C]",
       badgeCls: "bg-emerald-500/20 text-emerald-200",
-      desc: "ยืนยันจากฐานข้อมูล อย. ประเทศปลายทาง",
+      desc: "Verified from destination cosmetic FDA registry",
     };
   }
   if (evidenceType.startsWith("BL_")) {
@@ -147,7 +173,7 @@ function getEvidenceBadgeMeta(evidenceType: string): {
       chipCls:
         "bg-[#242D16] border-[#688523]/70 text-[#C7F33C] hover:border-[#C7F33C] hover:text-white",
       badgeCls: "bg-[#C7F33C]/20 text-[#C7F33C]",
-      desc: "ยืนยันจากใบตราส่งศุลกากร (B/L)",
+      desc: "Verified from customs Bill of Lading (B/L)",
     };
   }
   if (evidenceType === "AI_RESEARCH_CITED") {
@@ -156,7 +182,7 @@ function getEvidenceBadgeMeta(evidenceType: string): {
       chipCls:
         "bg-sky-950/60 border-sky-500/35 text-sky-300 hover:border-[#C7F33C] hover:text-[#C7F33C]",
       badgeCls: "bg-sky-500/20 text-sky-200",
-      desc: "ยืนยันจาก AI Research พร้อมอ้างอิงที่อนุมัติแล้ว",
+      desc: "Verified via approved AI Research with citations",
     };
   }
   return {
@@ -164,7 +190,7 @@ function getEvidenceBadgeMeta(evidenceType: string): {
     chipCls:
       "bg-amber-950/50 border-amber-500/35 text-amber-300 hover:border-[#C7F33C] hover:text-[#C7F33C]",
     badgeCls: "bg-amber-500/20 text-amber-200",
-    desc: "จับคู่แบรนด์จากแหล่งข้อมูลตลาด",
+    desc: "Matched from market brand sources",
   };
 }
 
@@ -175,10 +201,40 @@ function fmtCompact(thb: number): string {
   return `฿${(thb / 1_000).toFixed(0)}K`;
 }
 
-function extractHost(urlStr: string | null): string | null {
-  if (!urlStr) return null;
+function toSafeHttpUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed);
+  if (hasScheme && !/^https?:\/\//i.test(trimmed)) {
+    return null;
+  }
+  if (!hasScheme && (/^[/\\]/.test(trimmed) || /\s/.test(trimmed))) {
+    return null;
+  }
+  const candidate = hasScheme ? trimmed : `https://${trimmed}`;
   try {
-    return new URL(urlStr).hostname.replace(/^www\./, "");
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (
+      !parsed.hostname ||
+      !parsed.hostname.includes(".") ||
+      parsed.hostname.startsWith(".") ||
+      parsed.hostname.endsWith(".")
+    ) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function extractHost(urlStr: string | null): string | null {
+  const safe = toSafeHttpUrl(urlStr);
+  if (!safe) return null;
+  try {
+    return new URL(safe).hostname.replace(/^www\./, "");
   } catch {
     return null;
   }
@@ -193,34 +249,140 @@ function formatLocalPrice(priceLocal: number | null, currency: string | null): s
   return `${priceLocal.toLocaleString()} ${cur}`;
 }
 
+function hasValidImporterCoords(imp: ImporterItem): boolean {
+  return (
+    typeof imp.latitude === "number" &&
+    typeof imp.longitude === "number" &&
+    Number.isFinite(imp.latitude) &&
+    Number.isFinite(imp.longitude) &&
+    imp.latitude >= -90 &&
+    imp.latitude <= 90 &&
+    imp.longitude >= -180 &&
+    imp.longitude <= 180 &&
+    !(Math.abs(imp.latitude) < 0.0001 && Math.abs(imp.longitude) < 0.0001)
+  );
+}
+
+function isVerifiedThaiProductImporter(
+  imp: ImporterItem,
+  thaiLinkedImporterIds: ReadonlySet<string>
+): boolean {
+  if (
+    imp.source === "MY_NPRA" ||
+    imp.source === "SG_HSA" ||
+    (imp.totalFdaSkus ?? 0) > 0
+  ) {
+    return true;
+  }
+  if (
+    imp.importExperience === "PROVEN_FDA" ||
+    imp.importExperience === "PROVEN_BL" ||
+    (imp.totalBlShipments24m ?? 0) > 0
+  ) {
+    return true;
+  }
+  if (thaiLinkedImporterIds.has(imp.id)) {
+    return true;
+  }
+  const carriedOrigins = imp.qualification?.carriedOriginCountries;
+  if (
+    Array.isArray(carriedOrigins) &&
+    carriedOrigins.some((origin) => {
+      const norm = origin.trim().toLowerCase();
+      return norm === "thailand" || norm === "th" || norm.includes("thailand");
+    })
+  ) {
+    return true;
+  }
+  const textSignals = [
+    ...(Array.isArray(imp.brandsOrProducts) ? imp.brandsOrProducts : []),
+    ...(Array.isArray(imp.topSuppliers) ? imp.topSuppliers : []),
+  ].join(" ");
+  if (textSignals.trim() && extractThaiBrandsFromText(textSignals).length > 0) {
+    return true;
+  }
+  return false;
+}
+
+function getThaiProofBadge(imp: ImporterItem): {
+  label: "FDA" | "B/L" | "Thai Brand";
+  cls: string;
+  title: string;
+} {
+  if (
+    imp.source === "MY_NPRA" ||
+    imp.source === "SG_HSA" ||
+    imp.importExperience === "PROVEN_FDA" ||
+    (imp.totalFdaSkus ?? 0) > 0
+  ) {
+    return {
+      label: "FDA",
+      cls: "bg-emerald-950/70 text-emerald-300 border border-emerald-500/35",
+      title: "Verified via destination cosmetic FDA registry",
+    };
+  }
+  if (
+    imp.importExperience === "PROVEN_BL" ||
+    (imp.totalBlShipments24m ?? 0) > 0
+  ) {
+    return {
+      label: "B/L",
+      cls: "bg-[#242D16] text-[#C7F33C] border border-[#688523]/70",
+      title: "Verified via customs Bill of Lading (B/L)",
+    };
+  }
+  return {
+    label: "Thai Brand",
+    cls: "bg-[#C7F33C]/15 text-[#C7F33C] border border-[#C7F33C]/35",
+    title: "Verified Thai product / brand importer",
+  };
+}
+
+function extractShortCity(city?: string | null, address?: string | null): string | null {
+  if (city && city.trim()) return city.trim();
+  if (!address) return null;
+  const parts = address
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length < 2) return null;
+  const candidate = parts[parts.length - 2].replace(/\b\d{4,6}\b/g, "").trim();
+  if (!candidate || candidate.length > 32) return null;
+  return candidate;
+}
+
 export function CountryDetailDrawer({
   country,
   hsCode,
   importers,
   listings,
   referenceProduct,
+  selectedImporterId,
   isFetchingImporters,
   isScanning,
   searchApiConfigured,
   ukConfigured,
   onClose,
   onSelectImporter,
-  onPushToCrm,
   onFetchSource,
+  onAutoEnrichCountry,
   onScanNow,
-  onCreateRdBriefFromCalc,
   onOpenBriefModal,
 }: CountryDetailDrawerProps) {
   const [activeTab, setActiveTab] = useState<string>("importers");
   const [importerQuery, setImporterQuery] = useState("");
+  const [isImporterSearchActive, setIsImporterSearchActive] = useState(false);
+  const [showMap, setShowMap] = useState(true);
+  const [hoveredImporterId, setHoveredImporterId] = useState<string | null>(null);
   const [marketFilter, setMarketFilter] = useState<"ALL" | "THAI" | "OTHER">("ALL");
   const [showCalcDrawer, setShowCalcDrawer] = useState(false);
-  const [pushingId, setPushingId] = useState<string | null>(null);
-  const [pickedShelfThb, setPickedShelfThb] = useState<number | null>(null);
-  const [pickedListingId, setPickedListingId] = useState<string | null>(null);
   const [expandedLinkedListingIds, setExpandedLinkedListingIds] = useState<Record<string, boolean>>({});
 
   const countryCfg = country ? getCountryConfig(country.countryCode) : null;
+  const countryPorts = useMemo(
+    () => getCountrySeaPorts(country?.countryCode),
+    [country?.countryCode]
+  );
   const defaultScanPlatform: Exclude<MarketPlatform, "ALL"> = countryCfg?.amazonDomain
     ? "amazon"
     : "local_retail";
@@ -235,17 +397,7 @@ export function CountryDetailDrawer({
     return EXPORT_CHANNEL_PRESETS.find((p) => p.id === id) || EXPORT_CHANNEL_PRESETS[0];
   }, [country?.countryCode]);
 
-  const filteredImporters = useMemo(() => {
-    const q = importerQuery.trim().toLowerCase();
-    if (!q) return importers;
-    return importers.filter((i) =>
-      `${i.companyName} ${i.phone || ""} ${i.email || ""} ${i.website || ""} ${i.source}`
-        .toLowerCase()
-        .includes(q)
-    );
-  }, [importers, importerQuery]);
-
-  // Enrich every retail listing with: Thai vs Other flag, verified ExportCountryBrandEntity links, and inline Reverse Ex-Work!
+  // Enrich every retail listing with Thai vs Benchmark flag, verified brand links, and inline Reverse Ex-Work
   const enrichedListings = useMemo(() => {
     return listings.map((item) => {
       const linkedImporters = Array.isArray(item.linkedImporters) ? item.linkedImporters : [];
@@ -284,6 +436,84 @@ export function CountryDetailDrawer({
     () => enrichedListings.filter((e) => !e.isThai),
     [enrichedListings]
   );
+
+  const thaiLinkedImporterIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const entry of thaiListings) {
+      for (const linked of entry.linkedImporters) {
+        if (linked.id) {
+          ids.add(linked.id);
+        }
+      }
+    }
+    return ids;
+  }, [thaiListings]);
+
+  const filteredImporters = useMemo(() => {
+    const q = importerQuery.trim().toLowerCase();
+    if (!q) return importers;
+    return importers.filter((i) =>
+      `${i.companyName} ${i.phone || ""} ${i.email || ""} ${i.website || ""} ${i.source}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [importers, importerQuery]);
+
+  const { verifiedThaiImporters, generalImporters } = useMemo(() => {
+    const verified: ImporterItem[] = [];
+    const general: ImporterItem[] = [];
+    for (const imp of filteredImporters) {
+      if (isVerifiedThaiProductImporter(imp, thaiLinkedImporterIds)) {
+        verified.push(imp);
+      } else {
+        general.push(imp);
+      }
+    }
+    return { verifiedThaiImporters: verified, generalImporters: general };
+  }, [filteredImporters, thaiLinkedImporterIds]);
+
+  const nearestPortByImporterId = useMemo(() => {
+    const map = new Map<string, NearestSeaPortResult>();
+    if (!country) return map;
+    for (const imp of filteredImporters) {
+      if (!hasValidImporterCoords(imp)) continue;
+      const nearest = findNearestCountryPort(
+        country.countryCode,
+        imp.latitude as number,
+        imp.longitude as number
+      );
+      if (nearest) {
+        map.set(imp.id, nearest);
+      }
+    }
+    return map;
+  }, [country, filteredImporters]);
+
+  const mappedPins = useMemo<ExportMapPin[]>(() => {
+    const pins: ExportMapPin[] = [];
+    for (const imp of filteredImporters) {
+      if (!hasValidImporterCoords(imp)) continue;
+      const personCount = imp.contacts
+        ? imp.contacts.filter((c) => c.contactType === "PERSON").length
+        : imp.decisionMakers.length;
+      const isThai = isVerifiedThaiProductImporter(imp, thaiLinkedImporterIds);
+      const nearest = nearestPortByImporterId.get(imp.id);
+      pins.push({
+        id: imp.id,
+        name: imp.companyName,
+        city: extractShortCity(imp.city, imp.address),
+        address: imp.address,
+        lat: imp.latitude as number,
+        lng: imp.longitude as number,
+        tier: isThai ? "thai_verified" : "general",
+        buyersCount: personCount > 0 ? personCount : undefined,
+        nearestPortLabel: nearest
+          ? `${formatPortDistanceKm(nearest.distanceKm)} to ${nearest.port.shortName}`
+          : null,
+      });
+    }
+    return pins;
+  }, [filteredImporters, nearestPortByImporterId, thaiLinkedImporterIds]);
 
   const priceStats = useMemo(() => {
     const prices = listings
@@ -327,31 +557,293 @@ export function CountryDetailDrawer({
     return sizes[Math.floor(sizes.length / 2)];
   }, [listings]);
 
-  const handlePush = async (e: React.MouseEvent, id: string) => {
-    e.stopPropagation();
-    setPushingId(id);
-    try {
-      await onPushToCrm(id);
-    } finally {
-      setPushingId(null);
-    }
+  const handleTabChange = (nextTab: string) => {
+    setIsImporterSearchActive(false);
+    setActiveTab(nextTab);
   };
 
   const govSync = country
     ? GOV_SYNC_BY_COUNTRY[country.countryCode] ||
-      (country.countryCode === "GB" && ukConfigured ? { action: "UK_CH", label: "Sync UK Gov" } : null)
+      (country.countryCode === "GB" && ukConfigured
+        ? { action: "UK_CH", label: "Sync Gov Registry (UK Gov)" }
+        : null)
     : null;
+
+  // Build contextual /pipeline SlideOverSubBar strictly per active tab (max 2 right-side controls)
+  const renderContextualSubBar = () => {
+    if (!country) return undefined;
+
+    if (activeTab === "importers") {
+      const importerActions: SubBarActionItem[] = [
+        {
+          id: "auto-enrich-country",
+          label: "Auto-Enrich Country (Free)",
+          icon: Sparkles,
+          onClick: () => void onAutoEnrichCountry(country.countryCode, govSync?.action ?? null),
+          disabled: isFetchingImporters,
+          loading: isFetchingImporters,
+          variant: "success",
+        },
+        govSync
+          ? {
+              id: "gov-registry",
+              label: govSync.label,
+              icon: RefreshCw,
+              onClick: () => void onFetchSource(govSync.action, country.countryCode),
+              disabled: isFetchingImporters,
+              loading: isFetchingImporters,
+            }
+          : {
+              id: "maps-b2b",
+              label: "Fetch Google Maps B2B",
+              icon: MapPin,
+              onClick: () => void onFetchSource("GOOGLE_PLACES", country.countryCode),
+              disabled: isFetchingImporters,
+              loading: isFetchingImporters,
+            },
+        {
+          id: "ai-verify-top",
+          label: "Verify Companies (AI)",
+          icon: ShieldCheck,
+          onClick: () => void onFetchSource("QUALIFY_TOP", country.countryCode),
+          disabled: isFetchingImporters || importers.length === 0,
+          loading: isFetchingImporters,
+        },
+      ];
+
+      return (
+        <SlideOverSubBar
+          leftContent={
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xs font-semibold text-slate-200 px-1 tabular-nums whitespace-nowrap">
+                Importers ({filteredImporters.length})
+              </span>
+              {mappedPins.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowMap((v) => !v)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer shrink-0 ${
+                    showMap
+                      ? "bg-[#3A3B3C] border-[#4E4F50] text-slate-200 hover:text-white hover:border-slate-400"
+                      : "bg-[#252728] border-[#4E4F50] text-slate-300 hover:text-[#C7F33C] hover:border-[#C7F33C]/60"
+                  }`}
+                >
+                  <MapIcon className="w-3 h-3 shrink-0" />
+                  <span>{showMap ? "Hide Map" : "Show Map"}</span>
+                </button>
+              )}
+            </div>
+          }
+          search={{
+            isActive: isImporterSearchActive,
+            query: importerQuery,
+            placeholder: "Filter company...",
+            onToggle: () => setIsImporterSearchActive((v) => !v),
+            onChange: setImporterQuery,
+            onClear: () => setImporterQuery(""),
+          }}
+          actions={importerActions}
+        />
+      );
+    }
+
+    if (activeTab === "market") {
+      const marketActions: SubBarActionItem[] = [
+        {
+          id: "scan-market-prices",
+          label: "Scan Market Prices (SerpApi)",
+          icon: ShoppingBag,
+          onClick: () =>
+            void onScanNow(defaultScanPlatform, {
+              mode: "category",
+              countryCode: country.countryCode,
+            }),
+          disabled: isScanning || !searchApiConfigured,
+          loading: isScanning,
+        },
+        {
+          id: "scan-thai-brands",
+          label: "Scan Thai Brands (SerpApi)",
+          icon: Flag,
+          onClick: () =>
+            void onScanNow(defaultScanPlatform, {
+              mode: "thai_footprint",
+              countryCode: country.countryCode,
+            }),
+          disabled: isScanning || !searchApiConfigured,
+          loading: isScanning,
+        },
+      ];
+
+      return (
+        <SlideOverSubBar
+          tabs={[
+            { id: "ALL", label: `All (${enrichedListings.length})` },
+            { id: "THAI", label: `Thai (${thaiListings.length})` },
+            { id: "OTHER", label: `Benchmarks (${otherListings.length})` },
+          ]}
+          activeTab={marketFilter}
+          onTabChange={(id) => setMarketFilter(id as "ALL" | "THAI" | "OTHER")}
+          customActionSlot={
+            <button
+              type="button"
+              onClick={() => setShowCalcDrawer((v) => !v)}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors border cursor-pointer ${
+                showCalcDrawer
+                  ? "bg-[#C7F33C]/15 border-[#C7F33C]/60 text-[#C7F33C]"
+                  : "bg-[#3A3B3C] text-slate-200 hover:text-white border-[#4E4F50] hover:border-slate-400"
+              }`}
+              title="Toggle Reverse Ex-Work Formula"
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              <span>Formula</span>
+            </button>
+          }
+          actions={marketActions}
+        />
+      );
+    }
+
+    return (
+      <SlideOverSubBar
+        leftContent={
+          <span className="text-xs font-semibold text-slate-200 px-1">
+            Market Entry Overview
+          </span>
+        }
+        actions={[
+          {
+            id: "exec-brief",
+            label: "Executive Brief PDF",
+            icon: FileBarChart2,
+            onClick: () => onOpenBriefModal(country.countryCode),
+            variant: "default",
+          },
+        ]}
+      />
+    );
+  };
+
+  const renderImporterRow = (imp: ImporterItem, isThaiVerified: boolean) => {
+    const src = SOURCE_META[imp.source] || { label: imp.source, cls: "text-slate-400" };
+    const host = extractHost(imp.website);
+    const primaryContact = imp.phone || host || imp.email || "—";
+    const personCount = imp.contacts
+      ? imp.contacts.filter((c) => c.contactType === "PERSON").length
+      : imp.decisionMakers.length;
+    const contactsBadgeCount = personCount > 0 ? personCount : imp.contacts?.length ?? 0;
+    const proofBadge = isThaiVerified ? getThaiProofBadge(imp) : null;
+    const nearestPort = nearestPortByImporterId.get(imp.id) ?? null;
+
+    const volumeSuffix = isThaiVerified
+      ? (imp.totalFdaSkus ?? 0) > 0
+        ? ` · ${imp.totalFdaSkus} ${imp.totalFdaSkus === 1 ? "SKU" : "SKUs"}`
+        : (imp.totalBlShipments24m ?? 0) > 0
+          ? ` · ${imp.totalBlShipments24m} ${imp.totalBlShipments24m === 1 ? "shipment" : "shipments"}`
+          : imp.shipmentCount && imp.shipmentCount > 0
+            ? ` · ${imp.shipmentCount}`
+            : ""
+      : "";
+
+    const isRowHovered = hoveredImporterId === imp.id;
+
+    return (
+      <div
+        key={imp.id}
+        role="button"
+        tabIndex={0}
+        onMouseEnter={() => setHoveredImporterId(imp.id)}
+        onMouseLeave={() =>
+          setHoveredImporterId((cur) => (cur === imp.id ? null : cur))
+        }
+        onClick={() => onSelectImporter(imp)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onSelectImporter(imp);
+          }
+        }}
+        className={`group/imp py-2.5 px-2 flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+          isRowHovered ? "bg-[#3A3B3C]/60" : "hover:bg-[#3A3B3C]/50"
+        }`}
+      >
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span
+              className="text-[13px] font-medium text-slate-100 group-hover/imp:text-white truncate"
+              title={imp.companyName}
+            >
+              {imp.companyName}
+            </span>
+            {proofBadge && (
+              <span
+                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded leading-none shrink-0 ${proofBadge.cls}`}
+                title={proofBadge.title}
+              >
+                {proofBadge.label}
+              </span>
+            )}
+            {contactsBadgeCount > 0 && (
+              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded leading-none shrink-0 tabular-nums bg-[#3A3B3C] text-sky-400">
+                {personCount > 0
+                  ? `${personCount} ${personCount === 1 ? "Buyer" : "Buyers"}`
+                  : `${contactsBadgeCount} ${contactsBadgeCount === 1 ? "Contact" : "Contacts"}`}
+              </span>
+            )}
+            {imp.deepResearchStatus === "QUEUED" && (
+              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded leading-none shrink-0 bg-[#C7F33C]/15 text-[#C7F33C] border border-[#C7F33C]/30">
+                Queued
+              </span>
+            )}
+            {imp.deepResearchStatus === "IN_FLIGHT" && (
+              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded leading-none shrink-0 bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                Researching
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2 text-[11px] text-slate-400 truncate tabular-nums">
+            <span className={src.cls}>
+              {src.label}
+              {volumeSuffix}
+            </span>
+            <span className="text-slate-600">·</span>
+            <span className="truncate">{primaryContact}</span>
+          </div>
+        </div>
+
+        {(nearestPort || imp.crmCompanyId) && (
+          <div className="shrink-0 flex items-center gap-1.5">
+            {nearestPort && (
+              <span
+                title={`${formatPortDistanceKm(nearestPort.distanceKm)} from ${nearestPort.port.name} (${nearestPort.port.code})`}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#252728] border border-[#4E4F50] text-[10px] font-mono text-slate-300 tabular-nums whitespace-nowrap"
+              >
+                <Anchor className="w-2.5 h-2.5 text-indigo-400 shrink-0" />
+                <span>{formatPortDistanceKm(nearestPort.distanceKm)}</span>
+              </span>
+            )}
+            {imp.crmCompanyId && (
+              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/35 text-[10px] font-semibold text-emerald-300 whitespace-nowrap">
+                <span>CRM</span>
+                <Check className="w-2.5 h-2.5 shrink-0" />
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const renderListingRow = (entry: (typeof enrichedListings)[number]) => {
     const { item, linkedImporters, exWork } = entry;
     const isExpanded = Boolean(expandedLinkedListingIds[item.id]);
     const visibleLinked = isExpanded ? linkedImporters : linkedImporters.slice(0, 2);
     const hiddenLinkedCount = Math.max(0, linkedImporters.length - visibleLinked.length);
-    const isPicked = pickedListingId === item.id;
     const packMatch = /\s*\((÷\d+)\s*pack\)\s*$/i.exec(item.title);
     const cleanTitle = packMatch ? item.title.slice(0, packMatch.index).trim() : item.title;
     const localText = formatLocalPrice(item.priceLocal, item.currency);
-    const realHost = extractHost(item.productUrl);
+    const safeProductHref = toSafeHttpUrl(item.productUrl);
+    const realHost = extractHost(safeProductHref);
     const storeLabel = realHost || item.seller || item.platform.replace("_", " ");
 
     const verdictColor =
@@ -364,26 +856,12 @@ export function CountryDetailDrawer({
     return (
       <div
         key={item.id}
-        onClick={() => {
-          if (item.priceThb && item.priceThb > 0) {
-            setPickedListingId(item.id);
-            setPickedShelfThb(Math.round(item.priceThb * 10) / 10);
-            setShowCalcDrawer(true);
-          }
-        }}
-        className={`py-2 px-2 grid grid-cols-[minmax(0,1fr)_90px_92px] gap-2.5 items-center transition-colors ${
-          item.priceThb ? "cursor-pointer" : ""
-        } ${isPicked ? "bg-[#252820]/60" : "hover:bg-[#3A3B3C]/50"}`}
+        className="py-2.5 px-2 grid grid-cols-[minmax(0,1fr)_90px_92px] gap-2.5 items-center transition-colors cursor-default hover:bg-[#3A3B3C]/40"
       >
-        {/* Col 1: Product Title + Real Country Store Domain + Linked Importer Badge */}
+        {/* Col 1: Product Title + Destination Store Domain + Linked Importer Chips */}
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-1.5 min-w-0">
-            <span
-              title={cleanTitle}
-              className={`text-[13px] font-medium truncate ${
-                isPicked ? "text-[#C7F33C]" : "text-slate-100"
-              }`}
-            >
+            <span title={cleanTitle} className="text-[13px] font-medium truncate text-slate-100">
               {cleanTitle}
             </span>
             {packMatch && (
@@ -391,14 +869,13 @@ export function CountryDetailDrawer({
                 {packMatch[1]}
               </span>
             )}
-            {item.productUrl && (
+            {safeProductHref && (
               <a
-                href={item.productUrl}
+                href={safeProductHref}
                 target="_blank"
-                rel="noreferrer"
-                onClick={(e) => e.stopPropagation()}
+                rel="noopener noreferrer"
                 aria-label={`Open ${cleanTitle}`}
-                className="text-slate-500 hover:text-white shrink-0"
+                className="text-slate-400 hover:text-[#C7F33C] shrink-0 transition-colors"
               >
                 <ExternalLink className="w-3 h-3" />
               </a>
@@ -406,7 +883,7 @@ export function CountryDetailDrawer({
           </div>
 
           <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-400">
-            <span className="truncate max-w-[165px]" title={`ร้านค้าปลายทาง: ${storeLabel}`}>
+            <span className="truncate max-w-[165px]" title={`Destination store: ${storeLabel}`}>
               {storeLabel}
             </span>
             {visibleLinked.map((linked) => {
@@ -424,7 +901,7 @@ export function CountryDetailDrawer({
                   type="button"
                   disabled={!targetImporter}
                   onClick={handleChipClick}
-                  title={`${linked.companyName} — ${badge.desc} (${linked.confidenceScore}%${linked.skuCount > 0 ? ` · ${linked.skuCount} รายการ` : ""})${targetImporter ? " — คลิกเพื่อดูรายละเอียดบริษัท" : ""}`}
+                  title={`${linked.companyName} — ${badge.desc} (${linked.confidenceScore}%${linked.skuCount > 0 ? ` · ${linked.skuCount} items` : ""})${targetImporter ? " — Click to view importer details" : ""}`}
                   className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold max-w-[205px] transition-colors ${badge.chipCls} ${targetImporter ? "cursor-pointer" : "opacity-80 cursor-default"}`}
                 >
                   <Link2 className="w-2.5 h-2.5 shrink-0" />
@@ -442,10 +919,10 @@ export function CountryDetailDrawer({
                   e.stopPropagation();
                   setExpandedLinkedListingIds((prev) => ({ ...prev, [item.id]: true }));
                 }}
-                title={`แสดงผู้นำเข้าอีก ${hiddenLinkedCount} รายที่นำเข้าแบรนด์นี้`}
+                title={`Show ${hiddenLinkedCount} more importers carrying this brand`}
                 className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#252728] border border-[#4E4F50] text-[10px] font-semibold text-slate-300 hover:border-[#C7F33C] hover:text-[#C7F33C] cursor-pointer tabular-nums"
               >
-                +{hiddenLinkedCount} อื่นๆ
+                +{hiddenLinkedCount} more
               </button>
             )}
           </div>
@@ -465,7 +942,7 @@ export function CountryDetailDrawer({
           )}
         </div>
 
-        {/* Col 3: Inline Recommended Reverse Ex-Work Price (No click needed!) */}
+        {/* Col 3: Inline Recommended Reverse Ex-Work Price */}
         <div className="text-right tabular-nums whitespace-nowrap">
           {exWork ? (
             <div className="flex flex-col items-end">
@@ -491,11 +968,11 @@ export function CountryDetailDrawer({
       widthClass="w-[650px]"
       tabs={COUNTRY_TABS}
       activeTab={activeTab}
-      onTabChange={setActiveTab}
+      onTabChange={handleTabChange}
       title={
         country ? (
           <div className="flex items-center gap-3 min-w-0 px-2">
-            <div className="w-10 h-10 rounded-xl bg-[#1C1C1D] border border-[#3A3B3C] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
               <span className="text-xs font-black font-mono text-[#C7F33C]">{country.countryCode}</span>
             </div>
             <div className="min-w-0 flex-1">
@@ -514,351 +991,173 @@ export function CountryDetailDrawer({
           </div>
         ) : null
       }
-      subBar={
-        country ? (
-          <SlideOverSubBar
-            customActionSlot={
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {govSync ? (
-                  <button
-                    type="button"
-                    disabled={isFetchingImporters}
-                    onClick={() => void onFetchSource(govSync.action, country.countryCode)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#252728] border border-[#3A3B3C] text-slate-300 hover:text-[#C7F33C] hover:border-[#C7F33C]/50 hover:bg-[#2F3031] text-xs font-semibold transition-all cursor-pointer disabled:opacity-40"
-                  >
-                    {isFetchingImporters ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C7F33C]" />
-                    ) : (
-                      <RefreshCw className="w-3.5 h-3.5 text-[#C7F33C]" />
-                    )}
-                    <span>{govSync.label}</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={isFetchingImporters}
-                    onClick={() => void onFetchSource("GOOGLE_PLACES", country.countryCode)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#252728] border border-[#3A3B3C] text-slate-300 hover:text-amber-300 hover:border-amber-400/50 hover:bg-[#2F3031] text-xs font-semibold transition-all cursor-pointer disabled:opacity-40"
-                  >
-                    {isFetchingImporters ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
-                    ) : (
-                      <MapPin className="w-3.5 h-3.5 text-amber-400" />
-                    )}
-                    <span>Maps B2B</span>
-                  </button>
-                )}
-
-                {importers.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={isFetchingImporters}
-                    onClick={() => void onFetchSource("QUALIFY_TOP", country.countryCode)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#252728] border border-[#3A3B3C] text-slate-300 hover:text-emerald-300 hover:border-emerald-400/50 hover:bg-[#2F3031] text-xs font-semibold transition-all cursor-pointer disabled:opacity-40"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>AI Verify</span>
-                  </button>
-                )}
-
-                {searchApiConfigured && (
-                  <button
-                    type="button"
-                    disabled={isScanning}
-                    onClick={() =>
-                      void onScanNow(defaultScanPlatform, {
-                        mode: "category",
-                        countryCode: country.countryCode,
-                      })
-                    }
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#252728] border border-[#3A3B3C] text-slate-300 hover:text-sky-300 hover:border-sky-400/50 hover:bg-[#2F3031] text-xs font-semibold transition-all cursor-pointer disabled:opacity-40"
-                  >
-                    {isScanning ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400" />
-                    ) : (
-                      <ShoppingBag className="w-3.5 h-3.5 text-sky-400" />
-                    )}
-                    <span>Scan Prices</span>
-                  </button>
-                )}
-              </div>
-            }
-            actions={[
-              {
-                id: "exec-brief",
-                label: "Brief PDF",
-                icon: FileBarChart2,
-                onClick: () => onOpenBriefModal(country.countryCode),
-                variant: "default",
-              },
-            ]}
-          />
-        ) : undefined
-      }
+      subBar={renderContextualSubBar()}
     >
       {/* ==================== TAB 1: IMPORTERS ==================== */}
       {country && activeTab === "importers" && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-300 tabular-nums">
-              Importers ({filteredImporters.length})
-            </span>
-            {importers.length > 5 && (
-              <div className="relative w-48">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={importerQuery}
-                  onChange={(e) => setImporterQuery(e.target.value)}
-                  placeholder="Filter company..."
-                  className="w-full bg-[#3A3B3C] border border-transparent rounded-full pl-8 pr-6 py-1 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-[#C7F33C]/60"
-                />
-                {importerQuery && (
+        <div className="space-y-4">
+          {mappedPins.length > 0 && showMap && (
+            <ExportLocationMap
+              mode="multi"
+              pins={mappedPins}
+              ports={countryPorts}
+              hoveredId={hoveredImporterId}
+              selectedId={selectedImporterId ?? null}
+              totalImportersCount={filteredImporters.length}
+              countryName={country.countryName}
+              onHoverPin={setHoveredImporterId}
+              onSelectPin={(pinId) => {
+                const target = importerById.get(pinId);
+                if (target) {
+                  onSelectImporter(target);
+                }
+              }}
+            />
+          )}
+
+          {filteredImporters.length === 0 ? (
+            <div className="py-12 text-center space-y-2.5 rounded-2xl bg-[#3A3B3C]/50 border border-[#4E4F50] p-6">
+              <Building2 className="w-8 h-8 text-slate-500 mx-auto" />
+              {importerQuery.trim() ? (
+                <>
+                  <p className="text-xs font-semibold text-slate-200">
+                    No importers matching &ldquo;{importerQuery}&rdquo;
+                  </p>
                   <button
                     type="button"
                     onClick={() => setImporterQuery("")}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                    className="text-xs font-semibold text-[#C7F33C] hover:underline cursor-pointer"
                   >
-                    <X className="w-3 h-3" />
+                    Clear search filter
                   </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {filteredImporters.length === 0 ? (
-            <div className="py-12 text-center space-y-2.5 rounded-xl bg-[#1E1F21]/60 border border-[#3A3B3C] p-6">
-              <Building2 className="w-8 h-8 text-slate-600 mx-auto" />
-              <p className="text-xs font-semibold text-slate-300">
-                ยังไม่มีรายชื่อผู้นำเข้าใน {country.countryName}
-              </p>
-              <p className="text-[11px] text-slate-500">
-                กดปุ่ม Maps B2B ด้านบนเพื่อดึง Distributor จาก Google Maps หรืออัปโหลด B/L CSV
-              </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-xs font-semibold text-slate-200">
+                    No importers found in {country.countryName}
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Open Actions above to run Auto-Enrich Country (Free), sync a registry, or upload a Customs B/L CSV.
+                  </p>
+                </>
+              )}
             </div>
           ) : (
-            <div className="divide-y divide-[#3A3B3C]/60 border-t border-b border-[#3A3B3C]/60">
-              {filteredImporters.map((imp) => {
-                const src = SOURCE_META[imp.source] || { label: imp.source, cls: "text-slate-400" };
-                const host = extractHost(imp.website);
-                const primaryContact = imp.phone || host || imp.email || "—";
-
-                return (
-                  <div
-                    key={imp.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => onSelectImporter(imp)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        onSelectImporter(imp);
-                      }
-                    }}
-                    className="group/imp py-2 px-2 flex items-center justify-between gap-2.5 hover:bg-[#3A3B3C]/50 transition-colors cursor-pointer"
-                  >
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className="text-[13px] font-medium text-slate-100 group-hover/imp:text-white truncate"
-                          title={imp.companyName}
-                        >
-                          {imp.companyName}
-                        </span>
-                        {imp.qualification?.businessRole === "SALON_EQUIPMENT" ? (
-                          <span
-                            className="text-[10px] font-semibold px-1.5 py-0.5 rounded leading-none shrink-0 bg-rose-950/60 text-rose-300"
-                            title={imp.qualification.summaryTh}
-                          >
-                            Equip
-                          </span>
-                        ) : imp.qualification &&
-                          (imp.qualification.factoryFit === "HIGH" ||
-                            imp.qualification.importExperience === "PROVEN") ? (
-                          <span
-                            className="text-[10px] font-semibold px-1.5 py-0.5 rounded leading-none shrink-0 bg-emerald-950/70 text-emerald-300"
-                            title={imp.qualification.summaryTh}
-                          >
-                            Proven
-                          </span>
-                        ) : null}
-                        {imp.decisionMakers.length > 0 && (
-                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded leading-none shrink-0 tabular-nums bg-[#3A3B3C] text-sky-400">
-                            {imp.decisionMakers.length} Buyers
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 text-[11px] text-slate-400 truncate tabular-nums">
-                        <span className={src.cls}>
-                          {src.label}
-                          {imp.shipmentCount ? ` · ${imp.shipmentCount}` : ""}
-                        </span>
-                        <span className="text-slate-600">·</span>
-                        <span className="truncate">{primaryContact}</span>
-                      </div>
-                    </div>
-
-                    <div className="shrink-0">
-                      {imp.crmCompanyId ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400">
-                          <Check className="w-3.5 h-3.5" />
-                          <span>CRM</span>
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={pushingId === imp.id}
-                          onClick={(e) => void handlePush(e, imp.id)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#252728] border border-[#4E4F50] text-[11px] font-semibold text-slate-200 hover:border-[#C7F33C] hover:text-[#C7F33C] disabled:opacity-40 cursor-pointer"
-                        >
-                          {pushingId === imp.id ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Plus className="w-3 h-3" />
-                          )}
-                          <span>CRM</span>
-                        </button>
-                      )}
-                    </div>
+            <div className="space-y-4">
+              {/* Section 1: Verified Thai Product Importers */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between px-2.5 py-1.5 bg-[#3A3B3C]/60 border border-[#4E4F50]/60 rounded-lg">
+                  <div className="flex items-center gap-2">
+                    <span className="w-1.5 h-3 bg-[#C7F33C] rounded-full shrink-0" />
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#C7F33C]">
+                      Verified Thai Product Importers ({verifiedThaiImporters.length})
+                    </span>
                   </div>
-                );
-              })}
+                  <span className="text-[10px] text-slate-400">Thai Brands · Gov FDA · B/L</span>
+                </div>
+
+                {verifiedThaiImporters.length === 0 ? (
+                  <div className="px-2 py-3 text-xs text-slate-400">
+                    No verified Thai product importers in this view yet.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#3A3B3C]/50">
+                    {verifiedThaiImporters.map((imp) => renderImporterRow(imp, true))}
+                  </div>
+                )}
+              </div>
+
+              {/* Section 2: General Importers & Distributors */}
+              {generalImporters.length > 0 && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between px-2.5 py-1.5 bg-[#3A3B3C]/60 border border-[#4E4F50]/60 rounded-lg">
+                    <div className="flex items-center gap-2">
+                      <span className="w-1.5 h-3 bg-amber-400 rounded-full shrink-0" />
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-200">
+                        General Importers &amp; Distributors ({generalImporters.length})
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-slate-400">Thai Origin Unconfirmed</span>
+                  </div>
+
+                  <div className="divide-y divide-[#3A3B3C]/50">
+                    {generalImporters.map((imp) => renderImporterRow(imp, false))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
       )}
 
-      {/* ==================== TAB 2: MARKET RETAIL PRICES & INLINE REVERSE EX-WORK ==================== */}
+      {/* ==================== TAB 2: MARKET RETAIL PRICES & REVERSE EX-WORK ==================== */}
       {country && activeTab === "market" && (
         <div className="space-y-4">
-          {/* Top Summary + Filter Pills (All / Thai Imports / Market Benchmarks) + Optional Calculator Toggle */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-1 bg-[#1E1F21] p-0.5 rounded-full">
-                {(
-                  [
-                    { id: "ALL", label: "ทั้งหมด", count: enrichedListings.length },
-                    { id: "THAI", label: "แบรนด์ไทย", count: thaiListings.length },
-                    { id: "OTHER", label: "คู่แข่งตลาด", count: otherListings.length },
-                  ] as const
-                ).map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setMarketFilter(f.id)}
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors cursor-pointer tabular-nums ${
-                      marketFilter === f.id
-                        ? "bg-[#3A3B3C] text-white"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    {f.label} <span className="opacity-70">{f.count}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                {searchApiConfigured && (
-                  <button
-                    type="button"
-                    disabled={isScanning}
-                    onClick={() =>
-                      void onScanNow(defaultScanPlatform, {
-                        mode: "thai_footprint",
-                        countryCode: country.countryCode,
-                      })
-                    }
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#252728] border border-[#4E4F50] text-[11px] font-semibold text-slate-200 hover:border-[#C7F33C] hover:text-[#C7F33C] disabled:opacity-40 cursor-pointer"
-                  >
-                    <Flag className="w-3 h-3 text-[#C7F33C]" />
-                    <span>สแกนแบรนด์ไทย</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowCalcDrawer((v) => !v)}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-semibold cursor-pointer transition-colors ${
-                    showCalcDrawer
-                      ? "bg-[#242D16] border-[#688523] text-[#C7F33C]"
-                      : "bg-[#252728] border-[#4E4F50] text-slate-300 hover:text-white"
-                  }`}
-                >
-                  <Calculator className="w-3 h-3" />
-                  <span>ปรับสูตร</span>
-                  {showCalcDrawer ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                </button>
-              </div>
+          {/* 1-Line Median & Recommended Ex-Work Summary Banner */}
+          {priceStats.median !== null && priceStats.medianExWork && (
+            <div className="rounded-xl bg-[#3A3B3C] border border-[#4E4F50] px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap text-xs tabular-nums">
+              <span className="text-slate-300">
+                Median Shelf <strong className="text-slate-100">฿{Math.round(priceStats.median)}</strong>
+                {priceStats.min !== null && priceStats.max !== null
+                  ? ` (฿${Math.round(priceStats.min)}–฿${Math.round(priceStats.max)})`
+                  : ""}
+                {" · "}
+                <span className="text-slate-400">{channelPreset.label}</span>
+              </span>
+              <span className="font-bold text-[#C7F33C]">
+                Rec. Ex-Work ฿{priceStats.medianExWork.targetExWorkThb.toFixed(1)}
+                <span className="text-slate-400 font-normal ml-1.5">
+                  (Cost ≤฿{priceStats.medianExWork.targetFactoryCostThb.toFixed(0)})
+                </span>
+              </span>
             </div>
+          )}
 
-            {/* 1-Line Median & Recommended Ex-Work Banner */}
-            {priceStats.median !== null && priceStats.medianExWork && (
-              <div className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] px-3 py-2 flex items-center justify-between gap-2 flex-wrap text-[11px] tabular-nums">
-                <span className="text-slate-400">
-                  Median Shelf <strong className="text-slate-100">฿{Math.round(priceStats.median)}</strong>
-                  {priceStats.min !== null && priceStats.max !== null
-                    ? ` (฿${Math.round(priceStats.min)}–฿${Math.round(priceStats.max)})`
-                    : ""}
-                  {" · "}
-                  {channelPreset.label}
-                </span>
-                <span className="font-bold text-[#C7F33C]">
-                  Rec. Ex-Work ฿{priceStats.medianExWork.targetExWorkThb.toFixed(1)}
-                  <span className="text-slate-400 font-normal ml-1.5">
-                    (Cost ≤฿{priceStats.medianExWork.targetFactoryCostThb.toFixed(0)})
-                  </span>
-                </span>
-              </div>
-            )}
-
-            {/* Collapsible Full Reverse Ex-Work Calculator (Only opens when user clicks ปรับสูตร or a row) */}
-            {showCalcDrawer && (
-              <div className="pt-1">
-                <ReverseExWorkCalculator
-                  countryConfig={countryCfg}
-                  selectedProduct={referenceProduct}
-                  defaultShelfPriceThb={pickedShelfThb ?? priceStats.median}
-                  medianCompetitorPackG={medianCompetitorPackG}
-                  onCreateRdBrief={onCreateRdBriefFromCalc}
-                />
-              </div>
-            )}
-          </div>
+          {/* Collapsible Reverse Ex-Work Formula Calculator (ONLY toggled via SubBar Formula button) */}
+          {showCalcDrawer && (
+            <ReverseExWorkCalculator
+              countryConfig={countryCfg}
+              selectedProduct={referenceProduct}
+              defaultShelfPriceThb={priceStats.median}
+              medianCompetitorPackG={medianCompetitorPackG}
+            />
+          )}
 
           {enrichedListings.length === 0 ? (
-            <div className="py-12 text-center space-y-2.5 rounded-xl bg-[#1E1F21]/60 border border-[#3A3B3C] p-6">
-              <ShoppingBag className="w-8 h-8 text-slate-600 mx-auto" />
-              <p className="text-xs font-semibold text-slate-300">
-                ยังไม่มีราคาสินค้าขายปลีกใน {country.countryName} ({hsCode})
+            <div className="py-12 text-center space-y-2.5 rounded-2xl bg-[#3A3B3C]/50 border border-[#4E4F50] p-6">
+              <ShoppingBag className="w-8 h-8 text-slate-500 mx-auto" />
+              <p className="text-xs font-semibold text-slate-200">
+                No retail market listings in {country.countryName} ({hsCode})
               </p>
-              <p className="text-[11px] text-slate-500">
-                กดปุ่ม &ldquo;Scan Prices&rdquo; ด้านบนเพื่อดึงราคาคู่แข่งจริงบนแพลตฟอร์มท้องถิ่นของ {country.countryName}
+              <p className="text-[11px] text-slate-400">
+                Use Actions &rarr; Scan Market Prices (SerpApi) above to fetch live competitor prices in {country.countryName}.
               </p>
             </div>
           ) : (
             <div className="space-y-4">
               {/* Shared Column Header */}
-              <div className="grid grid-cols-[minmax(0,1fr)_90px_92px] gap-2.5 px-2 pb-1 border-b border-[#4E5052] text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                <div>สินค้า · เว็บประเทศปลายทาง · ผู้นำเข้า</div>
-                <div className="text-right">ราคาขายปลีก</div>
-                <div className="text-right text-[#C7F33C]">EX-WORK แนะนำ</div>
+              <div className="grid grid-cols-[minmax(0,1fr)_90px_92px] gap-2.5 px-2 pb-1.5 border-b border-[#4E4F50] text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                <div>Product · Store · Importer</div>
+                <div className="text-right">Retail</div>
+                <div className="text-right text-[#C7F33C]">Rec. Ex-Work</div>
               </div>
 
               {/* Group 1: Thai Brands Imported into Destination Country */}
               {(marketFilter === "ALL" || marketFilter === "THAI") && (
                 <div className="space-y-1">
-                  <div className="flex items-center justify-between px-2 py-1 bg-[#1E1F21]/80 rounded-lg">
+                  <div className="flex items-center justify-between px-2.5 py-1.5 bg-[#3A3B3C]/60 border border-[#4E4F50]/60 rounded-lg">
                     <div className="flex items-center gap-2">
                       <span className="w-1.5 h-3 bg-[#C7F33C] rounded-full shrink-0" />
                       <span className="text-[11px] font-bold uppercase tracking-wider text-[#C7F33C]">
-                        สินค้าแบรนด์ไทยที่นำเข้า ({thaiListings.length})
+                        Thai Imported Brands ({thaiListings.length})
                       </span>
                     </div>
-                    <span className="text-[10px] text-slate-500">Made in Thailand</span>
+                    <span className="text-[10px] text-slate-400">Made in Thailand</span>
                   </div>
 
                   {thaiListings.length === 0 ? (
-                    <div className="px-2 py-3 text-[11px] text-slate-500 flex items-center justify-between">
-                      <span>ยังไม่ได้สแกนสินค้าแบรนด์ไทยใน {country.countryName}</span>
+                    <div className="px-2 py-3 text-xs text-slate-400 flex items-center justify-between">
+                      <span>No Thai brands scanned yet in {country.countryName}</span>
                       {searchApiConfigured && (
                         <button
                           type="button"
@@ -869,9 +1168,9 @@ export function CountryDetailDrawer({
                               countryCode: country.countryCode,
                             })
                           }
-                          className="text-[#C7F33C] hover:underline font-semibold cursor-pointer"
+                          className="text-[#C7F33C] hover:underline font-semibold cursor-pointer disabled:opacity-40"
                         >
-                          + สแกนแบรนด์ไทย
+                          + Scan Thai Brands
                         </button>
                       )}
                     </div>
@@ -883,17 +1182,17 @@ export function CountryDetailDrawer({
                 </div>
               )}
 
-              {/* Group 2: Other Local / Global Benchmark Competitors */}
+              {/* Group 2: Local & Global Benchmarks */}
               {(marketFilter === "ALL" || marketFilter === "OTHER") && otherListings.length > 0 && (
                 <div className="space-y-1">
-                  <div className="flex items-center justify-between px-2 py-1 bg-[#1E1F21]/80 rounded-lg">
+                  <div className="flex items-center justify-between px-2.5 py-1.5 bg-[#3A3B3C]/60 border border-[#4E4F50]/60 rounded-lg">
                     <div className="flex items-center gap-2">
                       <span className="w-1.5 h-3 bg-sky-400 rounded-full shrink-0" />
                       <span className="text-[11px] font-bold uppercase tracking-wider text-slate-200">
-                        สินค้าอื่นๆ ในตลาด ({otherListings.length})
+                        Local &amp; Global Benchmarks ({otherListings.length})
                       </span>
                     </div>
-                    <span className="text-[10px] text-slate-500">Local &amp; Global Benchmarks</span>
+                    <span className="text-[10px] text-slate-400">Market Comparables</span>
                   </div>
 
                   <div className="divide-y divide-[#3A3B3C]/50">
@@ -908,71 +1207,104 @@ export function CountryDetailDrawer({
 
       {/* ==================== TAB 3: OVERVIEW & BRIEF ==================== */}
       {country && countryCfg && activeTab === "overview" && (
-        <div className="space-y-4 text-xs">
-          <div className="grid grid-cols-2 gap-3 tabular-nums">
-            <div className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-3.5">
-              <div className="text-[11px] text-slate-400">TH Export YTD</div>
-              <div className="text-base font-black text-slate-100 mt-1">
-                {fmtCompact(country.thExportYtdThb)}
-              </div>
-              {country.yoyGrowthPct !== null && (
-                <div
-                  className={`text-[11px] mt-0.5 ${
-                    country.yoyGrowthPct >= 0 ? "text-emerald-400" : "text-rose-400"
-                  }`}
-                >
-                  YoY {country.yoyGrowthPct >= 0 ? "+" : ""}
-                  {country.yoyGrowthPct.toFixed(1)}%
-                </div>
-              )}
-            </div>
-            <div className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-3.5">
-              <div className="text-[11px] text-slate-400">Avg Export Tier &amp; CRM</div>
-              <div className="text-base font-black text-[#C7F33C] mt-1">
-                {country.avgThbPerKg ? `฿${country.avgThbPerKg.toLocaleString()}/kg` : "—"}
-              </div>
-              <div className="text-[11px] text-slate-400 mt-0.5">
-                CRM Won: {fmtCompact(country.crmWonYtdThb)} ({country.crmCompaniesCount} บ.)
-              </div>
-            </div>
-          </div>
-
-          <div className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-4 space-y-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              <ShieldCheck className="w-3.5 h-3.5 text-[#C7F33C]" />
-              <span>Regulatory &amp; Market Entry</span>
-            </div>
-            <p className="text-slate-200 leading-relaxed">{countryCfg.regSummary}</p>
-            <div className="flex flex-wrap gap-1.5 pt-1">
-              {countryCfg.riskTags.map((tag) => (
-                <span
-                  key={tag}
-                  className="px-2 py-0.5 rounded bg-[#252728] border border-[#4E4F50] text-[11px] text-slate-300"
-                >
-                  {tag}
+        <div className="flex flex-col gap-5 pb-6 text-xs">
+          {/* Card 1: Export Performance */}
+          <div className="bg-[#3A3B3C] border border-[#4E4F50] rounded-2xl p-5 flex flex-col gap-4">
+            <h4 className="text-xs font-bold text-slate-100 uppercase tracking-wider flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-[#C7F33C]" />
+              <span>Export Performance</span>
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 tabular-nums">
+              <div className="flex flex-col gap-1 bg-[#252728] p-3.5 rounded-xl border border-[#4E4F50]/60">
+                <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
+                  TH Export YTD
                 </span>
-              ))}
+                <span className="text-base font-black text-slate-100">
+                  {fmtCompact(country.thExportYtdThb)}
+                </span>
+                {country.yoyGrowthPct !== null && (
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      country.yoyGrowthPct >= 0 ? "text-emerald-400" : "text-rose-400"
+                    }`}
+                  >
+                    YoY {country.yoyGrowthPct >= 0 ? "+" : ""}
+                    {country.yoyGrowthPct.toFixed(1)}%
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-col gap-1 bg-[#252728] p-3.5 rounded-xl border border-[#4E4F50]/60">
+                <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
+                  Avg Export Tier &amp; CRM
+                </span>
+                <span className="text-base font-black text-[#C7F33C]">
+                  {country.avgThbPerKg ? `฿${country.avgThbPerKg.toLocaleString()}/kg` : "—"}
+                </span>
+                <span className="text-[11px] text-slate-400">
+                  CRM Won: {fmtCompact(country.crmWonYtdThb)} ({country.crmCompaniesCount} cos.)
+                </span>
+              </div>
             </div>
           </div>
 
-          <div className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-4 space-y-1.5">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              <Ship className="w-3.5 h-3.5 text-sky-400" />
-              <span>Tariff, VAT &amp; Sea Freight</span>
+          {/* Card 2: Regulatory & Market Entry */}
+          <div className="bg-[#3A3B3C] border border-[#4E4F50] rounded-2xl p-5 flex flex-col gap-3.5">
+            <h4 className="text-xs font-bold text-slate-100 uppercase tracking-wider flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-[#C7F33C]" />
+              <span>Regulatory &amp; Market Entry</span>
+            </h4>
+            <div className="bg-[#252728] p-3.5 rounded-xl border border-[#4E4F50]/60">
+              <p className="text-xs text-slate-200 leading-relaxed">{countryCfg.regSummary}</p>
             </div>
-            <div className="grid grid-cols-2 gap-2 pt-1 text-slate-300 tabular-nums">
-              <div>
-                FTA Duty: <strong className="text-white">{countryCfg.ftaDutyPct}%</strong> (MFN{" "}
-                {countryCfg.mfnDutyPct}%)
+            {countryCfg.riskTags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {countryCfg.riskTags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-2.5 py-1 rounded-lg bg-[#252728] border border-[#4E4F50] text-[11px] font-medium text-slate-300"
+                  >
+                    {tag}
+                  </span>
+                ))}
               </div>
-              <div>
-                VAT / GST: <strong className="text-white">{countryCfg.vatPct}%</strong>
+            )}
+          </div>
+
+          {/* Card 3: Tariff, VAT & Sea Freight */}
+          <div className="bg-[#3A3B3C] border border-[#4E4F50] rounded-2xl p-5 flex flex-col gap-3.5">
+            <h4 className="text-xs font-bold text-slate-100 uppercase tracking-wider flex items-center gap-2">
+              <Ship className="w-4 h-4 text-sky-400" />
+              <span>Tariff, VAT &amp; Sea Freight</span>
+            </h4>
+            <div className="grid grid-cols-2 gap-3 tabular-nums">
+              <div className="flex flex-col gap-1 bg-[#252728] p-3.5 rounded-xl border border-[#4E4F50]/60">
+                <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
+                  FTA Duty
+                </span>
+                <span className="text-xs font-bold text-slate-100">
+                  {countryCfg.ftaDutyPct}%{" "}
+                  <span className="text-slate-400 font-normal">(MFN {countryCfg.mfnDutyPct}%)</span>
+                </span>
               </div>
-              <div>
-                20ft Sea Freight: <strong className="text-white">{fmtCompact(countryCfg.freight20ftThb)}</strong>
+              <div className="flex flex-col gap-1 bg-[#252728] p-3.5 rounded-xl border border-[#4E4F50]/60">
+                <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
+                  VAT / GST
+                </span>
+                <span className="text-xs font-bold text-slate-100">{countryCfg.vatPct}%</span>
               </div>
-              <div>
-                Risk Level: <strong className="text-white">{countryCfg.riskLevel}</strong>
+              <div className="flex flex-col gap-1 bg-[#252728] p-3.5 rounded-xl border border-[#4E4F50]/60">
+                <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
+                  20ft Sea Freight
+                </span>
+                <span className="text-xs font-bold text-slate-100">
+                  {fmtCompact(countryCfg.freight20ftThb)}
+                </span>
+              </div>
+              <div className="flex flex-col gap-1 bg-[#252728] p-3.5 rounded-xl border border-[#4E4F50]/60">
+                <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
+                  Risk Level
+                </span>
+                <span className="text-xs font-bold text-slate-100">{countryCfg.riskLevel}</span>
               </div>
             </div>
           </div>
@@ -980,10 +1312,10 @@ export function CountryDetailDrawer({
           <button
             type="button"
             onClick={() => onOpenBriefModal(country.countryCode)}
-            className="w-full py-2.5 rounded-xl bg-[#C7F33C] text-black hover:bg-[#b5dc35] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            className="w-full py-2.5 rounded-xl bg-[#C7F33C] text-black hover:bg-[#b0d635] font-bold text-xs flex items-center justify-center gap-2 cursor-pointer transition-colors"
           >
             <FileBarChart2 className="w-4 h-4" />
-            <span>เปิดรายงานสรุปผู้บริหาร Executive Brief (UN Comtrade + A4 PDF)</span>
+            <span>Open Executive Brief (UN Comtrade + A4 PDF)</span>
           </button>
         </div>
       )}

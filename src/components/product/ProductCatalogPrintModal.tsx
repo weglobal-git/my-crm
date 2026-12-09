@@ -54,6 +54,24 @@ import {
   resolveCatalogVariantPricing,
 } from "@/lib/product/catalog-pricing";
 import {
+  ProductCatalogHistoryDetailDTO,
+  ProductCatalogHistoryListItemDTO,
+  ProductCatalogOptionsSnapshot,
+  buildCatalogHistoryItemsSnapshot,
+  buildDefaultCatalogSaveName,
+  exportSavedCatalogHistoryCsv,
+  formatCatalogHistoryDateTime,
+  sanitizeCatalogFileName,
+} from "@/lib/product/catalog-history-dto";
+import {
+  createProductCatalogHistory,
+  deleteProductCatalogHistory,
+  getCatalogRestorePayload,
+  getProductCatalogHistories,
+  getProductCatalogHistoryById,
+  updateProductCatalogHistory,
+} from "@/lib/actions/catalog-history";
+import {
   getBatchProductOverviews,
   getLiveUsdThbRate,
   getProductsWithFilters,
@@ -89,6 +107,10 @@ import { QuotationFgProductPicker } from "@/components/quotation/QuotationFgProd
 import { QuotationAiQuickQuoteModal } from "@/components/quotation/QuotationAiQuickQuoteModal";
 import { QuotationHistorySidebar } from "@/components/quotation/QuotationHistorySidebar";
 import { QuotationHistoryActionBar } from "@/components/quotation/QuotationHistoryActionBar";
+import { CatalogHistorySidebar } from "./CatalogHistorySidebar";
+import { CatalogHistoryActionBar } from "./CatalogHistoryActionBar";
+import { CatalogSaveModal } from "./CatalogSaveModal";
+import { CatalogHistoryDocumentPreview } from "./CatalogHistoryDocumentPreview";
 import { useFormalQuotationComposer } from "@/components/quotation/useFormalQuotationComposer";
 
 export interface ProductCatalogPrintModalProps {
@@ -276,6 +298,7 @@ export function ProductCatalogPrintModal({
   const [isLoadingMasterProducts, setIsLoadingMasterProducts] = useState(false);
   const [isCatalogPickerOpen, setIsCatalogPickerOpen] = useState(false);
   const masterFetchPromiseRef = useRef<Promise<ProductListItemDTO[]> | null>(null);
+  const hasLoadedFullMasterRef = useRef(false);
 
   const selectedPropIdsKey = useMemo(
     () => selectedProducts.map((p) => p.id).join(","),
@@ -315,9 +338,45 @@ export function ProductCatalogPrintModal({
   const [quotationSubTab, setQuotationSubTab] = useState<"builder" | "history">(
     initialHistoryDocumentId ? "history" : initialQuotationTab
   );
+  const [catalogSubTab, setCatalogSubTab] = useState<"builder" | "history">("builder");
   const [isAiQuickQuoteOpen, setIsAiQuickQuoteOpen] = useState<boolean>(
     Boolean(initialOpenAiQuickQuote)
   );
+
+  // On-demand Catalog History explorer & Save state (only fetched when Catalog History tab opens)
+  const [catalogHistoryList, setCatalogHistoryList] = useState<
+    ProductCatalogHistoryListItemDTO[]
+  >([]);
+  const [catalogHistoryLoaded, setCatalogHistoryLoaded] = useState(false);
+  const [isLoadingCatalogHistory, setIsLoadingCatalogHistory] = useState(false);
+  const [isRefreshingCatalogHistory, setIsRefreshingCatalogHistory] = useState(false);
+  const [catalogHistoryError, setCatalogHistoryError] = useState<string | null>(null);
+  const [selectedCatalogHistoryId, setSelectedCatalogHistoryId] = useState<string | null>(
+    null
+  );
+  const [selectedCatalogHistoryDetail, setSelectedCatalogHistoryDetail] =
+    useState<ProductCatalogHistoryDetailDTO | null>(null);
+  const [loadingCatalogHistoryDetailId, setLoadingCatalogHistoryDetailId] = useState<
+    string | null
+  >(null);
+  const [isRestoringCatalogHistory, setIsRestoringCatalogHistory] = useState(false);
+  const [isDeletingCatalogHistory, setIsDeletingCatalogHistory] = useState(false);
+  const catalogHistoryDetailCacheRef = useRef<Map<string, ProductCatalogHistoryDetailDTO>>(
+    new Map()
+  );
+  const [editingCatalog, setEditingCatalog] = useState<{ id: string; name: string } | null>(
+    null
+  );
+  const [duplicateCatalogNameHint, setDuplicateCatalogNameHint] = useState<string | null>(
+    null
+  );
+  const [lastSavedCatalog, setLastSavedCatalog] =
+    useState<ProductCatalogHistoryDetailDTO | null>(null);
+  const [catalogRestoreWarning, setCatalogRestoreWarning] = useState<string | null>(null);
+  const [isSaveCatalogModalOpen, setIsSaveCatalogModalOpen] = useState(false);
+  const [saveCatalogInitialName, setSaveCatalogInitialName] = useState("");
+  const [isSavingCatalog, setIsSavingCatalog] = useState(false);
+  const [saveCatalogError, setSaveCatalogError] = useState<string | null>(null);
 
   // On-demand Quotation History explorer state (only fetched when History tab is opened)
   const [scopedHistoryCompanyId, setScopedHistoryCompanyId] = useState<string | null>(
@@ -480,21 +539,24 @@ export function ProductCatalogPrintModal({
     onQuotationSaved: handleQuotationSaved,
   });
 
-  // StrictMode-safe lazy loader for full Master FG catalog (used by Catalog Picker & Load All)
+  // StrictMode-safe lazy loader for the FULL unfiltered Master FG catalog (both ON & OFF),
+  // independent of whatever status tab or filters were applied on the /product table.
   const ensureMasterCatalogProducts = useCallback(async (): Promise<ProductListItemDTO[]> => {
-    if (allProducts.length > 0) return allProducts;
-    if (fetchedMasterProducts.length > 0) return fetchedMasterProducts;
+    if (hasLoadedFullMasterRef.current && fetchedMasterProducts.length > 0) {
+      return fetchedMasterProducts;
+    }
     if (masterFetchPromiseRef.current) return masterFetchPromiseRef.current;
 
     setIsLoadingMasterProducts(true);
-    const promise = getProductsWithFilters({ status: "AVAILABLE", pageSize: 300 })
+    const promise = getProductsWithFilters({ status: "ALL", pageSize: 1000 })
       .then((res) => {
         const list = res?.products || [];
+        hasLoadedFullMasterRef.current = true;
         setFetchedMasterProducts(list);
         return list;
       })
       .catch((err) => {
-        console.error("Failed to load active catalog on demand:", err);
+        console.error("Failed to load full master catalog on demand:", err);
         return [] as ProductListItemDTO[];
       })
       .finally(() => {
@@ -504,21 +566,21 @@ export function ProductCatalogPrintModal({
 
     masterFetchPromiseRef.current = promise;
     return promise;
-  }, [allProducts, fetchedMasterProducts]);
+  }, [fetchedMasterProducts]);
 
-  // Pre-warm Master FG list in background when opened from /pipeline with no preselected products
+  // Pre-warm full Master FG list when Catalog opens with no preselected products
   useEffect(() => {
     if (!isOpen || docMode !== "catalog") return;
-    if (allProducts.length === 0 && fetchedMasterProducts.length === 0) {
+    if (!hasLoadedFullMasterRef.current && catalogProducts.length === 0) {
       void ensureMasterCatalogProducts();
     }
-  }, [isOpen, docMode, allProducts.length, fetchedMasterProducts.length, ensureMasterCatalogProducts]);
+  }, [isOpen, docMode, catalogProducts.length, ensureMasterCatalogProducts]);
 
-  // Master product list available inside the Catalog Product Picker
+  // Master product list available inside the Catalog Product Picker (ON + OFF, unfiltered)
   const catalogPickerProducts = useMemo(() => {
     const map = new Map<string, ProductListItemDTO>();
-    allProducts.forEach((p) => map.set(p.id, p));
-    fetchedMasterProducts.forEach((p) => {
+    fetchedMasterProducts.forEach((p) => map.set(p.id, p));
+    allProducts.forEach((p) => {
       if (!map.has(p.id)) map.set(p.id, p);
     });
     quotationComposer.availableFgProducts.forEach((p) => {
@@ -529,6 +591,11 @@ export function ProductCatalogPrintModal({
     });
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [allProducts, fetchedMasterProducts, quotationComposer.availableFgProducts, catalogProducts]);
+
+  const availableCatalogProductCount = useMemo(
+    () => catalogPickerProducts.filter((p) => p.status !== "UNAVAILABLE").length,
+    [catalogPickerProducts]
+  );
 
   const existingCatalogProductIds = useMemo(
     () => new Set(catalogProducts.map((p) => p.id)),
@@ -570,10 +637,9 @@ export function ProductCatalogPrintModal({
   }, [ensureMasterCatalogProducts]);
 
   const handleLoadAllCatalogProducts = useCallback(async () => {
-    const list =
-      catalogPickerProducts.length > 0
-        ? catalogPickerProducts
-        : await ensureMasterCatalogProducts();
+    const list = hasLoadedFullMasterRef.current
+      ? catalogPickerProducts
+      : await ensureMasterCatalogProducts();
     const availableOnly = list.filter((p) => p.status !== "UNAVAILABLE");
     if (availableOnly.length > 0) {
       setHasCustomizedCatalog(true);
@@ -596,9 +662,7 @@ export function ProductCatalogPrintModal({
     setHasCustomizedCatalog(true);
     setCatalogProducts((prev) => {
       const existing = new Set(prev.map((p) => p.id));
-      const missing = productsToAdd.filter(
-        (p) => p.status !== "UNAVAILABLE" && !existing.has(p.id)
-      );
+      const missing = productsToAdd.filter((p) => !existing.has(p.id));
       if (missing.length === 0) return prev;
       return [...prev, ...missing];
     });
@@ -795,6 +859,381 @@ export function ProductCatalogPrintModal({
     [historyLoaded, fetchHistoryList, handleSelectHistoryDocument]
   );
 
+  // Catalog History handlers (mirrors Quotation History explorer with on-demand loading & session cache)
+  const handleSelectCatalogHistory = useCallback(async (id: string) => {
+    setSelectedCatalogHistoryId(id);
+    setCatalogHistoryError(null);
+
+    const cached = catalogHistoryDetailCacheRef.current.get(id);
+    if (cached) {
+      setSelectedCatalogHistoryDetail(cached);
+      return;
+    }
+
+    setLoadingCatalogHistoryDetailId(id);
+    try {
+      const detail = await getProductCatalogHistoryById(id);
+      if (detail) {
+        catalogHistoryDetailCacheRef.current.set(detail.id, detail);
+        setSelectedCatalogHistoryDetail(detail);
+      } else {
+        setCatalogHistoryError("Selected catalog snapshot could not be found.");
+      }
+    } catch (err) {
+      console.error("Failed to load catalog history detail:", err);
+      setCatalogHistoryError("Failed to load catalog preview.");
+    } finally {
+      setLoadingCatalogHistoryDetailId((cur) => (cur === id ? null : cur));
+    }
+  }, []);
+
+  const fetchCatalogHistoryList = useCallback(
+    async (opts?: { refresh?: boolean; selectId?: string }) => {
+      if (opts?.refresh) {
+        setIsRefreshingCatalogHistory(true);
+      } else {
+        setIsLoadingCatalogHistory(true);
+      }
+      setCatalogHistoryError(null);
+      try {
+        const res = await getProductCatalogHistories({ limit: 200 });
+        setCatalogHistoryList(res.catalogs);
+        setCatalogHistoryLoaded(true);
+
+        const targetId =
+          opts?.selectId ||
+          (selectedCatalogHistoryId &&
+          res.catalogs.some((c) => c.id === selectedCatalogHistoryId)
+            ? selectedCatalogHistoryId
+            : res.catalogs[0]?.id || null);
+
+        if (targetId) {
+          void handleSelectCatalogHistory(targetId);
+        } else {
+          setSelectedCatalogHistoryId(null);
+          setSelectedCatalogHistoryDetail(null);
+        }
+      } catch (err) {
+        console.error("Failed to load catalog history:", err);
+        setCatalogHistoryError("Failed to load catalog history.");
+      } finally {
+        setIsLoadingCatalogHistory(false);
+        setIsRefreshingCatalogHistory(false);
+      }
+    },
+    [selectedCatalogHistoryId, handleSelectCatalogHistory]
+  );
+
+  const handleOpenCatalogHistoryTab = useCallback(() => {
+    setCatalogSubTab("history");
+    if (!catalogHistoryLoaded && !isLoadingCatalogHistory) {
+      void fetchCatalogHistoryList();
+    }
+  }, [catalogHistoryLoaded, isLoadingCatalogHistory, fetchCatalogHistoryList]);
+
+  const handleJumpToSavedCatalogHistory = useCallback(
+    (savedId: string) => {
+      setCatalogSubTab("history");
+      if (!catalogHistoryLoaded) {
+        void fetchCatalogHistoryList({ selectId: savedId });
+      } else {
+        void handleSelectCatalogHistory(savedId);
+      }
+    },
+    [catalogHistoryLoaded, fetchCatalogHistoryList, handleSelectCatalogHistory]
+  );
+
+  const handleOpenSaveCatalogModal = useCallback(() => {
+    if (effectiveSelectedProducts.length === 0) return;
+    setSaveCatalogError(null);
+    const defaultName =
+      editingCatalog?.name ||
+      duplicateCatalogNameHint ||
+      buildDefaultCatalogSaveName(catalogCurrency);
+    setSaveCatalogInitialName(defaultName);
+    setIsSaveCatalogModalOpen(true);
+  }, [
+    effectiveSelectedProducts.length,
+    editingCatalog,
+    duplicateCatalogNameHint,
+    catalogCurrency,
+  ]);
+
+  const handleConfirmSaveCatalog = useCallback(
+    async ({
+      name,
+      saveMode,
+      andPrint,
+    }: {
+      name: string;
+      saveMode: "create" | "update";
+      andPrint: boolean;
+    }) => {
+      if (effectiveSelectedProducts.length === 0) return;
+      setIsSavingCatalog(true);
+      setSaveCatalogError(null);
+
+      try {
+        const missingIds = effectiveSelectedProducts
+          .map((p) => p.id)
+          .filter((id) => !detailsCache[id]);
+        let mergedDetails = detailsCache;
+        if (missingIds.length > 0) {
+          const fetched = await getBatchProductOverviews(missingIds);
+          if (fetched && fetched.length > 0) {
+            mergedDetails = { ...detailsCache };
+            for (const dp of fetched) {
+              mergedDetails[dp.id] = dp;
+            }
+            setDetailsCache(mergedDetails);
+          }
+        }
+
+        const optionsSnapshot: ProductCatalogOptionsSnapshot = {
+          layoutMode,
+          sortBy,
+          groupByCategory,
+          showImage,
+          showClickImageLink,
+          showType,
+          showTopSell,
+          showFormulas,
+          showHsCode,
+          showCartonGrossWeight,
+          showCartonDimension,
+          showCartonQuantity,
+          showCbmContainer,
+          showExportPrice,
+          showStepPrice,
+          maxSteps,
+          showOnlyStep,
+          showExclusiveDistributor,
+          showDocHeader,
+          showDocFooter,
+          pricingMode,
+          currency: catalogCurrency,
+          exchangeRate: catalogExchangeRate,
+        };
+
+        const itemsSnapshot = buildCatalogHistoryItemsSnapshot({
+          products: effectiveSelectedProducts,
+          detailsCache: mergedDetails,
+          options: optionsSnapshot,
+          activeManualOverrides,
+        });
+
+        const res =
+          saveMode === "update" && editingCatalog
+            ? await updateProductCatalogHistory(editingCatalog.id, {
+                name,
+                options: optionsSnapshot,
+                items: itemsSnapshot,
+                manualOverrides: manualOverridesByCurrency,
+              })
+            : await createProductCatalogHistory({
+                name,
+                options: optionsSnapshot,
+                items: itemsSnapshot,
+                manualOverrides: manualOverridesByCurrency,
+              });
+
+        const saved = res.catalog;
+        catalogHistoryDetailCacheRef.current.set(saved.id, saved);
+        setCatalogHistoryList((prev) => [
+          saved,
+          ...prev.filter((item) => item.id !== saved.id),
+        ]);
+        setSelectedCatalogHistoryDetail((cur) =>
+          cur && cur.id === saved.id ? saved : cur
+        );
+        setEditingCatalog({ id: saved.id, name: saved.name });
+        setDuplicateCatalogNameHint(null);
+        setLastSavedCatalog(saved);
+        setIsSaveCatalogModalOpen(false);
+
+        if (andPrint) {
+          const prevTitle = document.title;
+          document.title = sanitizeCatalogFileName(saved.name);
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              window.print();
+              setTimeout(() => {
+                document.title = prevTitle;
+              }, 800);
+            });
+          });
+        }
+      } catch (err) {
+        console.error("Failed to save product catalog:", err);
+        setSaveCatalogError(
+          err instanceof Error ? err.message : "Failed to save catalog."
+        );
+      } finally {
+        setIsSavingCatalog(false);
+      }
+    },
+    [
+      effectiveSelectedProducts,
+      detailsCache,
+      layoutMode,
+      sortBy,
+      groupByCategory,
+      showImage,
+      showClickImageLink,
+      showType,
+      showTopSell,
+      showFormulas,
+      showHsCode,
+      showCartonGrossWeight,
+      showCartonDimension,
+      showCartonQuantity,
+      showCbmContainer,
+      showExportPrice,
+      showStepPrice,
+      maxSteps,
+      showOnlyStep,
+      showExclusiveDistributor,
+      showDocHeader,
+      showDocFooter,
+      pricingMode,
+      catalogCurrency,
+      catalogExchangeRate,
+      activeManualOverrides,
+      manualOverridesByCurrency,
+      editingCatalog,
+    ]
+  );
+
+  const handleCatalogHistoryOpenInBuilder = useCallback(
+    async (id: string, mode: "edit" | "duplicate") => {
+      setIsRestoringCatalogHistory(true);
+      setCatalogHistoryError(null);
+      setCatalogRestoreWarning(null);
+      try {
+        const payload = await getCatalogRestorePayload(id);
+        if (payload.selectedProducts.length === 0) {
+          setCatalogHistoryError(
+            "None of the saved products exist in the Master Catalog anymore."
+          );
+          return;
+        }
+        if (payload.initialOverviews.length > 0) {
+          setDetailsCache((prev) => {
+            const next = { ...prev };
+            for (const dp of payload.initialOverviews) {
+              next[dp.id] = dp;
+            }
+            return next;
+          });
+        }
+
+        const opts = payload.catalog.optionsSnapshot;
+        setHasCustomizedCatalog(true);
+        setCatalogProducts(payload.selectedProducts);
+        setLayoutMode(opts.layoutMode);
+        setSortBy(opts.sortBy);
+        setGroupByCategory(opts.groupByCategory);
+        setShowImage(opts.showImage);
+        setShowClickImageLink(opts.showClickImageLink);
+        setShowType(opts.showType);
+        setShowTopSell(opts.showTopSell);
+        setShowFormulas(opts.showFormulas);
+        setShowHsCode(opts.showHsCode);
+        setShowCartonGrossWeight(opts.showCartonGrossWeight);
+        setShowCartonDimension(opts.showCartonDimension);
+        setShowCartonQuantity(opts.showCartonQuantity);
+        setShowCbmContainer(opts.showCbmContainer);
+        setShowExportPrice(opts.showExportPrice);
+        setShowStepPrice(opts.showStepPrice);
+        setMaxSteps(opts.maxSteps);
+        setShowOnlyStep(opts.showOnlyStep);
+        setShowExclusiveDistributor(opts.showExclusiveDistributor);
+        setShowDocHeader(opts.showDocHeader);
+        setShowDocFooter(opts.showDocFooter);
+        setPricingMode(opts.pricingMode);
+        setCatalogCurrency(opts.currency);
+        catalogFxEditedRef.current = true;
+        setCatalogExchangeRate(opts.exchangeRate);
+        setManualOverridesByCurrency(payload.catalog.manualOverridesSnapshot);
+
+        if (mode === "edit") {
+          setEditingCatalog({ id: payload.catalog.id, name: payload.catalog.name });
+          setDuplicateCatalogNameHint(null);
+        } else {
+          setEditingCatalog(null);
+          setDuplicateCatalogNameHint(`${payload.catalog.name} (Copy)`);
+        }
+
+        if (payload.missingProductCount > 0) {
+          setCatalogRestoreWarning(
+            `${payload.missingProductCount} ${
+              payload.missingProductCount === 1 ? "product" : "products"
+            } from "${payload.catalog.name}" no longer exist in Master Catalog and were skipped.`
+          );
+        }
+        setLastSavedCatalog(null);
+        setCatalogSubTab("builder");
+      } catch (err) {
+        console.error("Failed to open saved catalog in Builder:", err);
+        setCatalogHistoryError("Failed to open catalog in Builder.");
+      } finally {
+        setIsRestoringCatalogHistory(false);
+      }
+    },
+    []
+  );
+
+  const handleCatalogHistoryDelete = useCallback(
+    async (id: string) => {
+      setIsDeletingCatalogHistory(true);
+      setCatalogHistoryError(null);
+      const prevList = catalogHistoryList;
+      const nextList = catalogHistoryList.filter((c) => c.id !== id);
+      setCatalogHistoryList(nextList);
+      catalogHistoryDetailCacheRef.current.delete(id);
+
+      try {
+        await deleteProductCatalogHistory(id);
+        setEditingCatalog((cur) => (cur?.id === id ? null : cur));
+        setLastSavedCatalog((cur) => (cur?.id === id ? null : cur));
+        if (selectedCatalogHistoryId === id) {
+          const fallbackId = nextList[0]?.id || null;
+          if (fallbackId) {
+            void handleSelectCatalogHistory(fallbackId);
+          } else {
+            setSelectedCatalogHistoryId(null);
+            setSelectedCatalogHistoryDetail(null);
+          }
+        }
+      } catch (err) {
+        console.error("Failed to delete catalog history:", err);
+        setCatalogHistoryList(prevList);
+        setCatalogHistoryError(
+          err instanceof Error && err.message === "Forbidden"
+            ? "Only the creator or admin/management can delete this catalog."
+            : "Failed to delete saved catalog."
+        );
+      } finally {
+        setIsDeletingCatalogHistory(false);
+      }
+    },
+    [
+      catalogHistoryList,
+      selectedCatalogHistoryId,
+      handleSelectCatalogHistory,
+    ]
+  );
+
+  const handleCatalogHistoryPrint = useCallback(() => {
+    if (!selectedCatalogHistoryDetail) return;
+    const prevTitle = document.title;
+    document.title = sanitizeCatalogFileName(selectedCatalogHistoryDetail.name);
+    window.print();
+    setTimeout(() => {
+      document.title = prevTitle;
+    }, 800);
+  }, [selectedCatalogHistoryDetail]);
+
   // Unsaved quotation close confirmation guard
   const [showUnsavedCloseConfirm, setShowUnsavedCloseConfirm] = useState(false);
 
@@ -972,7 +1411,16 @@ export function ProductCatalogPrintModal({
 
   // Print Action (Catalog mode direct print)
   const handlePrint = () => {
+    const prevTitle = document.title;
+    if (editingCatalog?.name) {
+      document.title = sanitizeCatalogFileName(editingCatalog.name);
+    }
     window.print();
+    if (editingCatalog?.name) {
+      setTimeout(() => {
+        document.title = prevTitle;
+      }, 800);
+    }
   };
 
   // Helper to update manual price (scoped to active catalogCurrency)
@@ -1110,7 +1558,7 @@ export function ProductCatalogPrintModal({
       : sortedProducts;
 
     exportTargetProducts.forEach(({ sp, dp }) => {
-      const { inStockVariants, primaryVariant, formulaList } =
+      const { selectableVariants, primaryVariant, formulaList } =
         resolveCatalogPrintProductVariants(sp, dp);
       const hasLoadedVariants = Boolean(dp && dp.variants.length > 0);
 
@@ -1132,7 +1580,7 @@ export function ProductCatalogPrintModal({
       const productUrl = resolveCatalogProductUrl(dp?.websiteUrl || sp.websiteUrl) || "";
 
       if (hasLoadedVariants) {
-        inStockVariants.forEach((v) => {
+        selectableVariants.forEach((v) => {
           const vOverride = activeManualOverrides[sp.id]?.[v.id];
           const tiers = parsePriceConditions(v.priceCondition);
           const { finalExportPrice, resolveTierPrice } = resolveCatalogVariantPricing({
@@ -1239,7 +1687,7 @@ export function ProductCatalogPrintModal({
               .join(",")
           );
         });
-      } else if (sp.status !== "UNAVAILABLE") {
+      } else {
         const vOverride = activeManualOverrides[sp.id]?.["default"];
         const { finalExportPrice: exportPrice } = resolveCatalogVariantPricing({
           rawBaseThb: sp.minPrice || 0,
@@ -1321,39 +1769,46 @@ export function ProductCatalogPrintModal({
           margin: 10mm 0;
         }
         @media print {
+          html,
           body {
+            margin: 0 !important;
+            padding: 0 !important;
+            height: auto !important;
+            min-height: 0 !important;
+            overflow: visible !important;
             background: white !important;
             color: #0f172a !important;
           }
-          body * {
-            visibility: hidden !important;
-          }
-          #catalog-print-overlay,
-          #catalog-print-overlay * {
-            visibility: visible !important;
+          /* Collapse the entire underlying app shell (/product table, /pipeline board, etc.)
+             with display: none so it occupies 0px height and NEVER generates trailing blank pages */
+          body > *:not(#catalog-print-overlay):not(:has(#catalog-print-overlay)) {
+            display: none !important;
           }
           #catalog-print-overlay {
-            position: absolute !important;
-            left: 0 !important;
-            top: 0 !important;
+            position: static !important;
+            inset: auto !important;
             width: 100% !important;
+            height: auto !important;
+            min-height: 0 !important;
+            max-height: none !important;
             margin: 0 !important;
             padding: 0 !important;
-            background: transparent !important;
+            background: white !important;
             overflow: visible !important;
             display: block !important;
             backdrop-filter: none !important;
-            z-index: 99999 !important;
           }
           #catalog-print-card {
             position: static !important;
             width: 100% !important;
             max-width: 100% !important;
             height: auto !important;
+            min-height: 0 !important;
             max-height: none !important;
             overflow: visible !important;
             box-shadow: none !important;
             border: none !important;
+            border-radius: 0 !important;
             background: white !important;
             margin: 0 !important;
             padding: 0 !important;
@@ -1361,14 +1816,21 @@ export function ProductCatalogPrintModal({
           }
           .print-flex-container {
             display: block !important;
+            height: auto !important;
+            min-height: 0 !important;
             overflow: visible !important;
           }
           .print-document-area {
             display: block !important;
+            height: auto !important;
+            min-height: 0 !important;
             overflow: visible !important;
             background: white !important;
           }
           #catalog-print-scroll-body {
+            display: block !important;
+            height: auto !important;
+            min-height: 0 !important;
             overflow: visible !important;
             max-height: none !important;
             padding: 0 !important;
@@ -1376,8 +1838,11 @@ export function ProductCatalogPrintModal({
             background: white !important;
           }
           #catalog-print-container {
+            display: block !important;
             position: static !important;
             width: 100% !important;
+            height: auto !important;
+            min-height: 0 !important;
             box-sizing: border-box !important;
             background: transparent !important;
             color: #0f172a !important;
@@ -1391,11 +1856,19 @@ export function ProductCatalogPrintModal({
           #catalog-print-container * {
             box-shadow: none !important;
           }
+          .catalog-grid-pages {
+            display: block !important;
+            width: 100% !important;
+            gap: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+          }
           .catalog-page {
             width: 100% !important;
             box-sizing: border-box !important;
-            height: 274mm !important;
-            max-height: 274mm !important;
+            height: auto !important;
+            min-height: 0 !important;
+            max-height: none !important;
             page-break-after: always !important;
             break-after: page !important;
             margin: 0 !important;
@@ -1403,13 +1876,12 @@ export function ProductCatalogPrintModal({
             border-radius: 0 !important;
             box-shadow: none !important;
             padding: 2mm 0 !important;
-            display: flex !important;
-            flex-direction: column !important;
-            justify-content: space-between !important;
+            display: block !important;
             background: white !important;
-            overflow: hidden !important;
+            overflow: visible !important;
           }
-          .catalog-page:last-child {
+          .catalog-page:last-child,
+          .catalog-page:last-of-type {
             page-break-after: auto !important;
             break-after: auto !important;
           }
@@ -1523,7 +1995,9 @@ export function ProductCatalogPrintModal({
                       ? quotationSubTab === "history"
                         ? "Quotation History"
                         : "Quotation Builder"
-                      : "Catalog Options"}
+                      : catalogSubTab === "history"
+                      ? "Catalog History"
+                      : "Catalog Builder"}
                   </span>
                 </div>
                 <span className="text-[11px] px-2 py-0.5 rounded-full font-bold bg-[#C7F33C]/15 text-[#C7F33C] border border-[#C7F33C]/30 tabular-nums">
@@ -1531,6 +2005,8 @@ export function ProductCatalogPrintModal({
                     ? quotationSubTab === "history"
                       ? `${historyQuotations.length} docs`
                       : `${quotationComposer.rowCount} rows`
+                    : catalogSubTab === "history"
+                    ? `${catalogHistoryList.length} saved`
                     : `${effectiveSelectedProducts.length} items`}
                 </span>
               </div>
@@ -1563,6 +2039,36 @@ export function ProductCatalogPrintModal({
                 </button>
               </div>
 
+              {/* Sub-Tab under Catalog: Builder vs History (mirrors Quotation) */}
+              {docMode === "catalog" && (
+                <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#18191A] rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => setCatalogSubTab("builder")}
+                    className={`py-1.5 px-2 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      catalogSubTab === "builder"
+                        ? "bg-[#323437] text-[#C7F33C]"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    <span>Builder</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenCatalogHistoryTab}
+                    className={`py-1.5 px-2 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      catalogSubTab === "history"
+                        ? "bg-[#323437] text-[#C7F33C]"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    <History className="w-3 h-3" />
+                    <span>History</span>
+                  </button>
+                </div>
+              )}
+
               {/* Sub-Tab under Quotation: Builder vs History */}
               {docMode === "quotation" && (
                 <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#18191A] rounded-lg">
@@ -1594,10 +2100,11 @@ export function ProductCatalogPrintModal({
               )}
             </div>
 
-            {/* Sidebar Options Area (Scrollable; History keeps search pinned with internal tree scroll) */}
+            {/* Sidebar Options Area (Scrollable; History keeps search pinned with internal scroll) */}
             <div
               className={`flex-1 min-h-0 ${
-                docMode === "quotation" && quotationSubTab === "history"
+                (docMode === "quotation" && quotationSubTab === "history") ||
+                (docMode === "catalog" && catalogSubTab === "history")
                   ? "overflow-hidden flex flex-col p-3"
                   : "overflow-y-auto p-3.5 space-y-4 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
               }`}
@@ -1674,8 +2181,39 @@ export function ProductCatalogPrintModal({
                   layoutOptions={quotationComposer.layoutOptions}
                   onToggleOption={quotationComposer.handleToggleOption}
                 />
+              ) : catalogSubTab === "history" ? (
+                <CatalogHistorySidebar
+                  catalogs={catalogHistoryList}
+                  isLoading={isLoadingCatalogHistory}
+                  isRefreshing={isRefreshingCatalogHistory}
+                  error={catalogHistoryError}
+                  selectedId={selectedCatalogHistoryId}
+                  loadingDetailId={loadingCatalogHistoryDetailId}
+                  onSelectCatalog={(id) => void handleSelectCatalogHistory(id)}
+                  onRefresh={() => void fetchCatalogHistoryList({ refresh: true })}
+                />
               ) : (
                 <div className="space-y-4">
+                  {/* Editing Saved Catalog Notice (mirrors Quotation Edit-in-Place banner) */}
+                  {editingCatalog && (
+                    <div className="px-2.5 py-2 rounded-xl bg-sky-950/40 border border-sky-700/50 flex items-center justify-between gap-2 text-[10.5px] text-sky-200">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Edit3 className="w-3 h-3 text-sky-300 shrink-0" />
+                        <span className="truncate" title={editingCatalog.name}>
+                          Editing <strong className="text-white">{editingCatalog.name}</strong>
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditingCatalog(null)}
+                        className="text-[10px] font-semibold text-sky-300 hover:text-white underline shrink-0 cursor-pointer"
+                        title="Switch to saving as a brand new catalog entry"
+                      >
+                        Save as New
+                      </button>
+                    </div>
+                  )}
+
                   {/* Add / Manage Catalog FG Products (mirrors Quotation top action button) */}
                   <button
                     type="button"
@@ -2202,30 +2740,128 @@ export function ProductCatalogPrintModal({
                     </button>
                   </div>
                 </>
-              ) : (
-                <div className="grid grid-cols-2 gap-2">
+              ) : catalogSubTab === "history" ? (
+                <>
                   <button
                     type="button"
-                    onClick={handleExportCSV}
-                    disabled={effectiveSelectedProducts.length === 0}
-                    className="py-2.5 px-2 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-50 disabled:cursor-not-allowed text-white border border-[#45474A] font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                    title={`Export ${effectiveSelectedProducts.length} items to CSV`}
+                    onClick={handleCatalogHistoryPrint}
+                    disabled={
+                      !selectedCatalogHistoryDetail ||
+                      Boolean(loadingCatalogHistoryDetailId)
+                    }
+                    className="w-full py-2.5 px-3 bg-[#C7F33C] hover:bg-[#b0d635] disabled:opacity-45 disabled:cursor-not-allowed text-black font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    title="Print or Save selected catalog snapshot as A4 PDF"
                   >
-                    <FileSpreadsheet className="w-4 h-4 text-[#C7F33C]" />
-                    <span>CSV ({effectiveSelectedProducts.length})</span>
+                    <Printer className="w-4 h-4 text-black shrink-0" />
+                    <span className="truncate">
+                      {selectedCatalogHistoryDetail
+                        ? `Print ${selectedCatalogHistoryDetail.name}`
+                        : "Print PDF (A4)"}
+                    </span>
                   </button>
 
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedCatalogHistoryDetail) {
+                          void handleCatalogHistoryOpenInBuilder(
+                            selectedCatalogHistoryDetail.id,
+                            "edit"
+                          );
+                        }
+                      }}
+                      disabled={
+                        !selectedCatalogHistoryDetail || isRestoringCatalogHistory
+                      }
+                      className="py-2 px-1.5 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-45 disabled:cursor-not-allowed text-slate-100 font-semibold text-[11px] rounded-xl flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                      title="Open this saved catalog in Builder to edit"
+                    >
+                      {isRestoringCatalogHistory ? (
+                        <Loader2 className="w-3 h-3 animate-spin text-[#C7F33C]" />
+                      ) : (
+                        <Edit3 className="w-3 h-3 text-[#C7F33C]" />
+                      )}
+                      <span>Edit</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedCatalogHistoryDetail) {
+                          void handleCatalogHistoryOpenInBuilder(
+                            selectedCatalogHistoryDetail.id,
+                            "duplicate"
+                          );
+                        }
+                      }}
+                      disabled={
+                        !selectedCatalogHistoryDetail || isRestoringCatalogHistory
+                      }
+                      className="py-2 px-1.5 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-45 disabled:cursor-not-allowed text-slate-100 font-semibold text-[11px] rounded-xl flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                      title="Duplicate as a brand new catalog in Builder"
+                    >
+                      <CopyPlus className="w-3 h-3 text-slate-300" />
+                      <span>Duplicate</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedCatalogHistoryDetail) {
+                          exportSavedCatalogHistoryCsv(selectedCatalogHistoryDetail);
+                        }
+                      }}
+                      disabled={!selectedCatalogHistoryDetail}
+                      className="py-2 px-1.5 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-45 disabled:cursor-not-allowed text-white font-semibold text-[11px] rounded-xl flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                      title="Export saved catalog snapshot to CSV"
+                    >
+                      <FileSpreadsheet className="w-3 h-3 text-[#C7F33C]" />
+                      <span>CSV</span>
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
                   <button
                     type="button"
                     onClick={handlePrint}
                     disabled={effectiveSelectedProducts.length === 0}
-                    className="py-2.5 px-2 bg-[#C7F33C] hover:bg-[#b0d635] disabled:opacity-50 disabled:cursor-not-allowed text-black font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    className="w-full py-2.5 px-3 bg-[#C7F33C] hover:bg-[#b0d635] disabled:opacity-50 disabled:cursor-not-allowed text-black font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                     title="Print or Save as PDF (A4)"
                   >
                     <Printer className="w-4 h-4 text-black" />
                     <span>PDF (A4)</span>
                   </button>
-                </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handleOpenSaveCatalogModal}
+                      disabled={effectiveSelectedProducts.length === 0 || isSavingCatalog}
+                      className="py-2 px-2 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-50 disabled:cursor-not-allowed text-slate-100 border border-[#45474A] font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      title={
+                        editingCatalog
+                          ? "Save changes to this catalog in History"
+                          : "Save a named catalog snapshot with date & time to History"
+                      }
+                    >
+                      <Save className="w-3.5 h-3.5 text-[#C7F33C]" />
+                      <span>{editingCatalog ? "Save Changes" : "Save Catalog"}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleExportCSV}
+                      disabled={effectiveSelectedProducts.length === 0}
+                      className="py-2 px-2 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-50 disabled:cursor-not-allowed text-white border border-[#45474A] font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      title={`Export ${effectiveSelectedProducts.length} items to CSV`}
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-[#C7F33C]" />
+                      <span>CSV ({effectiveSelectedProducts.length})</span>
+                    </button>
+                  </div>
+                </>
               )}
             </div>
           </aside>
@@ -2442,6 +3078,60 @@ export function ProductCatalogPrintModal({
                 </div>
               )}
 
+              {/* Catalog Restore Missing-Product Warning Banner */}
+              {docMode === "catalog" &&
+                catalogSubTab === "builder" &&
+                catalogRestoreWarning && (
+                  <div className="w-full max-w-[820px] mb-4 px-4 py-2.5 rounded-xl bg-amber-950/40 border border-amber-700/60 flex items-center justify-between gap-3 print-hidden">
+                    <div className="flex items-center gap-2 text-xs text-amber-100 min-w-0">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="truncate">{catalogRestoreWarning}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCatalogRestoreWarning(null)}
+                      className="p-1 rounded-lg hover:bg-amber-900/50 text-amber-300 hover:text-white cursor-pointer shrink-0"
+                      title="Dismiss alert"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+              {/* Saved Catalog Confirmation Banner */}
+              {docMode === "catalog" &&
+                catalogSubTab === "builder" &&
+                lastSavedCatalog && (
+                  <div className="w-full max-w-[820px] mb-4 px-4 py-2.5 rounded-xl bg-[#252728] border border-[#C7F33C]/40 flex flex-wrap items-center justify-between gap-2 print-hidden">
+                    <div className="flex items-center gap-2 text-xs text-slate-100 min-w-0">
+                      <span className="w-5 h-5 rounded-full bg-[#C7F33C] text-black flex items-center justify-center shrink-0">
+                        <Check className="w-3 h-3 stroke-[3]" />
+                      </span>
+                      <div className="min-w-0">
+                        <span>
+                          Saved{" "}
+                          <strong className="text-[#C7F33C]">
+                            {lastSavedCatalog.name}
+                          </strong>{" "}
+                          <span className="text-slate-400 tabular-nums">
+                            ({formatCatalogHistoryDateTime(lastSavedCatalog.savedAt)})
+                          </span>
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleJumpToSavedCatalogHistory(lastSavedCatalog.id)
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#3A3B3C] hover:bg-[#4E4F50] text-[11px] font-semibold text-[#C7F33C] transition-colors cursor-pointer"
+                    >
+                      <History className="w-3 h-3" />
+                      <span>View in History</span>
+                    </button>
+                  </div>
+                )}
+
             {/* Main Paper Container */}
             <div
               id="catalog-print-container"
@@ -2454,7 +3144,7 @@ export function ProductCatalogPrintModal({
                     <p className="text-xs">Loading document preview...</p>
                   </div>
                 ) : selectedHistoryDetail && historyFormalData ? (
-                  <div className="w-full flex flex-col items-center">
+                  <div className="w-full flex flex-col items-center print:block">
                     <QuotationHistoryActionBar
                       quotation={selectedHistoryDetail}
                       canDelete={
@@ -2524,6 +3214,51 @@ export function ProductCatalogPrintModal({
                     onClose={() => setIsAiQuickQuoteOpen(false)}
                   />
                 </>
+              ) : catalogSubTab === "history" ? (
+                loadingCatalogHistoryDetailId && !selectedCatalogHistoryDetail ? (
+                  <div className="w-full max-w-[820px] my-auto py-24 flex flex-col items-center justify-center gap-3 text-slate-400">
+                    <Loader2 className="w-6 h-6 animate-spin text-[#C7F33C]" />
+                    <p className="text-xs">Loading catalog snapshot...</p>
+                  </div>
+                ) : selectedCatalogHistoryDetail ? (
+                  <div className="w-full flex flex-col items-center print:block">
+                    <CatalogHistoryActionBar
+                      catalog={selectedCatalogHistoryDetail}
+                      canDelete={
+                        selectedCatalogHistoryDetail.creatorId === currentUserId ||
+                        currentUserRole === "ADMIN" ||
+                        currentUserRole === "MANAGEMENT"
+                      }
+                      isLoadingAction={isRestoringCatalogHistory}
+                      isDeleting={isDeletingCatalogHistory}
+                      onEdit={(id) => void handleCatalogHistoryOpenInBuilder(id, "edit")}
+                      onDuplicate={(id) =>
+                        void handleCatalogHistoryOpenInBuilder(id, "duplicate")
+                      }
+                      onDelete={handleCatalogHistoryDelete}
+                    />
+                    <CatalogHistoryDocumentPreview
+                      catalog={selectedCatalogHistoryDetail}
+                      availableCategories={availableCategories}
+                    />
+                  </div>
+                ) : (
+                  <div className="w-full max-w-md my-auto text-center py-24 text-slate-400 space-y-2.5">
+                    <History className="w-10 h-10 mx-auto text-slate-600 stroke-[1.25]" />
+                    <p className="text-sm font-medium text-slate-300">
+                      {isLoadingCatalogHistory
+                        ? "Loading catalog history..."
+                        : catalogHistoryList.length > 0
+                        ? "Select a saved catalog on the left"
+                        : "No saved catalogs yet"}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {catalogHistoryList.length > 0
+                        ? "Choose any saved catalog to preview, print, export CSV, edit, or duplicate."
+                        : "Switch to Builder and click Save Catalog to save a named snapshot with date & time."}
+                    </p>
+                  </div>
+                )
               ) : effectiveSelectedProducts.length === 0 ? (
                 <div className="catalog-list-sheet w-full max-w-[820px] bg-white text-black rounded-xl px-6 py-4 sm:px-7 sm:py-5 space-y-3 font-sans">
                   {showDocHeader && <SBHeader />}
@@ -2560,8 +3295,8 @@ export function ProductCatalogPrintModal({
                           {isLoadingMasterProducts
                             ? "Loading Catalog..."
                             : `Load All Available${
-                                catalogPickerProducts.length > 0
-                                  ? ` (${catalogPickerProducts.length})`
+                                availableCatalogProductCount > 0
+                                  ? ` (${availableCatalogProductCount})`
                                   : ""
                               }`}
                         </span>
@@ -2571,7 +3306,8 @@ export function ProductCatalogPrintModal({
                 </div>
               ) : layoutMode === "grid" ? (
                 /* GRID LOOKBOOK VIEW (2x2 per page — matched to Quotation A4 standard) */
-                catalogPages.map((page, pageIdx) => (
+                <div className="catalog-grid-pages w-full flex flex-col items-center gap-8 print:block print:gap-0">
+                {catalogPages.map((page, pageIdx) => (
                   <div
                     key={pageIdx}
                     className="catalog-page w-full max-w-[820px] bg-white text-black rounded-xl px-6 py-4 sm:px-7 sm:py-5 flex flex-col justify-between min-h-[600px] font-sans"
@@ -2968,7 +3704,8 @@ export function ProductCatalogPrintModal({
                       </div>
                     )}
                   </div>
-                ))
+                ))}
+                </div>
               ) : (
                 /* LIST ROWS VIEW (matched to QuotationFormalDocument A4 width, header, title & typography) */
                 <div className="catalog-list-sheet w-full max-w-[820px] bg-white text-black rounded-xl px-6 py-4 sm:px-7 sm:py-5 space-y-3 font-sans">
@@ -3414,6 +4151,22 @@ export function ProductCatalogPrintModal({
                   onAddCatalogProducts={handleAddCatalogProducts}
                   onClearCatalogProducts={handleClearCatalogProducts}
                   onClose={() => setIsCatalogPickerOpen(false)}
+                />
+              )}
+
+              {/* Catalog Save / Naming Modal */}
+              {docMode === "catalog" && isSaveCatalogModalOpen && (
+                <CatalogSaveModal
+                  initialName={saveCatalogInitialName}
+                  editingCatalog={editingCatalog}
+                  itemCount={effectiveSelectedProducts.length}
+                  currency={catalogCurrency}
+                  exchangeRate={catalogExchangeRate}
+                  layoutMode={layoutMode}
+                  isSaving={isSavingCatalog}
+                  error={saveCatalogError}
+                  onConfirm={handleConfirmSaveCatalog}
+                  onClose={() => setIsSaveCatalogModalOpen(false)}
                 />
               )}
             </div>

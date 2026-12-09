@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ArrowRight, ChevronDown, ChevronUp, FlaskConical } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronUp } from "lucide-react";
 import type { CountryMarketConfig } from "@/lib/plan/constants";
 import type { ExportCatalogProductDto } from "@/lib/plan/plan-snapshot";
 import {
@@ -16,14 +16,6 @@ interface ReverseExWorkCalculatorProps {
   selectedProduct: ExportCatalogProductDto | null;
   defaultShelfPriceThb: number | null;
   medianCompetitorPackG?: number | null;
-  onCreateRdBrief: (payload: {
-    track: "FAST_TRACK" | "FULL_RD";
-    selectedProductId?: string | null;
-    targetShelfPriceThb: number;
-    maxFobThb: number;
-    targetExWorkThb: number;
-    targetFactoryCostThb: number;
-  }) => Promise<void>;
 }
 
 export function ReverseExWorkCalculator({
@@ -31,13 +23,12 @@ export function ReverseExWorkCalculator({
   selectedProduct,
   defaultShelfPriceThb,
   medianCompetitorPackG,
-  onCreateRdBrief,
 }: ReverseExWorkCalculatorProps) {
   const defaultPresetId = getDefaultChannelPresetForCountry(countryConfig?.code);
   const defaultPreset =
     EXPORT_CHANNEL_PRESETS.find((p) => p.id === defaultPresetId) || EXPORT_CHANNEL_PRESETS[0];
 
-  // Progressive disclosure: collapsed by default so user sees the 3-second Verdict first
+  // Progressive disclosure: collapsed by default so user sees the executive verdict first
   const [expanded, setExpanded] = useState(false);
   const [presetId, setPresetId] = useState<ExportChannelPresetId>(defaultPresetId);
   const [containerType, setContainerType] = useState<"20ft" | "40ft">("20ft");
@@ -49,7 +40,6 @@ export function ReverseExWorkCalculator({
   const [dutyOverride, setDutyOverride] = useState<number | null>(null);
   const [clearancePct, setClearancePct] = useState<number>(defaultPreset.importClearancePct);
   const [thExportThb, setThExportThb] = useState<number>(15000);
-  const [isCreating, setIsCreating] = useState(false);
 
   const resetKey = `${countryConfig?.code || "GLOBAL"}:${defaultShelfPriceThb ?? 0}`;
   const [lastResetKey, setLastResetKey] = useState(resetKey);
@@ -122,26 +112,10 @@ export function ReverseExWorkCalculator({
 
   const verdict =
     result.verdict === "GO"
-      ? { label: "GO · ขายได้", cls: "text-emerald-400" }
+      ? { label: "GO — Ready to Quote", cls: "text-emerald-400" }
       : result.verdict === "ADJUST"
-        ? { label: "ADJUST · ปรับขนาด/ราคา", cls: "text-amber-300" }
-        : { label: "NEW R&D · พัฒนาสูตรใหม่", cls: "text-rose-400" };
-
-  const triggerRd = async () => {
-    setIsCreating(true);
-    try {
-      await onCreateRdBrief({
-        track: result.verdict === "NEW_RD" ? "FULL_RD" : "FAST_TRACK",
-        selectedProductId: selectedProduct?.id ?? null,
-        targetShelfPriceThb: result.shelfPriceThb,
-        maxFobThb: result.maxFobThb,
-        targetExWorkThb: result.targetExWorkThb,
-        targetFactoryCostThb: result.targetFactoryCostThb,
-      });
-    } finally {
-      setIsCreating(false);
-    }
-  };
+        ? { label: "ADJUST — Review Margin / Pack Size", cls: "text-amber-300" }
+        : { label: "HIGH GAP — Re-evaluate Spec", cls: "text-rose-400" };
 
   const showPackMismatch =
     selectedProduct?.netWeight &&
@@ -152,19 +126,19 @@ export function ReverseExWorkCalculator({
     "bg-transparent border-b border-[#4E4F50] focus:border-[#C7F33C] text-right text-xs text-slate-100 outline-none tabular-nums";
 
   return (
-    <div className="border-b border-[#3A3B3C] py-3.5 shrink-0">
-      {/* 3-Second Executive Verdict Bar (Single Clean Row) */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-5 tabular-nums">
+    <div className="bg-[#3A3B3C] border border-[#4E4F50] rounded-2xl p-4 shrink-0">
+      {/* Executive Verdict Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-4 tabular-nums">
           {/* Shelf Price (Editable inline) */}
           <div className="flex items-baseline gap-2">
-            <span className="text-xs text-slate-400">หน้าร้านเฉลี่ย</span>
+            <span className="text-xs text-slate-400">Avg. Shelf</span>
             <span className="inline-flex items-baseline">
               <span className="text-xs text-slate-400 mr-0.5">฿</span>
               <input
                 id="calc-shelf-price"
                 name="shelfPriceThb"
-                aria-label="Platform Shelf Price THB"
+                aria-label="Average Shelf Price THB"
                 type="number"
                 min={1}
                 step="0.1"
@@ -175,11 +149,11 @@ export function ReverseExWorkCalculator({
             </span>
           </div>
 
-          <ArrowRight className="w-4 h-4 text-slate-600 shrink-0" />
+          <ArrowRight className="w-4 h-4 text-slate-500 shrink-0" />
 
           {/* Max Ex-Work + Verdict */}
-          <div className="flex flex-wrap items-baseline gap-2.5">
-            <span className="text-xs text-slate-400">Ex-Work สูงสุด</span>
+          <div className="flex flex-wrap items-baseline gap-2">
+            <span className="text-xs text-slate-400">Max Ex-Work</span>
             <span className="text-lg font-extrabold text-[#C7F33C]">
               ฿{result.targetExWorkThb.toFixed(1)}
             </span>
@@ -187,7 +161,7 @@ export function ReverseExWorkCalculator({
           </div>
 
           {/* Factory Comparison */}
-          <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-400">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
             {selectedProduct?.price && (
               <span>
                 SB <strong className="text-slate-200">฿{selectedProduct.price}</strong>
@@ -200,7 +174,7 @@ export function ReverseExWorkCalculator({
             )}
             <span>·</span>
             <span>
-              R&amp;D Cost{" "}
+              Target Cost{" "}
               <strong className="text-slate-200">≤ ฿{result.targetFactoryCostThb.toFixed(1)}</strong>
             </span>
             {result.estimatedGmPct !== null && (
@@ -222,43 +196,32 @@ export function ReverseExWorkCalculator({
           </div>
         </div>
 
-        {/* Right Controls: Toggle Formula + Create RD-03 */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Right Control: Toggle Cost Assumptions */}
+        <div className="flex items-center shrink-0">
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="inline-flex items-center gap-1 text-xs text-slate-300 hover:text-white cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#252728] border border-[#4E4F50] text-xs font-semibold text-slate-300 hover:text-white hover:border-slate-400 transition-colors cursor-pointer"
           >
-            <span>ปรับสมมติฐานต้นทุน</span>
+            <span>Cost Assumptions</span>
             {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </button>
-
-          <button
-            type="button"
-            disabled={isCreating || !countryConfig}
-            onClick={() => void triggerRd()}
-            title={countryConfig ? "สร้างใบขอตัวอย่าง FM RD-03 จากตัวเลขนี้" : "เลือกประเทศก่อน"}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#3A3B3C] border border-[#4E4F50] text-xs font-semibold text-slate-100 hover:border-[#C7F33C] hover:text-[#C7F33C] disabled:opacity-40 cursor-pointer"
-          >
-            <FlaskConical className="w-3.5 h-3.5 text-[#C7F33C]" />
-            <span>{isCreating ? "กำลังสร้าง..." : "สร้างใบขอแล็บ RD-03"}</span>
           </button>
         </div>
       </div>
 
-      {/* Collapsible Full Cost Breakdown (Hidden until user asks to tweak assumptions) */}
+      {/* Collapsible Full Cost Breakdown */}
       {expanded && (
-        <div className="mt-4 pt-3 border-t border-[#3A3B3C]/70 space-y-3">
+        <div className="mt-3.5 pt-3.5 border-t border-[#4E4F50]/60 space-y-3">
           {/* Channel Presets + Container */}
           <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-4">
-              <span className="text-slate-500">ช่องทางขาย:</span>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-slate-400 font-medium">Channel:</span>
               {EXPORT_CHANNEL_PRESETS.map((p) => (
                 <button
                   key={p.id}
                   type="button"
                   onClick={() => applyPreset(p.id)}
-                  className={`cursor-pointer ${
+                  className={`cursor-pointer transition-colors ${
                     presetId === p.id ? "text-[#C7F33C] font-semibold" : "text-slate-400 hover:text-slate-100"
                   }`}
                 >
@@ -268,15 +231,15 @@ export function ReverseExWorkCalculator({
             </div>
 
             <div className="flex items-center gap-2 text-slate-400 tabular-nums">
-              <span>{(result.unitsPerContainer / 1000).toFixed(1)}k ชิ้น / ตู้</span>
+              <span>{(result.unitsPerContainer / 1000).toFixed(1)}k pcs / container</span>
               {(["20ft", "40ft"] as const).map((ct) => (
                 <button
                   key={ct}
                   type="button"
                   onClick={() => setContainerType(ct)}
-                  className={`px-2 py-0.5 rounded-full cursor-pointer ${
+                  className={`px-2 py-0.5 rounded-full cursor-pointer transition-colors ${
                     containerType === ct
-                      ? "bg-[#3A3B3C] text-[#C7F33C] font-semibold"
+                      ? "bg-[#252728] border border-[#4E4F50] text-[#C7F33C] font-semibold"
                       : "hover:text-slate-100"
                   }`}
                 >
@@ -286,9 +249,9 @@ export function ReverseExWorkCalculator({
             </div>
           </div>
 
-          {/* Spacious 2-Column Borderless Breakdown */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-x-10 text-xs tabular-nums">
-            <div className="flex items-center justify-between py-2 border-b border-[#3A3B3C]/50">
+          {/* 2-Column Breakdown */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs tabular-nums">
+            <div className="flex items-center justify-between bg-[#252728] border border-[#4E4F50]/60 rounded-xl px-3 py-2">
               <span className="text-slate-400">− VAT / Platform GP</span>
               <div className="flex items-center gap-3">
                 <span>
@@ -321,7 +284,7 @@ export function ReverseExWorkCalculator({
               </div>
             </div>
 
-            <div className="flex items-center justify-between py-2 border-b border-[#3A3B3C]/50">
+            <div className="flex items-center justify-between bg-[#252728] border border-[#4E4F50]/60 rounded-xl px-3 py-2">
               <span className="text-slate-400">− Distributor + Marketing</span>
               <div className="flex items-center gap-3">
                 <span>
@@ -354,7 +317,7 @@ export function ReverseExWorkCalculator({
               </div>
             </div>
 
-            <div className="flex items-center justify-between py-2 border-b border-[#3A3B3C]/50">
+            <div className="flex items-center justify-between bg-[#252728] border border-[#4E4F50]/60 rounded-xl px-3 py-2">
               <span className="text-slate-400">− Import Duty + Clearance/FDA</span>
               <div className="flex items-center gap-3">
                 <span>
@@ -387,7 +350,7 @@ export function ReverseExWorkCalculator({
               </div>
             </div>
 
-            <div className="flex items-center justify-between py-2 border-b border-[#3A3B3C]/50">
+            <div className="flex items-center justify-between bg-[#252728] border border-[#4E4F50]/60 rounded-xl px-3 py-2">
               <span className="text-slate-400">
                 − Sea Freight (฿{(freightContainerThb / 1000).toFixed(0)}k) + TH Export
               </span>

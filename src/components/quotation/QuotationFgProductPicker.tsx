@@ -17,6 +17,7 @@ import {
 import {
   ProductListItemDTO,
   ProductOverviewDTO,
+  isVariantInStock,
   resolveCatalogPrintProductVariants,
 } from "@/lib/product/product-dto";
 import { getOptimizedCloudinaryUrl } from "@/lib/utils";
@@ -76,8 +77,8 @@ function PickerThumb({ src }: { src: string | null | undefined }) {
 
 /**
  * 2-Column Master-Detail FG Product & Formulation Picker (Minimal hairline border-b list).
- * Left column: Master FG products.
- * Right column: In-stock formulations only (1-click selects exact variant for strict DB accuracy).
+ * Left column: Full unfiltered Master FG products (both ON and OFF with quick status filter tabs).
+ * Right column: Formulations for the focused product (in-stock first, plus OFF formulations clearly tagged).
  */
 export function QuotationFgProductPicker({
   isOpen,
@@ -99,6 +100,7 @@ export function QuotationFgProductPicker({
 }: QuotationFgProductPickerProps) {
   const isProductScope = selectionScope === "product";
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"ALL" | "ON" | "OFF">("ALL");
   const [focusedProductId, setFocusedProductId] = useState<string | null>(null);
   const [isMultiSelectMode, setIsMultiSelectMode] = useState(false);
   const [selectedMap, setSelectedMap] = useState<
@@ -111,24 +113,40 @@ export function QuotationFgProductPicker({
   const focusedItemRef = useRef<HTMLDivElement>(null);
   const pointerDownOnBackdropRef = useRef(false);
 
-  const availableProducts = useMemo(
-    () => products.filter((p) => p.status !== "UNAVAILABLE"),
-    [products]
-  );
+  const statusCounts = useMemo(() => {
+    let on = 0;
+    let off = 0;
+    for (const p of products) {
+      if (p.status === "UNAVAILABLE") off += 1;
+      else on += 1;
+    }
+    return { all: products.length, on, off };
+  }, [products]);
+
+  const statusScopedProducts = useMemo(() => {
+    if (statusFilter === "ON") {
+      return products.filter((p) => p.status !== "UNAVAILABLE");
+    }
+    if (statusFilter === "OFF") {
+      return products.filter((p) => p.status === "UNAVAILABLE");
+    }
+    return products;
+  }, [products, statusFilter]);
 
   // Sync focus when opening modal (focus current FG product when replacing, else first item)
   useEffect(() => {
     if (!isOpen) {
       setSearch("");
+      setStatusFilter("ALL");
       setIsMultiSelectMode(false);
       setSelectedMap({});
       setSelectingAllProductId(null);
       return;
     }
     const preferred =
-      initialProductId && availableProducts.some((p) => p.id === initialProductId)
+      initialProductId && products.some((p) => p.id === initialProductId)
         ? initialProductId
-        : availableProducts[0]?.id || null;
+        : products[0]?.id || null;
     setFocusedProductId(preferred);
 
     const focusTimer = setTimeout(() => {
@@ -147,11 +165,11 @@ export function QuotationFgProductPicker({
       clearTimeout(focusTimer);
       document.removeEventListener("keydown", onKey);
     };
-  }, [isOpen, mode, initialProductId, availableProducts, onClose]);
+  }, [isOpen, mode, initialProductId, products, onClose]);
 
   const filtered = useMemo(() => {
     return filterAndRankBySmartSearch(
-      availableProducts,
+      statusScopedProducts,
       search,
       (p) => ({
         primary: [p.name],
@@ -160,12 +178,14 @@ export function QuotationFgProductPicker({
           p.category,
           p.hsCode,
           p.description,
-          ...(p.availableFormulas || p.formulas || []),
+          p.status === "UNAVAILABLE" ? "OFF" : "ON",
+          ...(p.formulas || []),
+          ...(p.availableFormulas || []),
         ],
       }),
-      { limit: 120 }
+      { limit: 500 }
     );
-  }, [availableProducts, search]);
+  }, [statusScopedProducts, search]);
 
   // Keep focused product valid while searching
   useEffect(() => {
@@ -178,10 +198,10 @@ export function QuotationFgProductPicker({
 
   const focusedProduct = useMemo(
     () =>
-      availableProducts.find((p) => p.id === focusedProductId) ||
+      statusScopedProducts.find((p) => p.id === focusedProductId) ||
       filtered[0] ||
       null,
-    [availableProducts, filtered, focusedProductId]
+    [statusScopedProducts, filtered, focusedProductId]
   );
 
   // Lazily fetch ProductOverviewDTO (variants + formulations) when focused product changes
@@ -196,11 +216,19 @@ export function QuotationFgProductPicker({
     ? detailsCache[focusedProduct.id] || null
     : null;
 
-  const { inStockVariants } = useMemo(() => {
-    if (!focusedProduct) {
-      return { inStockVariants: [] };
+  const pickerVariants = useMemo(() => {
+    if (!focusedProduct || !focusedOverview) {
+      return [];
     }
-    return resolveCatalogPrintProductVariants(focusedProduct, focusedOverview);
+    const { allVariants } = resolveCatalogPrintProductVariants(
+      focusedProduct,
+      focusedOverview
+    );
+    return [...allVariants].sort((a, b) => {
+      const aIn = isVariantInStock(a) ? 0 : 1;
+      const bIn = isVariantInStock(b) ? 0 : 1;
+      return aIn - bIn;
+    });
   }, [focusedProduct, focusedOverview]);
 
   const isLoadingFocusedVariants = Boolean(focusedProduct && !focusedOverview);
@@ -248,7 +276,7 @@ export function QuotationFgProductPicker({
           overview = fetched;
         }
       }
-      const { inStockVariants: variants } = resolveCatalogPrintProductVariants(
+      const { selectableVariants: variants } = resolveCatalogPrintProductVariants(
         product,
         overview
       );
@@ -334,8 +362,8 @@ export function QuotationFgProductPicker({
         <div className="flex-1 min-h-0 grid grid-cols-12 overflow-hidden">
           {/* LEFT COLUMN: Master FG Products */}
           <div className="col-span-7 min-w-0 border-r border-[#343537] flex flex-col min-h-0 bg-[#202123]">
-            {/* Compact Search */}
-            <div className="px-3 py-2 border-b border-[#343537] shrink-0 bg-[#1D1E20]">
+            {/* Compact Search + ON/OFF Status Filter Bar */}
+            <div className="px-3 py-2 border-b border-[#343537] shrink-0 bg-[#1D1E20] space-y-2">
               <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#161718] border border-[#343537] focus-within:border-[#C7F33C] transition-colors">
                 <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <input
@@ -357,11 +385,48 @@ export function QuotationFgProductPicker({
                   </button>
                 )}
               </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <div
+                  role="group"
+                  aria-label="Product status filter"
+                  className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#161718] border border-[#343537]"
+                >
+                  {(
+                    [
+                      { key: "ALL", label: "All", count: statusCounts.all },
+                      { key: "ON", label: "ON", count: statusCounts.on },
+                      { key: "OFF", label: "OFF", count: statusCounts.off },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      aria-pressed={statusFilter === tab.key}
+                      onClick={() => setStatusFilter(tab.key)}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-colors cursor-pointer tabular-nums ${
+                        statusFilter === tab.key
+                          ? "bg-[#C7F33C] text-black"
+                          : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      {tab.label} ({tab.count})
+                    </button>
+                  ))}
+                </div>
+
+                {isLoading && (
+                  <span className="inline-flex items-center gap-1 text-[10px] text-slate-400 shrink-0">
+                    <Loader2 className="w-3 h-3 animate-spin text-[#C7F33C]" />
+                    <span>Loading all...</span>
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* Border-b Minimal Product Rows */}
             <div className="flex-1 overflow-y-auto custom-scrollbar">
-              {isLoading && availableProducts.length === 0 ? (
+              {isLoading && statusScopedProducts.length === 0 ? (
                 <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">
                   <Loader2 className="w-4 h-4 animate-spin text-[#C7F33C]" />
                   <span>Loading catalog products...</span>
@@ -408,6 +473,11 @@ export function QuotationFgProductPicker({
                         >
                           {product.name}
                         </span>
+                        {product.status === "UNAVAILABLE" && (
+                          <span className="shrink-0 inline-flex items-center px-1.5 py-[1px] rounded-full bg-amber-950/50 border border-amber-700/50 text-amber-300 text-[9px] font-bold uppercase tracking-wider">
+                            OFF
+                          </span>
+                        )}
                         {checkedCount > 0 && (
                           <span className="shrink-0 inline-flex items-center px-1.5 py-[1px] rounded-full bg-[#242D16] border border-[#688523] text-[#C7F33C] text-[9.5px] font-bold tabular-nums">
                             {checkedCount}
@@ -508,7 +578,7 @@ export function QuotationFgProductPicker({
                         {focusedProduct.name}
                       </div>
                       <div className="text-[10px] text-slate-400 truncate">
-                        Formulations ({inStockVariants.length}) ·{" "}
+                        Formulations ({pickerVariants.length}) ·{" "}
                         {isProductScope
                           ? existingProductIds.has(focusedProduct.id)
                             ? "Included in catalog"
@@ -572,14 +642,15 @@ export function QuotationFgProductPicker({
                       <Loader2 className="w-4 h-4 animate-spin text-[#C7F33C]" />
                       <span>Loading formulations...</span>
                     </div>
-                  ) : inStockVariants.length === 0 ? (
+                  ) : pickerVariants.length === 0 ? (
                     <div className="py-12 px-4 text-center text-xs text-slate-500">
-                      No in-stock formulations available for this product.
+                      No formulations available for this product.
                     </div>
                   ) : (
-                    inStockVariants.map((variant) => {
+                    pickerVariants.map((variant) => {
                       const variantLabel =
                         variant.formula?.trim() || variant.fullName || "Standard";
+                      const isVariantOff = !isVariantInStock(variant);
                       const isCurrentVariant = Boolean(
                         isEditingCurrentProduct && initialVariantId === variant.id
                       );
@@ -625,7 +696,7 @@ export function QuotationFgProductPicker({
                             src={variant.imageUrl || focusedProduct.primaryImageUrl}
                           />
 
-                          <div className="flex-1 min-w-0">
+                          <div className="flex-1 min-w-0 flex items-center gap-1.5">
                             <div
                               className={`text-xs truncate ${
                                 isChecked || isCurrentVariant
@@ -635,6 +706,11 @@ export function QuotationFgProductPicker({
                             >
                               {variantLabel}
                             </div>
+                            {isVariantOff && (
+                              <span className="shrink-0 inline-flex items-center px-1.5 py-[1px] rounded-full bg-amber-950/50 border border-amber-700/50 text-amber-300 text-[8.5px] font-bold uppercase tracking-wider">
+                                OFF
+                              </span>
+                            )}
                           </div>
 
                           <div className="flex items-center gap-1.5 shrink-0">

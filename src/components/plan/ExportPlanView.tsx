@@ -17,11 +17,6 @@ const PlanFiltersDrawer = dynamic(
   { ssr: false }
 );
 
-const RdBriefDrawer = dynamic(
-  () => import("./RdBriefDrawer").then((m) => m.RdBriefDrawer),
-  { ssr: false }
-);
-
 const CountryDetailDrawer = dynamic(
   () => import("./CountryDetailDrawer").then((m) => m.CountryDetailDrawer),
   { ssr: false }
@@ -94,8 +89,6 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
   const [isFilterDrawerOpen, setIsFilterDrawerOpen] = useState(false);
   const [hasOpenedFilterDrawer, setHasOpenedFilterDrawer] = useState(false);
   const [filterDrawerSession, setFilterDrawerSession] = useState(0);
-  const [isRdOpen, setIsRdOpen] = useState(false);
-  const [hasOpenedRd, setHasOpenedRd] = useState(false);
   const [isBriefOpen, setIsBriefOpen] = useState(false);
   const [hasOpenedBrief, setHasOpenedBrief] = useState(false);
   const [isReviewQueueOpen, setIsReviewQueueOpen] = useState(false);
@@ -106,6 +99,10 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
   const [briefCountryOverride, setBriefCountryOverride] = useState<string | null>(null);
   const [selectedCountryDrawerCode, setSelectedCountryDrawerCode] = useState<string | null>(null);
   const [selectedImporterId, setSelectedImporterId] = useState<string | null>(null);
+  const [hasOpenedImporter, setHasOpenedImporter] = useState(false);
+  const [queuedPromptsByImporterId, setQueuedPromptsByImporterId] = useState<
+    Record<string, string>
+  >({});
 
   // Category counts computed across all SB Interlab catalog products (grouped by primaryMarketHs6)
   const categorySkuCounts = useMemo(() => {
@@ -117,7 +114,7 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
     return counts;
   }, [snapshot.allProducts]);
 
-  // Representative category SKU used internally for Reverse Ex-Work math (no per-SKU UI clutter!)
+  // Representative category SKU used internally for Reverse Ex-Work math
   const referenceProduct = snapshot.catalogProducts[0] || snapshot.allProducts[0] || null;
 
   const primaryCountry =
@@ -243,7 +240,11 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
   ) => {
     const targetCountry = options?.countryCode || selectedCountryDrawerCode || primaryCountry;
     if (!targetCountry) {
-      toast({ title: "เลือกประเทศก่อน", description: "เลือกประเทศในแถบซ้ายก่อนสแกนราคา", type: "warning" });
+      toast({
+        title: "Select a Country First",
+        description: "Choose a country from the left panel before scanning prices.",
+        type: "warning",
+      });
       return;
     }
     setIsScanning(true);
@@ -264,65 +265,14 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
         return;
       }
       toast({
-        title: options?.mode === "thai_footprint" ? "Thai Brands Scanned" : "Market Scanned",
-        description: `${data.insertedCount} local items`,
+        title: options?.mode === "thai_footprint" ? "Thai Brands Scanned" : "Market Prices Scanned",
+        description: `${data.insertedCount} local items saved`,
         type: "success",
       });
       await fetchSnapshot(filters);
     } finally {
       setIsScanning(false);
     }
-  };
-
-  const handleGenerateRdBrief = async (
-    track: "FAST_TRACK" | "FULL_RD",
-    extras?: {
-      selectedProductId?: string | null;
-      targetShelfPriceThb?: number | null;
-      maxFobThb?: number | null;
-      targetExWorkThb?: number | null;
-      targetFactoryCostThb?: number | null;
-    }
-  ) => {
-    const targetCountry = selectedCountryDrawerCode || primaryCountry || activeImporter?.countryCode;
-    if (!targetCountry) return;
-    const res = await fetch("/api/plan/rd-briefs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        countryCode: targetCountry,
-        hsCode: primaryHsCode === "ALL" ? referenceProduct?.primaryMarketHs6 || "330590" : primaryHsCode,
-        track,
-        selectedProductId: extras?.selectedProductId ?? referenceProduct?.id ?? null,
-        targetShelfPriceThb: extras?.targetShelfPriceThb ?? null,
-        maxFobThb: extras?.maxFobThb ?? null,
-        targetExWorkThb: extras?.targetExWorkThb ?? null,
-        targetFactoryCostThb: extras?.targetFactoryCostThb ?? null,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      toast({ title: "R&D Brief Failed", description: data.error || "Error", type: "error" });
-      return;
-    }
-    toast({ title: "สร้างใบขอแล็บ FM RD-03 แล้ว", description: data.brief?.title || "Saved", type: "success" });
-    setHasOpenedRd(true);
-    setIsRdOpen(true);
-    await fetchSnapshot(filters);
-  };
-
-  const handleUpdateRdStatus = async (id: string, status: string) => {
-    await fetch(`/api/plan/rd-briefs/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status }),
-    });
-    await fetchSnapshot(filters);
-  };
-
-  const handleDeleteRdBrief = async (id: string) => {
-    await fetch(`/api/plan/rd-briefs/${id}`, { method: "DELETE" });
-    await fetchSnapshot(filters);
   };
 
   const handleFetchImporterSource = async (action: string, overrideCountryCode?: string) => {
@@ -339,14 +289,81 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
       });
       const data = await res.json();
       if (!res.ok) {
-        toast({ title: "Fetch Failed", description: data.error || "Error", type: "error" });
+        toast({ title: "Fetch Failed", description: data.error || "Unable to fetch importers", type: "error" });
         return;
       }
       toast({
-        title: "ดึงรายชื่อผู้นำเข้าแล้ว",
-        description: `Imported ${data.imported ?? 0} companies`,
+        title: action === "QUALIFY_TOP" ? "Companies Verified" : "Importers Updated",
+        description:
+          action === "QUALIFY_TOP"
+            ? `AI-verified ${data.qualifiedCount ?? data.imported ?? 0} companies`
+            : `Imported ${data.imported ?? 0} companies`,
         type: "success",
       });
+      await fetchSnapshot(filters);
+    } finally {
+      setIsFetchingImporters(false);
+    }
+  };
+
+  const handleAutoEnrichCountry = async (countryCode: string, govAction?: string | null) => {
+    setIsFetchingImporters(true);
+    const hsCodeParam = primaryHsCode === "ALL" ? "330590" : primaryHsCode;
+    const discoveryAction = govAction || "GOOGLE_PLACES";
+    let importedCount = 0;
+    let verifiedCount = 0;
+    let discoveryError: string | null = null;
+    let verifyError: string | null = null;
+
+    try {
+      // Step 1: Free Gov Registry Sync (if available) or Google Maps B2B Discovery
+      const step1Res = await fetch("/api/plan/importers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: discoveryAction,
+          countryCode,
+          hsCode: hsCodeParam,
+        }),
+      });
+      const step1Data = await step1Res.json();
+      if (step1Res.ok) {
+        importedCount = Number(step1Data.imported ?? 0);
+      } else {
+        discoveryError = step1Data.error || "Discovery source failed";
+      }
+
+      // Step 2: AI Verify top companies in this country
+      const step2Res = await fetch("/api/plan/importers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "QUALIFY_TOP",
+          countryCode,
+          hsCode: hsCodeParam,
+        }),
+      });
+      const step2Data = await step2Res.json();
+      if (step2Res.ok) {
+        verifiedCount = Number(step2Data.qualifiedCount ?? step2Data.imported ?? 0);
+      } else {
+        verifyError = step2Data.error || "AI verification failed";
+      }
+
+      if (discoveryError && verifyError) {
+        toast({
+          title: "Auto-Enrich Failed",
+          description: discoveryError,
+          type: "error",
+        });
+      } else {
+        toast({
+          title: "Country Auto-Enriched",
+          description: `${importedCount} discovered · ${verifiedCount} AI-verified${discoveryError ? ` (${discoveryError})` : ""}`,
+          type: "success",
+        });
+      }
+
       await fetchSnapshot(filters);
     } finally {
       setIsFetchingImporters(false);
@@ -402,7 +419,7 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
       };
       setLastBlImportStats(stats);
       toast({
-        title: `อัปโหลด B/L CSV สำเร็จ (${stats.provider})`,
+        title: `B/L CSV Imported (${stats.provider})`,
         description: `+${stats.insertedShipments} shipments · ${stats.resolvedEntitiesCount} importers · skipped ${stats.skippedForwardersOrBanks} forwarders · deduped ${stats.crossProviderReconciled} cross-provider`,
         type: "success",
       });
@@ -417,31 +434,16 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
     await handleUploadBlCsv(csvText);
   };
 
-  const handleQualifyImporter = async (importerId: string) => {
-    const res = await fetch(`/api/plan/importers/${importerId}/qualify`, { method: "POST" });
-    const data = await res.json();
-    if (!res.ok) {
-      toast({ title: "Qualification Failed", description: data.error || "Error", type: "error" });
-      return;
-    }
-    toast({
-      title: "ตรวจสอบคุณสมบัติผู้นำเข้าแล้ว",
-      description: data.qualification?.summaryTh || "Updated",
-      type: "success",
-    });
-    await fetchSnapshot(filters);
-  };
-
   const handleEnrichImporter = async (importerId: string) => {
     const res = await fetch(`/api/plan/importers/${importerId}/enrich`, { method: "POST" });
     const data = await res.json();
     if (!res.ok) {
-      toast({ title: "Enrichment Failed", description: data.error || "Error", type: "error" });
+      toast({ title: "Contact Enrichment Failed", description: data.error || "Unable to enrich contacts", type: "error" });
       return;
     }
     toast({
-      title: "อัปเดตข้อมูลติดต่อแล้ว",
-      description: `Found ${data.decisionMakersCount || 0} buyers${data.website ? " · Website" : ""}`,
+      title: "Contacts Updated",
+      description: `Found ${data.decisionMakersCount || 0} buyers${data.website ? " · Website updated" : ""}`,
       type: "success",
     });
     await fetchSnapshot(filters);
@@ -455,10 +457,14 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
     });
     const data = await res.json();
     if (!res.ok) {
-      toast({ title: "AI Pitch Failed", description: data.error || "Error", type: "error" });
+      toast({ title: "AI Pitch Failed", description: data.error || "Unable to generate pitch", type: "error" });
       return;
     }
-    toast({ title: "สร้าง AI Pitch แล้ว", description: "พร้อมส่งเสนอขาย", type: "success" });
+    toast({
+      title: "AI Pitch Generated",
+      description: "Your tailored outreach draft is ready to copy.",
+      type: "success",
+    });
     await fetchSnapshot(filters);
   };
 
@@ -470,11 +476,64 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
     });
     const data = await res.json();
     if (!res.ok) {
-      toast({ title: "CRM Save Failed", description: data.error || "Error", type: "error" });
+      toast({ title: "CRM Save Failed", description: data.error || "Unable to save to CRM", type: "error" });
       return;
     }
-    toast({ title: "บันทึกลง CRM แล้ว", description: "สร้างบริษัทและดีลใน Pipeline เรียบร้อย", type: "success" });
+    toast({
+      title: "Saved to CRM",
+      description: "Company account and Pipeline deal have been created.",
+      type: "success",
+    });
     await fetchSnapshot(filters);
+  };
+
+  const handleQueueDeepResearch = async (importerId: string): Promise<string | null> => {
+    const res = await fetch(`/api/plan/importers/${importerId}/queue-research`, {
+      method: "POST",
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      toast({
+        title: "Deep Research Queue Failed",
+        description: data.error || "Unable to queue priority deep research",
+        type: "error",
+      });
+      return null;
+    }
+
+    const returnedStatus =
+      data.status === "IN_FLIGHT" ? ("IN_FLIGHT" as const) : ("QUEUED" as const);
+    const promptText =
+      typeof data.antigravityPrompt === "string" ? data.antigravityPrompt : null;
+
+    if (promptText) {
+      setQueuedPromptsByImporterId((prev) => ({ ...prev, [importerId]: promptText }));
+    }
+
+    // Optimistic status update before snapshot refresh completes
+    setSnapshot((prev) => ({
+      ...prev,
+      importers: prev.importers.map((imp) =>
+        imp.id === importerId ? { ...imp, deepResearchStatus: returnedStatus } : imp
+      ),
+    }));
+
+    if (returnedStatus === "IN_FLIGHT") {
+      toast({
+        title: "Deep Research In Progress",
+        description: `${data.companyName || "This importer"} is already being researched by Antigravity Free AI.`,
+        type: "info",
+      });
+    } else {
+      toast({
+        title: "Queued for Free AI Research",
+        description: `${data.companyName || "Company"} added to Antigravity priority queue ($0). Copy the prompt or wait for scheduled cron.`,
+        type: "success",
+      });
+    }
+
+    await fetchSnapshot(filters);
+    return promptText;
   };
 
   const activeCountryDrawer = selectedCountryDrawerCode
@@ -501,15 +560,15 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
     ? snapshot.importers.find((i) => i.id === selectedImporterId) || null
     : null;
 
-  const drawerCountryConfig = activeImporter
-    ? getCountryConfig(activeImporter.countryCode)
-    : activeCountryDrawer
-      ? getCountryConfig(activeCountryDrawer.countryCode)
-      : snapshot.selectedCountryConfig;
+  const activeImporterCountryName = activeImporter
+    ? activeCountryDrawer?.countryCode === activeImporter.countryCode
+      ? activeCountryDrawer.countryName
+      : getCountryConfig(activeImporter.countryCode)?.name || activeImporter.countryCode
+    : null;
 
   return (
     <WorkspaceLayout scrollMode="hidden">
-      {/* 100% Exact /product 2-Column Responsive Workspace (Body width, p-2, gap-6, w-60/lg:w-64 sidebar) */}
+      {/* 2-Column Responsive Workspace (Body width, p-2, gap-6, w-60/lg:w-64 sidebar) */}
       <div className="flex flex-col h-full bg-[#252728] overflow-hidden select-none p-2">
         <div className="flex items-center justify-end gap-1.5 px-2 pb-1.5 shrink-0">
           <button
@@ -520,7 +579,7 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
               setIsFilterDrawerOpen(true);
             }}
             className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full border bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-[#C7F33C] hover:border-[#C7F33C] hover:bg-[#3A3B3C] text-xs font-semibold transition-colors cursor-pointer"
-            title="นำเข้าไฟล์ Customs B/L CSV (Seair / BillOfLadingData / EximNext / Volza / TradeOrbit / ImportYeti)"
+            title="Import Customs B/L CSV (Seair / BillOfLadingData / EximNext / Volza / TradeOrbit / ImportYeti)"
           >
             <Ship className="w-3.5 h-3.5 shrink-0 text-[#C7F33C]" />
             <span>B/L CSV</span>
@@ -536,7 +595,7 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
                 ? "bg-[#242D16] border-[#688523] text-[#C7F33C] hover:bg-[#2E3A1B]"
                 : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-white hover:bg-[#3A3B3C]"
             }`}
-            title="ตั้งค่า Hunter.io / Apollo.io API Keys และดูสรุปการใช้งานรายเดือน"
+            title="Configure Hunter.io / Apollo.io API keys and view monthly usage"
           >
             <KeyRound className="w-3.5 h-3.5 shrink-0" />
             <span>API Keys</span>
@@ -552,7 +611,7 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
                 ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C] hover:bg-[#C7F33C]/20"
                 : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-white hover:bg-[#3A3B3C]"
             }`}
-            title="AI Review Queue — ตรวจรับข้อมูลผู้นำเข้าจาก AI Research & Cron"
+            title="AI Review Queue — Review importer records from AI Research & Cron"
           >
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
             <span>AI Review</span>
@@ -574,7 +633,7 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
             countries={snapshot.countries}
           />
 
-          {/* RIGHT: Clean Single Country Table (Click any country → 650px CountryDetailDrawer) */}
+          {/* RIGHT: Clean Single Country Table (Click any country -> 650px CountryDetailDrawer) */}
           <PlanTableList
             country={primaryCountry}
             selectedCountries={filters.countries}
@@ -585,7 +644,6 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
             countries={snapshot.countries}
             importers={snapshot.importers}
             listings={snapshot.listings}
-            rdBriefCount={snapshot.rdBriefs.length}
             activeFilterCount={activeFilterCount}
             isLoading={isLoading}
             isScanning={isScanning}
@@ -606,10 +664,6 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
               setFilterDrawerSession((n) => n + 1);
               setIsFilterDrawerOpen(true);
             }}
-            onOpenRdDrawer={() => {
-              setHasOpenedRd(true);
-              setIsRdOpen(true);
-            }}
             onOpenBriefModal={(overrideCode?: string) => {
               setBriefCountryOverride(overrideCode || selectedCountryDrawerCode || null);
               setHasOpenedBrief(true);
@@ -619,7 +673,7 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
         </div>
       </div>
 
-      {/* Shared /product-style Floating SlideOverPanel Drawers */}
+      {/* Filters & Data Import Drawer */}
       {hasOpenedFilterDrawer && (
         <PlanFiltersDrawer
           key={filterDrawerSession}
@@ -646,20 +700,8 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
         />
       )}
 
-      {hasOpenedRd && (
-        <RdBriefDrawer
-          isOpen={isRdOpen}
-          onClose={() => setIsRdOpen(false)}
-          countryCode={primaryCountry}
-          hsCode={primaryHsCode}
-          briefs={snapshot.rdBriefs}
-          onGenerate={(track) => handleGenerateRdBrief(track)}
-          onUpdateStatus={handleUpdateRdStatus}
-          onDelete={handleDeleteRdBrief}
-        />
-      )}
-
-      {activeCountryDrawer && !activeImporter && (
+      {/* Primary Country Drawer (650px, z-[100]/[101]) — Stays open underneath Nested Importer Drawer */}
+      {activeCountryDrawer && (
         <CountryDetailDrawer
           key={activeCountryDrawer.countryCode}
           country={activeCountryDrawer}
@@ -667,16 +709,24 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
           importers={activeCountryImporters}
           listings={activeCountryListings}
           referenceProduct={referenceProduct}
+          selectedImporterId={selectedImporterId}
           isFetchingImporters={isFetchingImporters}
           isScanning={isScanning}
           searchApiConfigured={snapshot.apiStatus.searchApi.configured}
           ukConfigured={snapshot.apiStatus.ukCompaniesHouse.configured}
-          onClose={() => setSelectedCountryDrawerCode(null)}
-          onSelectImporter={(imp) => setSelectedImporterId(imp.id)}
+          onClose={() => {
+            if (!selectedImporterId) {
+              setSelectedCountryDrawerCode(null);
+            }
+          }}
+          onSelectImporter={(imp) => {
+            setHasOpenedImporter(true);
+            setSelectedImporterId(imp.id);
+          }}
           onPushToCrm={handlePushToCrm}
           onFetchSource={handleFetchImporterSource}
+          onAutoEnrichCountry={handleAutoEnrichCountry}
           onScanNow={handleScanPlatform}
-          onCreateRdBriefFromCalc={(payload) => handleGenerateRdBrief(payload.track, payload)}
           onOpenBriefModal={(code) => {
             setBriefCountryOverride(code);
             setHasOpenedBrief(true);
@@ -685,31 +735,26 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
         />
       )}
 
-      {activeImporter && (
+      {/* Nested Secondary Importer Drawer (540px, z-[120]/[121]) — Closes independently without closing Country Drawer */}
+      {hasOpenedImporter && (
         <ImporterDetailDrawer
+          isOpen={Boolean(activeImporter)}
           importer={activeImporter}
-          countryConfig={drawerCountryConfig}
-          referenceProduct={referenceProduct}
-          defaultShelfPriceThb={snapshot.priceFitSummary.medianShelfThb}
+          countryName={activeImporterCountryName}
           searchApiConfigured={
             snapshot.apiStatus.searchApi.configured ||
             snapshot.apiStatus.hasHunterKey ||
             snapshot.apiStatus.hasApolloKey ||
             snapshot.apiStatus.googlePlaces.configured
           }
-          backCountryName={activeCountryDrawer?.countryName || null}
-          onBackToCountry={
-            activeCountryDrawer ? () => setSelectedImporterId(null) : undefined
+          queuedPrompt={
+            activeImporter ? queuedPromptsByImporterId[activeImporter.id] ?? null : null
           }
-          onClose={() => {
-            setSelectedImporterId(null);
-            setSelectedCountryDrawerCode(null);
-          }}
-          onQualify={handleQualifyImporter}
+          onClose={() => setSelectedImporterId(null)}
           onEnrich={handleEnrichImporter}
           onAnalyze={handleAnalyzeImporter}
           onPushToCrm={handlePushToCrm}
-          onCreateRdBriefFromCalc={(payload) => handleGenerateRdBrief(payload.track, payload)}
+          onQueueDeepResearch={handleQueueDeepResearch}
         />
       )}
 
@@ -744,6 +789,7 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
             if (!foundInSnapshot && filters.countries.length > 0) {
               applyFilters({ ...filters, countries: [] });
             }
+            setHasOpenedImporter(true);
             setSelectedImporterId(entityId);
           }}
           onReviewed={async () => {

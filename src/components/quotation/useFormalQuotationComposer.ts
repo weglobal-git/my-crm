@@ -662,15 +662,16 @@ export function useFormalQuotationComposer({
   const [isLoadingFgCatalog, setIsLoadingFgCatalog] = useState(false);
   const catalogFetchedRef = useRef(false);
 
-  // Lazy-load full FG catalog when picker opens and parent did not supply allProducts
+  // Always lazy-load the full unfiltered Master FG catalog (ON + OFF) when picker opens,
+  // regardless of whether the parent /product page passed a filtered/tab-scoped subset.
   useEffect(() => {
-    if (!fgPickerState.open || allProducts.length > 0 || catalogFetchedRef.current) {
+    if (!fgPickerState.open || catalogFetchedRef.current) {
       return;
     }
     let mounted = true;
     catalogFetchedRef.current = true;
     setIsLoadingFgCatalog(true);
-    getProductsWithFilters({ status: "AVAILABLE", pageSize: 300 })
+    getProductsWithFilters({ status: "ALL", pageSize: 1000 })
       .then((res) => {
         if (mounted && res?.products) {
           setFetchedCatalogProducts(res.products);
@@ -686,7 +687,7 @@ export function useFormalQuotationComposer({
     return () => {
       mounted = false;
     };
-  }, [fgPickerState.open, allProducts.length]);
+  }, [fgPickerState.open]);
 
   const availableFgProducts = useMemo(() => {
     const map = new Map<string, ProductListItemDTO>();
@@ -1023,12 +1024,12 @@ export function useFormalQuotationComposer({
         revision: "",
       };
 
-      const { inStockVariants, primaryVariant, formulaList } =
+      const { allVariants, selectableVariants, primaryVariant, formulaList } =
         resolveCatalogPrintProductVariants(fallbackSp, dp);
 
       const chosenVariant =
         row.selectedVariantId
-          ? inStockVariants.find((v) => v.id === row.selectedVariantId) || primaryVariant
+          ? allVariants.find((v) => v.id === row.selectedVariantId) || primaryVariant
           : primaryVariant;
 
       const resolvedFormulaName = chosenVariant?.formula?.trim() || null;
@@ -1193,7 +1194,7 @@ export function useFormalQuotationComposer({
         imageUrl,
         websiteUrl,
         formulas: selectedFormulaName ? [selectedFormulaName] : formulaList,
-        availableVariants: inStockVariants,
+        availableVariants: allVariants.length > 0 ? allVariants : selectableVariants,
         hsCode,
         cartonQty,
         netWeight,

@@ -28,6 +28,8 @@ import {
   doesEmailMatchRootDomain,
   extractRegistrableDomain,
   extractThaiBrandsFromText,
+  geocodeExportEntity,
+  isCoordinateWithinCountry,
   isEvidenceStale,
   isFreeEmailDomain,
   isLocationStrictlyInCountry,
@@ -48,6 +50,8 @@ import {
   runAllFreeGovSyncs,
   upsertEntityContact,
   type FieldProvenanceMap,
+  type GeocodeEntityInput,
+  type GeocodeResult,
 } from "../src/lib/plan/core";
 
 export const AGENT_TMP_DIR = path.resolve(process.cwd(), ".export-agent-tmp");
@@ -121,15 +125,19 @@ const GENERIC_CONTENT_TOKENS = new Set([
   "for",
 ]);
 
+export const PRIORITY_RESEARCH_QUEUE_CUTOFF = new Date("1971-01-01T00:00:00.000Z");
+
 export type AgentJobType =
   | "brand_importer_discovery"
   | "website_deep_audit"
-  | "contact_catalog_verify";
+  | "contact_catalog_verify"
+  | "deep_company_research";
 
 const JOB_TO_RESEARCH_TYPE: Record<AgentJobType, string> = {
   brand_importer_discovery: "BRAND_IMPORTER_LOOKUP",
   website_deep_audit: "WEBSITE_DEEP_AUDIT",
   contact_catalog_verify: "CONTACT_CATALOG_VERIFY",
+  deep_company_research: "DEEP_COMPANY_RESEARCH",
 };
 
 // ============================================================================
@@ -1312,11 +1320,24 @@ export async function claimAgentWork(
           entityRole: true,
           qualifiedAt: true,
           baseFitScore: true,
+          nextResearchAfter: true,
         },
+        orderBy: [
+          { nextResearchAfter: { sort: "asc", nulls: "last" } },
+          { baseFitScore: "desc" },
+        ],
         take: 150,
       });
 
       candidates.sort((a, b) => {
+        const nextA = a.nextResearchAfter
+          ? a.nextResearchAfter.getTime()
+          : Number.POSITIVE_INFINITY;
+        const nextB = b.nextResearchAfter
+          ? b.nextResearchAfter.getTime()
+          : Number.POSITIVE_INFINITY;
+        if (nextA !== nextB) return nextA - nextB;
+
         const provA = a.verificationStatus === "VERIFIED_GOV" || a.verificationStatus === "VERIFIED_BL" ? 0 : 1;
         const provB = b.verificationStatus === "VERIFIED_GOV" || b.verificationStatus === "VERIFIED_BL" ? 0 : 1;
         if (provA !== provB) return provA - provB;
@@ -1389,8 +1410,12 @@ export async function claimAgentWork(
           rootDomain: true,
           verificationStatus: true,
           baseFitScore: true,
+          nextResearchAfter: true,
         },
-        orderBy: [{ baseFitScore: "desc" }],
+        orderBy: [
+          { nextResearchAfter: { sort: "asc", nulls: "last" } },
+          { baseFitScore: "desc" },
+        ],
         take: 150,
       });
 
@@ -1407,6 +1432,48 @@ export async function claimAgentWork(
 
         items.push({
           itemKey: `contact:${ent.id}`,
+          cacheEntryId: lease.cacheEntryId,
+          lockToken: lease.lockToken,
+          countryCode: ent.countryCode,
+          entityId: ent.id,
+          canonicalName: ent.canonicalName,
+          website: ent.website,
+          rootDomain: ent.rootDomain,
+          verificationStatus: ent.verificationStatus,
+        });
+      }
+    } else if (args.jobType === "deep_company_research") {
+      const candidates = await prisma.exportEntity.findMany({
+        where: {
+          status: "ACTIVE",
+          verificationStatus: { not: "REJECTED" },
+          nextResearchAfter: { lte: PRIORITY_RESEARCH_QUEUE_CUTOFF },
+          ...(countryFilter ? { countryCode: countryFilter } : {}),
+        },
+        select: {
+          id: true,
+          countryCode: true,
+          canonicalName: true,
+          website: true,
+          rootDomain: true,
+          verificationStatus: true,
+        },
+        orderBy: [{ updatedAt: "desc" }],
+        take: 100,
+      });
+
+      for (const ent of candidates) {
+        if (items.length >= limit) break;
+        const lease = await acquireItemLease(prisma, {
+          provider,
+          endpointKey: args.jobType,
+          canonicalParams: { entityId: ent.id },
+          leaseMinutes: 15,
+        });
+        if (!lease.acquired || !lease.cacheEntryId || !lease.lockToken) continue;
+
+        items.push({
+          itemKey: `deep:${ent.id}`,
           cacheEntryId: lease.cacheEntryId,
           lockToken: lease.lockToken,
           countryCode: ent.countryCode,
@@ -1502,7 +1569,12 @@ const IngestItemSchema = z.object({
 
 export const IngestPayloadSchema = z.object({
   runId: z.string().trim().min(1).max(128),
-  jobType: z.enum(["brand_importer_discovery", "website_deep_audit", "contact_catalog_verify"]),
+  jobType: z.enum([
+    "brand_importer_discovery",
+    "website_deep_audit",
+    "contact_catalog_verify",
+    "deep_company_research",
+  ]),
   jobMutexLockToken: z.string().trim().min(1).max(128).nullable().optional(),
   modelUsed: z.string().trim().min(1).max(120).default("antigravity-ultra-local"),
   items: z.array(IngestItemSchema).max(25),
@@ -1553,6 +1625,7 @@ export async function ingestResearchPayload(
   rawPayload: unknown,
   deps?: {
     verifyCitationUrl?: CitationVerifierFn;
+    geocodeEntity?: (input: GeocodeEntityInput) => Promise<GeocodeResult | null>;
     provider?: string;
     now?: Date;
   }
@@ -1560,6 +1633,9 @@ export async function ingestResearchPayload(
   // Layer 1: Strict Zod v4 schema validation
   const payload = IngestPayloadSchema.parse(rawPayload);
   const verifyCitation = deps?.verifyCitationUrl ?? verifyCitationLive;
+  const geocodeEntity =
+    deps?.geocodeEntity ??
+    ((input: GeocodeEntityInput) => geocodeExportEntity(input, { timeoutMs: 6000 }));
   const provider = deps?.provider ?? DEFAULT_JOB_MUTEX_PROVIDER;
   const now = deps?.now ?? new Date();
   const researchType = JOB_TO_RESEARCH_TYPE[payload.jobType];
@@ -1677,13 +1753,29 @@ export async function ingestResearchPayload(
       continue;
     }
 
-    // Resolve existing entity if entityId provided (audit/contact job)
+    // Resolve existing entity if entityId provided (audit/contact/deep-research job)
     const resolvedExistingEntityId = item.entityId
       ? await resolveActiveEntityId(prisma, item.entityId)
       : null;
     const existingEntity = resolvedExistingEntityId
       ? await prisma.exportEntity.findUnique({ where: { id: resolvedExistingEntityId } })
       : null;
+
+    // Clear priority-queue sentinel (nextResearchAfter <= 1971-01-01) after a terminal outcome commits
+    const clearPriorityQueueIfQueued = async (cooldownMs: number) => {
+      if (
+        existingEntity?.nextResearchAfter &&
+        existingEntity.nextResearchAfter.getTime() <= PRIORITY_RESEARCH_QUEUE_CUTOFF.getTime()
+      ) {
+        await prisma.exportEntity.update({
+          where: { id: existingEntity.id },
+          data: {
+            nextResearchAfter: new Date(now.getTime() + cooldownMs),
+            lastResearchRunId: payload.runId,
+          },
+        });
+      }
+    };
 
     // Explicit blockedCaptcha (clean REJECTED with BLOCKED_CAPTCHA — never bypass!)
     if (item.blockedCaptcha) {
@@ -1709,6 +1801,7 @@ export async function ingestResearchPayload(
         });
         continue;
       }
+      await clearPriorityQueueIfQueued(API_CACHE_TTL_MS.EMPTY);
       const art = await prisma.exportResearchArtifact.create({
         data: {
           entityId: existingEntity?.id ?? null,
@@ -1769,6 +1862,7 @@ export async function ingestResearchPayload(
         });
         continue;
       }
+      await clearPriorityQueueIfQueued(API_CACHE_TTL_MS.EMPTY);
       const art = await prisma.exportResearchArtifact.create({
         data: {
           entityId: existingEntity?.id ?? null,
@@ -1829,6 +1923,7 @@ export async function ingestResearchPayload(
         });
         continue;
       }
+      await clearPriorityQueueIfQueued(API_CACHE_TTL_MS.EMPTY);
 
       // On MNC_OR_NOISE_REJECTED for an existing entity, downgrade commercial fit/role (respecting lockedFields)
       // so giant MNCs never stay at factoryFit=HIGH / top-lead score 85–100.
@@ -1947,6 +2042,7 @@ export async function ingestResearchPayload(
         });
         continue;
       }
+      await clearPriorityQueueIfQueued(API_CACHE_TTL_MS.EMPTY);
 
       // ZERO writes to ExportEntity or ExportCountryBrandEntity!
       const art = await prisma.exportResearchArtifact.create({
@@ -2274,6 +2370,7 @@ export async function ingestResearchPayload(
             });
             continue;
           }
+          await clearPriorityQueueIfQueued(API_CACHE_TTL_MS.REJECTED);
 
           const rejArt = await prisma.exportResearchArtifact.create({
             data: {
@@ -2489,6 +2586,41 @@ export async function ingestResearchPayload(
           lastResearchRunId: payload.runId,
         },
       });
+    }
+
+    // Lightweight real-address geocoding for newly accepted entities that have an address and no coordinates yet
+    try {
+      const geoTarget = await prisma.exportEntity.findUnique({
+        where: { id: finalEntityId },
+        select: {
+          countryCode: true,
+          canonicalName: true,
+          address: true,
+          city: true,
+          latitude: true,
+        },
+      });
+      if (geoTarget && geoTarget.latitude === null && geoTarget.address?.trim()) {
+        const geoHit = await geocodeEntity({
+          countryCode: geoTarget.countryCode,
+          companyName: geoTarget.canonicalName,
+          address: geoTarget.address,
+          city: geoTarget.city,
+        });
+        if (geoHit && isCoordinateWithinCountry(geoTarget.countryCode, geoHit.latitude, geoHit.longitude)) {
+          await prisma.exportEntity.updateMany({
+            where: { id: finalEntityId, latitude: null },
+            data: {
+              latitude: geoHit.latitude,
+              longitude: geoHit.longitude,
+              geocodeSource: geoHit.geocodeSource,
+              geocodedAt: now,
+            },
+          });
+        }
+      }
+    } catch {
+      // Non-fatal: never block ingest persistence if external geocoder times out or returns empty
     }
 
     // Create quarantined ExportResearchArtifact (PENDING_REVIEW, costUsd = 0)
@@ -2771,10 +2903,11 @@ async function runCli(): Promise<void> {
       if (
         jobRaw !== "brand_importer_discovery" &&
         jobRaw !== "website_deep_audit" &&
-        jobRaw !== "contact_catalog_verify"
+        jobRaw !== "contact_catalog_verify" &&
+        jobRaw !== "deep_company_research"
       ) {
         console.error(
-          "Usage: export-agent-job.ts claim --job brand_importer_discovery|website_deep_audit|contact_catalog_verify [--limit 5] [--country XX]"
+          "Usage: export-agent-job.ts claim --job brand_importer_discovery|website_deep_audit|contact_catalog_verify|deep_company_research [--limit 5] [--country XX]"
         );
         process.exit(1);
       }

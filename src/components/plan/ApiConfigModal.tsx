@@ -92,8 +92,8 @@ export function ApiConfigModal({
       const data = (await res.json()) as ApiConfigResponse;
       if (!res.ok) {
         toast({
-          title: "ไม่สามารถโหลดการตั้งค่า API",
-          description: data.error || "Failed to load API config",
+          title: "Unable to Load API Settings",
+          description: data.error || "Failed to load API configuration.",
           type: "error",
         });
         return;
@@ -102,8 +102,8 @@ export function ApiConfigModal({
       setMonthlyUsage(data.monthlyUsage);
     } catch {
       toast({
-        title: "โหลดข้อมูลไม่สำเร็จ",
-        description: "เกิดข้อผิดพลาดขณะเชื่อมต่อ /api/plan/config",
+        title: "Failed to Load Data",
+        description: "An error occurred while connecting to /api/plan/config.",
         type: "error",
       });
     } finally {
@@ -120,8 +120,8 @@ export function ApiConfigModal({
         if (cancelled) return;
         if (!res.ok) {
           toast({
-            title: "ไม่สามารถโหลดการตั้งค่า API",
-            description: data.error || "Failed to load API config",
+            title: "Unable to Load API Settings",
+            description: data.error || "Failed to load API configuration.",
             type: "error",
           });
           return;
@@ -132,8 +132,8 @@ export function ApiConfigModal({
       .catch(() => {
         if (!cancelled) {
           toast({
-            title: "โหลดข้อมูลไม่สำเร็จ",
-            description: "เกิดข้อผิดพลาดขณะเชื่อมต่อ /api/plan/config",
+            title: "Failed to Load Data",
+            description: "An error occurred while connecting to /api/plan/config.",
             type: "error",
           });
         }
@@ -149,8 +149,8 @@ export function ApiConfigModal({
     const trimmedApollo = apolloInput.trim();
     if (!trimmedHunter && !trimmedApollo) {
       toast({
-        title: "กรุณาระบุ API Key",
-        description: "ใส่ Hunter.io หรือ Apollo.io API Key ก่อนกดบันทึก",
+        title: "API Key Required",
+        description: "Enter a Hunter.io or Apollo.io API key before saving.",
         type: "warning",
       });
       return;
@@ -170,8 +170,8 @@ export function ApiConfigModal({
       const data = (await res.json()) as ApiConfigResponse;
       if (!res.ok) {
         toast({
-          title: "บันทึก API Key ไม่สำเร็จ",
-          description: data.error || "Invalid key",
+          title: "Failed to Save API Key",
+          description: data.error || "Invalid API key.",
           type: "error",
         });
         return;
@@ -181,8 +181,8 @@ export function ApiConfigModal({
       setHunterInput("");
       setApolloInput("");
       toast({
-        title: "บันทึก API Key เรียบร้อย",
-        description: "เข้ารหัสเก็บในระบบแล้ว (ไม่แสดงคีย์จริงบนหน้าเว็บ)",
+        title: "API Key Saved",
+        description: "Encrypted and stored securely (raw keys are never exposed in the UI).",
         type: "success",
       });
       await onConfigUpdated?.();
@@ -204,8 +204,8 @@ export function ApiConfigModal({
       const data = (await res.json()) as ApiConfigResponse;
       if (!res.ok) {
         toast({
-          title: "ลบ API Key ไม่สำเร็จ",
-          description: data.error || "Error",
+          title: "Failed to Clear API Key",
+          description: data.error || "Unable to remove API key.",
           type: "error",
         });
         return;
@@ -213,8 +213,8 @@ export function ApiConfigModal({
       setConfig(data.config);
       setMonthlyUsage(data.monthlyUsage);
       toast({
-        title: target === "hunter" ? "ลบ Hunter.io Key แล้ว" : "ลบ Apollo.io Key แล้ว",
-        description: "หากมีค่าใน .env ระบบจะใช้ค่าจาก .env แทนอัตโนมัติ",
+        title: target === "hunter" ? "Hunter.io Key Cleared" : "Apollo.io Key Cleared",
+        description: "If configured in .env, the server will automatically fall back to it.",
         type: "success",
       });
       await onConfigUpdated?.();
@@ -247,7 +247,7 @@ export function ApiConfigModal({
           <div>
             <h3 className="text-sm font-bold text-slate-100">Export Plan API &amp; Usage</h3>
             <p className="text-xs text-slate-400 font-normal">
-              จัดการคีย์เสริมหา Decision Makers และดูสรุปการใช้งานรายเดือน
+              Manage enrichment keys for finding decision makers and monitor monthly API usage
             </p>
           </div>
         </div>
@@ -378,7 +378,7 @@ export function ApiConfigModal({
                   Hunter.io API Key (Free 50/mo)
                 </label>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  ค้นหาอีเมลองค์กรและยืนยันผู้รับแบบ 90-day cache (ใช้ฟรีได้ 50 ค้นหา/เดือน)
+                  Find and verify corporate email addresses with 90-day caching (50 free searches/month)
                 </p>
               </div>
               <div className="flex items-center gap-1.5">
@@ -393,7 +393,7 @@ export function ApiConfigModal({
                     disabled={isSaving}
                     onClick={() => void handleClearKey("hunter")}
                     className="p-1 rounded-lg bg-red-900/30 text-red-400 border border-red-900/50 hover:bg-red-900/50 cursor-pointer disabled:opacity-40"
-                    title="ลบคีย์ที่บันทึกไว้ในระบบ"
+                    title="Remove saved key"
                     aria-label="Clear saved Hunter.io API key"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -446,7 +446,7 @@ export function ApiConfigModal({
                   Apollo.io API Key (Optional 1-mo Blitz)
                 </label>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  ค้นหารายชื่อ Import / Purchasing / Category Manager และ MD/CEO แบบ 180-day cache
+                  Find Import, Purchasing, and Category Managers as well as MD/CEO contacts with 180-day caching
                 </p>
               </div>
               <div className="flex items-center gap-1.5">
@@ -461,7 +461,7 @@ export function ApiConfigModal({
                     disabled={isSaving}
                     onClick={() => void handleClearKey("apollo")}
                     className="p-1 rounded-lg bg-red-900/30 text-red-400 border border-red-900/50 hover:bg-red-900/50 cursor-pointer disabled:opacity-40"
-                    title="ลบคีย์ที่บันทึกไว้ในระบบ"
+                    title="Remove saved key"
                     aria-label="Clear saved Apollo.io API key"
                   >
                     <Trash2 className="w-3.5 h-3.5" />

@@ -94,7 +94,7 @@ interface AiReviewQueueDrawerProps {
 
 const SOURCE_CHANNEL_META: Record<string, { label: string; cls: string }> = {
   LOCAL_ANTIGRAVITY_CRON: {
-    label: "Local Cron $0",
+    label: "Local AI Cron ($0)",
     cls: "bg-[#242D16] border-[#688523]/70 text-[#C7F33C]",
   },
   WEB_GEMINI_API: {
@@ -103,7 +103,7 @@ const SOURCE_CHANNEL_META: Record<string, { label: string; cls: string }> = {
   },
   MANUAL: {
     label: "Manual",
-    cls: "bg-[#3A3B3C] border-[#4E4F50] text-slate-300",
+    cls: "bg-[#252728] border-[#4E4F50] text-slate-300",
   },
 };
 
@@ -111,6 +111,7 @@ const RESEARCH_TYPE_LABELS: Record<string, string> = {
   BRAND_IMPORTER_LOOKUP: "Brand → Importer",
   WEBSITE_DEEP_AUDIT: "Website Audit",
   CONTACT_CATALOG_VERIFY: "Contact Verify",
+  DEEP_COMPANY_RESEARCH: "Deep Research",
   COMPETITOR_MAP: "Competitor Map",
   REGULATORY_CHECK: "Regulatory",
 };
@@ -118,7 +119,7 @@ const RESEARCH_TYPE_LABELS: Record<string, string> = {
 function fmtShortDate(iso: string | null): string {
   if (!iso) return "";
   try {
-    return new Date(iso).toLocaleDateString("th-TH", {
+    return new Date(iso).toLocaleDateString("en-US", {
       day: "2-digit",
       month: "short",
       year: "2-digit",
@@ -185,7 +186,7 @@ export function AiReviewQueueDrawer({
           setLoadedState({
             key: fetchKey,
             data: null,
-            error: json.error || "ไม่สามารถโหลด AI Review Queue ได้",
+            error: json.error || "Unable to load AI Review Queue.",
           });
           return;
         }
@@ -196,7 +197,7 @@ export function AiReviewQueueDrawer({
           setLoadedState({
             key: fetchKey,
             data: null,
-            error: "เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์",
+            error: "Failed to connect to the server.",
           });
         }
       });
@@ -254,21 +255,21 @@ export function AiReviewQueueDrawer({
       };
       if (!res.ok) {
         toast({
-          title: action === "approve" ? "อนุมัติไม่สำเร็จ" : "ปฏิเสธไม่สำเร็จ",
-          description: json.error || "กรุณาลองใหม่อีกครั้ง",
+          title: action === "approve" ? "Approval Failed" : "Rejection Failed",
+          description: json.error || "Please try again.",
           type: "error",
         });
         return;
       }
 
       toast({
-        title: action === "approve" ? "อนุมัติรายการแล้ว" : "ปฏิเสธรายการแล้ว",
+        title: action === "approve" ? "Item Approved" : "Item Rejected",
         description:
           action === "approve"
             ? json.promotedEntity
-              ? "ปลดล็อกข้อมูลและยืนยันบริษัทเป็น HUMAN_VERIFIED แล้ว"
-              : "ปลดล็อกข้อมูลผู้นำเข้าขึ้นแสดงบน /plan แล้ว"
-            : "บันทึก Negative Cache 180 วันเพื่อไม่ให้ AI เสนอซ้ำ",
+              ? "Unlocked importer evidence and marked company as Human Verified."
+              : "Unlocked importer evidence on /plan."
+            : "Saved to 180-day negative cache so AI will not re-suggest this match.",
         type: "success",
       });
 
@@ -299,7 +300,7 @@ export function AiReviewQueueDrawer({
               AI Review Queue
             </h3>
             <p className="text-xs text-slate-400 truncate mt-0.5 font-normal tabular-nums">
-              ตรวจรับหลักฐานจาก Local Antigravity Cron ($0) และ Web AI ก่อนแสดงบน /plan
+              Review evidence from Local AI Cron ($0) and Web AI before publishing to /plan
             </p>
           </div>
         </div>
@@ -311,9 +312,9 @@ export function AiReviewQueueDrawer({
               <div className="flex items-center gap-1 bg-[#1E1F21] p-0.5 rounded-full">
                 {(
                   [
-                    { id: "PENDING_REVIEW", label: "รอตรวจ", count: totalPending },
-                    { id: "APPROVED", label: "อนุมัติแล้ว", count: totalApproved },
-                    { id: "REJECTED", label: "ปฏิเสธแล้ว", count: totalRejected },
+                    { id: "PENDING_REVIEW", label: "Pending", count: totalPending },
+                    { id: "APPROVED", label: "Approved", count: totalApproved },
+                    { id: "REJECTED", label: "Rejected", count: totalRejected },
                   ] as const
                 ).map((tab) => (
                   <button
@@ -341,12 +342,12 @@ export function AiReviewQueueDrawer({
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors cursor-pointer ${
                     promoteEntityOnApprove
                       ? "bg-emerald-950/60 border-emerald-500/50 text-emerald-300"
-                      : "bg-[#252728] border-[#3A3B3C] text-slate-400 hover:text-slate-200"
+                      : "bg-[#252728] border-[#4E4F50] text-slate-400 hover:text-slate-200"
                   }`}
-                  title="เมื่อกดอนุมัติ ให้เลื่อนสถานะบริษัทที่เป็น UNVERIFIED_AI เป็น HUMAN_VERIFIED และ PROVEN_WEB ด้วย"
+                  title="When approving, also promote UNVERIFIED_AI companies to Human Verified and Proven Web"
                 >
                   <ShieldCheck className="w-3 h-3 shrink-0" />
-                  <span>ยืนยันบริษัทด้วย</span>
+                  <span>Also mark company as Human Verified</span>
                 </button>
               )}
             </div>
@@ -354,7 +355,7 @@ export function AiReviewQueueDrawer({
           actions={[
             {
               id: "refresh-queue",
-              label: "รีเฟรช",
+              label: "Refresh",
               icon: isLoading ? Loader2 : RefreshCw,
               onClick: () => setReloadTick((n) => n + 1),
               disabled: isLoading,
@@ -375,20 +376,20 @@ export function AiReviewQueueDrawer({
         {isLoading && !data ? (
           <div className="py-16 flex flex-col items-center justify-center gap-2 text-slate-400">
             <Loader2 className="w-6 h-6 animate-spin text-[#C7F33C]" />
-            <span className="text-xs">กำลังโหลดรายการตรวจสอบ...</span>
+            <span className="text-xs">Loading review queue...</span>
           </div>
         ) : totalVisibleCards === 0 ? (
-          <div className="py-14 text-center space-y-2 rounded-xl bg-[#1E1F21]/60 border border-[#3A3B3C] p-6">
+          <div className="py-14 text-center space-y-2 rounded-xl bg-[#3A3B3C]/50 border border-[#4E4F50] p-6">
             <Sparkles className="w-8 h-8 text-slate-600 mx-auto" />
             <p className="text-xs font-semibold text-slate-300">
               {statusFilter === "PENDING_REVIEW"
-                ? "ไม่มีรายการ AI รอตรวจสอบในขณะนี้"
+                ? "No pending AI review items right now"
                 : statusFilter === "APPROVED"
-                  ? "ยังไม่มีรายการที่อนุมัติ"
-                  : "ยังไม่มีรายการที่ปฏิเสธ"}
+                  ? "No approved items yet"
+                  : "No rejected items yet"}
             </p>
             <p className="text-[11px] text-slate-500">
-              ข้อมูลจาก Local Antigravity Cron ($0) และ Web AI จะถูกกักกันไว้ที่นี่เพื่อรอการอนุมัติ 1 คลิก
+              Evidence from Local AI Cron ($0) and Web AI is held here for 1-click approval before appearing on /plan.
             </p>
           </div>
         ) : (
@@ -404,7 +405,7 @@ export function AiReviewQueueDrawer({
               return (
                 <div
                   key={`art-${artifact.id}`}
-                  className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-3.5 space-y-2.5"
+                  className="rounded-xl bg-[#3A3B3C] border border-[#4E4F50] p-3.5 space-y-2.5"
                 >
                   {/* Top Badges Row */}
                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -417,7 +418,7 @@ export function AiReviewQueueDrawer({
                       >
                         {chMeta.label}
                       </span>
-                      <span className="px-2 py-0.5 rounded bg-[#252728] border border-[#3A3B3C] text-[10px] text-slate-300">
+                      <span className="px-2 py-0.5 rounded bg-[#252728] border border-[#4E4F50] text-[10px] text-slate-300">
                         {RESEARCH_TYPE_LABELS[artifact.researchType] || artifact.researchType}
                       </span>
                       {artifact.brandQuery && (
@@ -425,8 +426,13 @@ export function AiReviewQueueDrawer({
                           {artifact.brandQuery}
                         </span>
                       )}
+                      {artifact.isStale && (
+                        <span className="px-2 py-0.5 rounded bg-amber-950/60 border border-amber-500/40 text-[10px] font-semibold text-amber-300">
+                          Stale (&gt;24m)
+                        </span>
+                      )}
                     </div>
-                    <span className="text-[10px] text-slate-500 tabular-nums">
+                    <span className="text-[10px] text-slate-400 tabular-nums">
                       {fmtShortDate(artifact.createdAt)}
                     </span>
                   </div>
@@ -438,7 +444,7 @@ export function AiReviewQueueDrawer({
                         type="button"
                         onClick={() => onSelectEntity(artifact.entity!.id)}
                         className="inline-flex items-center gap-1.5 text-left text-[13px] font-semibold text-slate-100 hover:text-[#C7F33C] transition-colors cursor-pointer min-w-0"
-                        title="คลิกเพื่อเปิดรายละเอียดบริษัท"
+                        title="Click to open company details"
                       >
                         <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         <span className="truncate">{artifact.entity.canonicalName}</span>
@@ -455,13 +461,13 @@ export function AiReviewQueueDrawer({
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                       <span>
                         {artifact.isStale
-                          ? `หลักฐานเก่ากว่า 24 เดือน (${artifact.evidencePublishedAt}) — ควรตรวจสอบว่ายังเป็นตัวแทนปัจจุบันหรือไม่`
-                          : "แหล่งอ้างอิงภายนอกไม่ระบุวันที่เผยแพร่ (จำกัดความเชื่อมั่น ≤50%)"}
+                          ? `Stale (>24m) — Evidence dated ${artifact.evidencePublishedAt}; verify whether this distributor is still active.`
+                          : "Undated third-party source (confidence capped at ≤50%)."}
                       </span>
                     </div>
                   )}
 
-                  {/* Summary (Thai) */}
+                  {/* Research Summary */}
                   <p className="text-xs text-slate-200 leading-relaxed">{artifact.summaryTh}</p>
 
                   {/* Attached Pending Brand Links */}
@@ -492,7 +498,7 @@ export function AiReviewQueueDrawer({
                             href={safeUrl}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#252728] border border-[#3A3B3C] hover:border-[#C7F33C] text-[10px] text-slate-300 hover:text-[#C7F33C] transition-colors max-w-[240px]"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#252728] border border-[#4E4F50] hover:border-[#C7F33C] text-[10px] text-slate-300 hover:text-[#C7F33C] transition-colors max-w-[240px]"
                             title={safeUrl}
                           >
                             <ExternalLink className="w-2.5 h-2.5 shrink-0" />
@@ -501,7 +507,7 @@ export function AiReviewQueueDrawer({
                         );
                       })}
                       {artifact.evidencePublishedAt && !artifact.isStale && (
-                        <span className="inline-flex items-center gap-1 text-[10px] text-slate-500 tabular-nums">
+                        <span className="inline-flex items-center gap-1 text-[10px] text-slate-400 tabular-nums">
                           <Clock className="w-2.5 h-2.5" />
                           <span>{artifact.evidencePublishedAt}</span>
                         </span>
@@ -511,7 +517,7 @@ export function AiReviewQueueDrawer({
 
                   {/* Action Footer */}
                   {artifact.reviewStatus === "PENDING_REVIEW" ? (
-                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#2E3032]">
+                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#4E4F50]">
                       <button
                         type="button"
                         disabled={isBusy}
@@ -523,7 +529,7 @@ export function AiReviewQueueDrawer({
                         ) : (
                           <X className="w-3.5 h-3.5" />
                         )}
-                        <span>ปฏิเสธ</span>
+                        <span>Reject</span>
                       </button>
                       <button
                         type="button"
@@ -536,11 +542,11 @@ export function AiReviewQueueDrawer({
                         ) : (
                           <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                         )}
-                        <span>อนุมัติ</span>
+                        <span>Approve</span>
                       </button>
                     </div>
                   ) : (
-                    <div className="flex items-center justify-between pt-1.5 border-t border-[#2E3032] text-[10px] text-slate-400">
+                    <div className="flex items-center justify-between pt-1.5 border-t border-[#4E4F50] text-[10px] text-slate-400">
                       <span
                         className={
                           artifact.reviewStatus === "APPROVED"
@@ -548,7 +554,7 @@ export function AiReviewQueueDrawer({
                             : "text-rose-400 font-semibold"
                         }
                       >
-                        {artifact.reviewStatus === "APPROVED" ? "อนุมัติแล้ว" : "ปฏิเสธแล้ว"}
+                        {artifact.reviewStatus === "APPROVED" ? "Approved" : "Rejected"}
                         {artifact.rejectionReason ? ` · ${artifact.rejectionReason}` : ""}
                       </span>
                       {artifact.reviewedAt && (
@@ -569,7 +575,7 @@ export function AiReviewQueueDrawer({
               return (
                 <div
                   key={`bl-${bl.id}`}
-                  className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-3.5 space-y-2.5"
+                  className="rounded-xl bg-[#3A3B3C] border border-[#4E4F50] p-3.5 space-y-2.5"
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -582,11 +588,16 @@ export function AiReviewQueueDrawer({
                       <span className="px-2 py-0.5 rounded bg-emerald-950/50 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300">
                         {bl.displayBrand || bl.normalizedBrand}
                       </span>
+                      {bl.isStale && (
+                        <span className="px-2 py-0.5 rounded bg-amber-950/60 border border-amber-500/40 text-[10px] font-semibold text-amber-300">
+                          Stale (&gt;24m)
+                        </span>
+                      )}
                       <span className="text-[10px] text-slate-400 tabular-nums">
                         {bl.confidenceScore}%
                       </span>
                     </div>
-                    <span className="text-[10px] text-slate-500 tabular-nums">
+                    <span className="text-[10px] text-slate-400 tabular-nums">
                       {fmtShortDate(bl.updatedAt)}
                     </span>
                   </div>
@@ -596,6 +607,7 @@ export function AiReviewQueueDrawer({
                       type="button"
                       onClick={() => onSelectEntity(bl.entity.id)}
                       className="inline-flex items-center gap-1.5 text-left text-[13px] font-semibold text-slate-100 hover:text-[#C7F33C] transition-colors cursor-pointer min-w-0"
+                      title="Click to open company details"
                     >
                       <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                       <span className="truncate">{bl.entity.canonicalName}</span>
@@ -609,7 +621,7 @@ export function AiReviewQueueDrawer({
                     <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-950/50 border border-amber-500/40 text-[11px] text-amber-300">
                       <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                       <span>
-                        หลักฐานแบรนด์เก่ากว่า 24 เดือน ({bl.latestEvidenceDate})
+                        Stale (&gt;24m) — Brand evidence dated {bl.latestEvidenceDate}
                       </span>
                     </div>
                   )}
@@ -631,7 +643,7 @@ export function AiReviewQueueDrawer({
                   })()}
 
                   {bl.reviewStatus === "PENDING_REVIEW" ? (
-                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#2E3032]">
+                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#4E4F50]">
                       <button
                         type="button"
                         disabled={isBusy}
@@ -643,7 +655,7 @@ export function AiReviewQueueDrawer({
                         ) : (
                           <X className="w-3.5 h-3.5" />
                         )}
-                        <span>ปฏิเสธ</span>
+                        <span>Reject</span>
                       </button>
                       <button
                         type="button"
@@ -656,11 +668,11 @@ export function AiReviewQueueDrawer({
                         ) : (
                           <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                         )}
-                        <span>อนุมัติ</span>
+                        <span>Approve</span>
                       </button>
                     </div>
                   ) : (
-                    <div className="flex items-center justify-between pt-1.5 border-t border-[#2E3032] text-[10px] text-slate-400">
+                    <div className="flex items-center justify-between pt-1.5 border-t border-[#4E4F50] text-[10px] text-slate-400">
                       <span
                         className={
                           bl.reviewStatus === "APPROVED"
@@ -668,7 +680,7 @@ export function AiReviewQueueDrawer({
                             : "text-rose-400 font-semibold"
                         }
                       >
-                        {bl.reviewStatus === "APPROVED" ? "อนุมัติแล้ว" : "ปฏิเสธแล้ว"}
+                        {bl.reviewStatus === "APPROVED" ? "Approved" : "Rejected"}
                       </span>
                       <span className="tabular-nums">{fmtShortDate(bl.updatedAt)}</span>
                     </div>

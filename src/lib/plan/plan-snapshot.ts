@@ -21,6 +21,7 @@ import {
   isLocationStrictlyInCountry as isLegacyLocationStrictlyInCountry,
   isNonTargetMncOrNoise as isLegacyNonTargetMncOrNoise,
 } from "./importer-connectors";
+import { computeRequestHash } from "./core/api-cache-lease";
 import { extractThaiBrandsFromText, normalizeBrandKey } from "./core/brand-normalizer";
 import { formatIsoDateUtc } from "./core/date-parser";
 import {
@@ -137,6 +138,32 @@ export interface ExportImporterPrimaryContact {
   linkedinUrl: string | null;
 }
 
+export interface ExportImporterContactDto {
+  id: string;
+  contactType: string; // "PERSON" | "ROLE_INBOX"
+  fullName: string | null;
+  jobTitle: string | null;
+  department: string | null;
+  email: string | null;
+  emailStatus: string;
+  phone: string | null;
+  whatsappDigits: string | null;
+  linkedinUrl: string | null;
+  sourceProvider: string;
+}
+
+export interface ExportImporterLatestResearchDto {
+  id: string;
+  researchType: string;
+  sourceChannel: string;
+  summary: string;
+  reviewStatus: string;
+  citations: Array<{ title?: string | null; url: string }>;
+  createdAt: string;
+}
+
+export type ExportImporterDeepResearchStatus = "IDLE" | "QUEUED" | "IN_FLIGHT" | "DONE";
+
 export interface ExportImporterItem {
   id: string;
   countryCode: string;
@@ -150,12 +177,19 @@ export interface ExportImporterItem {
   brandsOrProducts: string[];
   topSuppliers: string[];
   address: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  geocodeSource: string | null;
   phone: string | null;
+  whatsappDigits: string | null;
   website: string | null;
   email: string | null;
   lastActiveDate: string | null;
   fitScore: number;
   decisionMakers: ImporterDecisionMaker[];
+  contacts: ExportImporterContactDto[];
+  deepResearchStatus: ExportImporterDeepResearchStatus;
+  latestResearch: ExportImporterLatestResearchDto | null;
   qualification: ImporterQualification | null;
   hsCounts: Record<string, number> | null;
   aiAnalysis: Record<string, unknown> | null;
@@ -281,6 +315,10 @@ export const RESOLVED_IMPORTER_ENTITY_SELECT = {
   generalEmail: true,
   address: true,
   city: true,
+  latitude: true,
+  longitude: true,
+  geocodeSource: true,
+  geocodedAt: true,
   primaryHs6: true,
   carriedBrandsJson: true,
   provenOriginsJson: true,
@@ -330,8 +368,12 @@ export const EXPORT_ENTITY_SNAPSHOT_SELECT = {
   baseFitScore: true,
   website: true,
   phone: true,
+  whatsappDigits: true,
   generalEmail: true,
   address: true,
+  latitude: true,
+  longitude: true,
+  geocodeSource: true,
   primaryHs6: true,
   fdaHsCountsJson: true,
   blHsCountsJson: true,
@@ -351,6 +393,7 @@ export const EXPORT_ENTITY_SNAPSHOT_SELECT = {
   qualificationSummaryTh: true,
   aiPitchesByProductJson: true,
   qualifiedAt: true,
+  nextResearchAfter: true,
   crmCompanyId: true,
   sources: {
     select: { sourceType: true, confidenceScore: true },
@@ -358,18 +401,24 @@ export const EXPORT_ENTITY_SNAPSHOT_SELECT = {
     take: 5,
   },
   contacts: {
-    where: { employmentStatus: "ACTIVE" },
+    where: { employmentStatus: { not: "DEPARTED" } },
     select: {
+      id: true,
       contactType: true,
       fullName: true,
       jobTitle: true,
+      department: true,
       email: true,
       emailStatus: true,
+      phone: true,
+      whatsappDigits: true,
       linkedinUrl: true,
+      sourceProvider: true,
       confidence: true,
+      createdAt: true,
     },
-    orderBy: [{ confidence: "desc" as const }, { createdAt: "asc" as const }],
-    take: 8,
+    orderBy: [{ contactType: "asc" as const }, { confidence: "desc" as const }, { createdAt: "asc" as const }],
+    take: 40,
   },
 } satisfies Prisma.ExportEntitySelect;
 
@@ -549,6 +598,88 @@ function mergeHsCounts(
     merged[hs] = (merged[hs] || 0) + count;
   }
   return Object.keys(merged).length > 0 ? merged : null;
+}
+
+const PRIORITY_RESEARCH_CUTOFF_MS = Date.UTC(1971, 0, 1);
+
+const DEEP_RESEARCH_DONE_TYPES = new Set([
+  "DEEP_COMPANY_RESEARCH",
+  "WEBSITE_DEEP_AUDIT",
+]);
+
+function contactTypeSortRank(contactType: string): number {
+  if (contactType === "PERSON") return 0;
+  if (contactType === "ROLE_INBOX") return 1;
+  return 2;
+}
+
+function emailStatusSortRank(emailStatus: string): number {
+  if (emailStatus === "VERIFIED") return 0;
+  if (emailStatus === "CATCH_ALL") return 1;
+  if (emailStatus === "UNVERIFIED") return 2;
+  return 3;
+}
+
+function parseResearchCitations(raw: unknown): Array<{ title?: string | null; url: string }> {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: Array<{ title?: string | null; url: string }> = [];
+  for (const item of raw) {
+    let url = "";
+    let title: string | null = null;
+    if (typeof item === "string") {
+      url = item.trim();
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const obj = item as Record<string, unknown>;
+      if (typeof obj.url === "string") url = obj.url.trim();
+      if (typeof obj.title === "string" && obj.title.trim()) {
+        title = obj.title.trim();
+      }
+    }
+    if (!url || !/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    out.push({ title, url });
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+function deriveDeepResearchStatus(args: {
+  nextResearchAfter: Date | null;
+  cacheEntry?: {
+    status: string;
+    lockExpiresAt: Date | null;
+    expiresAt: Date;
+  } | null;
+  hasDeepResearchArtifact: boolean;
+  nowMs: number;
+}): ExportImporterDeepResearchStatus {
+  if (
+    args.cacheEntry &&
+    args.cacheEntry.status === "IN_FLIGHT" &&
+    args.cacheEntry.lockExpiresAt &&
+    args.cacheEntry.lockExpiresAt.getTime() > args.nowMs
+  ) {
+    return "IN_FLIGHT";
+  }
+
+  const isEntityPriorityQueued =
+    args.nextResearchAfter !== null &&
+    args.nextResearchAfter.getTime() <= PRIORITY_RESEARCH_CUTOFF_MS;
+  const isCachePriorityQueued =
+    Boolean(args.cacheEntry) &&
+    args.cacheEntry!.status === "EMPTY" &&
+    args.cacheEntry!.expiresAt.getTime() <= PRIORITY_RESEARCH_CUTOFF_MS;
+
+  if (isEntityPriorityQueued || (isCachePriorityQueued && args.nextResearchAfter === null)) {
+    return "QUEUED";
+  }
+
+  if (args.hasDeepResearchArtifact) {
+    return "DONE";
+  }
+
+  return "IDLE";
 }
 
 function parseStringArray(raw: unknown): string[] {
@@ -1227,6 +1358,85 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
     const combinedEntities =
       extraLinkedEntities.length > 0 ? [...entitiesRaw, ...extraLinkedEntities] : entitiesRaw;
 
+    // Batch-fetch deep_company_research cache entries and non-REJECTED research artifacts for visible entities
+    const combinedEntityIds = combinedEntities.map((e) => e.id);
+    const hashToEntityId = new Map<string, string>();
+    for (const id of combinedEntityIds) {
+      hashToEntityId.set(computeRequestHash({ entityId: id }), id);
+    }
+
+    const [deepCacheRows, artifactRows] =
+      combinedEntityIds.length > 0
+        ? await Promise.all([
+            prisma.exportApiCacheEntry.findMany({
+              where: {
+                provider: "ANTIGRAVITY_LOCAL_AGENT",
+                endpointKey: "deep_company_research",
+                requestHash: { in: Array.from(hashToEntityId.keys()) },
+              },
+              select: {
+                requestHash: true,
+                status: true,
+                lockExpiresAt: true,
+                expiresAt: true,
+              },
+            }),
+            prisma.exportResearchArtifact.findMany({
+              where: {
+                entityId: { in: combinedEntityIds },
+                reviewStatus: { not: "REJECTED" },
+              },
+              select: {
+                id: true,
+                entityId: true,
+                researchType: true,
+                sourceChannel: true,
+                summaryTh: true,
+                reviewStatus: true,
+                citationsJson: true,
+                createdAt: true,
+              },
+              orderBy: { createdAt: "desc" },
+            }),
+          ])
+        : [[], []];
+
+    const deepCacheByEntityId = new Map<
+      string,
+      { status: string; lockExpiresAt: Date | null; expiresAt: Date }
+    >();
+    for (const row of deepCacheRows) {
+      const entId = hashToEntityId.get(row.requestHash);
+      if (entId) {
+        deepCacheByEntityId.set(entId, {
+          status: row.status,
+          lockExpiresAt: row.lockExpiresAt,
+          expiresAt: row.expiresAt,
+        });
+      }
+    }
+
+    const latestResearchByEntityId = new Map<string, ExportImporterLatestResearchDto>();
+    const deepDoneEntityIds = new Set<string>();
+    for (const art of artifactRows) {
+      if (!art.entityId) continue;
+      if (DEEP_RESEARCH_DONE_TYPES.has(art.researchType)) {
+        deepDoneEntityIds.add(art.entityId);
+      }
+      if (!latestResearchByEntityId.has(art.entityId)) {
+        latestResearchByEntityId.set(art.entityId, {
+          id: art.id,
+          researchType: art.researchType,
+          sourceChannel: art.sourceChannel,
+          summary: art.summaryTh,
+          reviewStatus: art.reviewStatus,
+          citations: parseResearchCitations(art.citationsJson),
+          createdAt: art.createdAt.toISOString(),
+        });
+      }
+    }
+    const snapshotNowMs = Date.now();
+
     const mappedEntities: ExportImporterItem[] = [];
     for (const e of combinedEntities) {
       if (hsParsed.isNone || countryParsed.isNone) continue;
@@ -1286,8 +1496,33 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
       const brandsOrProducts = parseStringArray(e.carriedBrandsJson).slice(0, 12);
       const topSuppliers = parseStringArray(e.topThaiSuppliersJson).slice(0, 10);
 
+      // Sort non-DEPARTED contacts: PERSON first -> ROLE_INBOX -> VERIFIED email first -> confidence desc -> createdAt asc (cap 20)
+      const sortedContacts = [...e.contacts]
+        .sort(
+          (a, b) =>
+            contactTypeSortRank(a.contactType) - contactTypeSortRank(b.contactType) ||
+            emailStatusSortRank(a.emailStatus) - emailStatusSortRank(b.emailStatus) ||
+            b.confidence - a.confidence ||
+            a.createdAt.getTime() - b.createdAt.getTime()
+        )
+        .slice(0, 20);
+
+      const contacts: ExportImporterContactDto[] = sortedContacts.map((c) => ({
+        id: c.id,
+        contactType: c.contactType,
+        fullName: c.fullName,
+        jobTitle: c.jobTitle,
+        department: c.department,
+        email: c.email,
+        emailStatus: c.emailStatus,
+        phone: c.phone,
+        whatsappDigits: c.whatsappDigits,
+        linkedinUrl: c.linkedinUrl,
+        sourceProvider: c.sourceProvider,
+      }));
+
       // Map active contacts to Decision Makers + primary contact
-      const decisionMakers: ImporterDecisionMaker[] = e.contacts
+      const decisionMakers: ImporterDecisionMaker[] = sortedContacts
         .filter((c) => c.contactType === "PERSON" && c.fullName)
         .map((c) => ({
           name: c.fullName!,
@@ -1296,7 +1531,7 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
           snippet: c.email ? `${c.email} (${c.emailStatus})` : undefined,
         }));
 
-      const primaryContactRow = e.contacts[0] || null;
+      const primaryContactRow = sortedContacts[0] || null;
       const primaryContact: ExportImporterPrimaryContact | null = primaryContactRow
         ? {
             fullName: primaryContactRow.fullName,
@@ -1306,6 +1541,14 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
             linkedinUrl: primaryContactRow.linkedinUrl,
           }
         : null;
+
+      const deepResearchStatus = deriveDeepResearchStatus({
+        nextResearchAfter: e.nextResearchAfter,
+        cacheEntry: deepCacheByEntityId.get(e.id) ?? null,
+        hasDeepResearchArtifact: deepDoneEntityIds.has(e.id),
+        nowMs: snapshotNowMs,
+      });
+      const latestResearch = latestResearchByEntityId.get(e.id) ?? null;
 
       const latestDateObj =
         e.lastShipmentDate && e.lastFdaDate
@@ -1336,12 +1579,19 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
         brandsOrProducts,
         topSuppliers,
         address: e.address,
+        latitude: typeof e.latitude === "number" && Number.isFinite(e.latitude) ? e.latitude : null,
+        longitude: typeof e.longitude === "number" && Number.isFinite(e.longitude) ? e.longitude : null,
+        geocodeSource: e.geocodeSource ?? null,
         phone: e.phone,
+        whatsappDigits: e.whatsappDigits,
         website: e.website,
         email: e.generalEmail || primaryContact?.email || null,
         lastActiveDate: latestDateObj ? formatIsoDateUtc(latestDateObj) : null,
         fitScore,
         decisionMakers,
+        contacts,
+        deepResearchStatus,
+        latestResearch,
         qualification,
         hsCounts,
         aiAnalysis,
@@ -1351,7 +1601,7 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
         totalFdaSkus: e.totalActiveFdaSkus,
         totalBlShipments24m: e.totalBlShipments24m,
         totalBlValueUsd24m: totalBlValueUsd24mNum > 0 ? Math.round(totalBlValueUsd24mNum) : null,
-        contactsCount: e.contacts.length,
+        contactsCount: contacts.length,
         primaryContact,
       });
     }
@@ -1489,12 +1739,19 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
           brandsOrProducts: brands,
           topSuppliers: suppliers,
           address: i.address,
+          latitude: null,
+          longitude: null,
+          geocodeSource: null,
           phone: i.phone,
+          whatsappDigits: null,
           website: i.website,
           email: i.email,
           lastActiveDate: i.lastActiveDate,
           fitScore,
           decisionMakers,
+          contacts: [],
+          deepResearchStatus: "IDLE" as const,
+          latestResearch: null,
           qualification,
           hsCounts,
           aiAnalysis: aiObj,

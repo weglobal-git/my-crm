@@ -4,7 +4,6 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   FileBarChart2,
   Flag,
-  FlaskConical,
   Globe,
   Loader2,
   MapPin,
@@ -30,7 +29,6 @@ interface PlanTableListProps {
   countries: ExportPlanSnapshot["countries"];
   importers: ExportPlanSnapshot["importers"];
   listings: ExportPlanSnapshot["listings"];
-  rdBriefCount: number;
   activeFilterCount: number;
   isLoading: boolean;
   isScanning: boolean;
@@ -47,7 +45,6 @@ interface PlanTableListProps {
     options?: { mode?: "category" | "thai_footprint"; countryCode?: string }
   ) => Promise<void>;
   onOpenSettingsDrawer: () => void;
-  onOpenRdDrawer: () => void;
   onOpenBriefModal: (overrideCountryCode?: string) => void;
 }
 
@@ -68,7 +65,6 @@ export const PlanTableList = React.memo(function PlanTableList({
   countries,
   importers,
   listings,
-  rdBriefCount,
   activeFilterCount,
   isLoading,
   isScanning,
@@ -82,7 +78,6 @@ export const PlanTableList = React.memo(function PlanTableList({
   onUploadBlCsv,
   onScanNow,
   onOpenSettingsDrawer,
-  onOpenRdDrawer,
   onOpenBriefModal,
 }: PlanTableListProps) {
   const [searchQuery, setSearchQuery] = useState("");
@@ -231,7 +226,7 @@ export const PlanTableList = React.memo(function PlanTableList({
                       ? "bg-[#252728] border border-[#C7F33C] text-[#C7F33C]"
                       : "bg-[#3A3B3C] hover:bg-[#4E4F50] text-slate-300 hover:text-white"
                   }`}
-                  title="ค้นหาประเทศหรือชื่อบริษัทผู้นำเข้า"
+                  title="Search country or importer company"
                 >
                   <Search className="w-3.5 h-3.5" />
                 </button>
@@ -295,29 +290,9 @@ export const PlanTableList = React.memo(function PlanTableList({
               aria-label="Executive Market Entry Brief"
               onClick={() => onOpenBriefModal()}
               className="hidden sm:flex w-8 h-8 rounded-full items-center justify-center border border-[#3A3B3C] bg-[#252728] text-slate-300 hover:text-[#C7F33C] hover:border-[#C7F33C] hover:bg-[#3A3B3C] transition-all cursor-pointer shrink-0"
-              title="สรุปผู้บริหาร Executive Brief (A4 PDF)"
+              title="Executive Market Entry Brief (A4 PDF)"
             >
               <FileBarChart2 className="w-3.5 h-3.5" />
-            </button>
-
-            {/* FM RD-03 Lab Briefs */}
-            <button
-              type="button"
-              aria-label="FM RD-03 Lab Briefs"
-              onClick={onOpenRdDrawer}
-              className={`hidden sm:flex w-8 h-8 rounded-full items-center justify-center border transition-all cursor-pointer relative shrink-0 ${
-                rdBriefCount > 0
-                  ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C] hover:bg-[#C7F33C]/20"
-                  : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-white hover:bg-[#3A3B3C]"
-              }`}
-              title={`FM RD-03 Lab Requests (${rdBriefCount})`}
-            >
-              <FlaskConical className="w-3.5 h-3.5" />
-              {rdBriefCount > 0 && (
-                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold flex items-center justify-center tabular-nums">
-                  {rdBriefCount}
-                </span>
-              )}
             </button>
 
             {/* Lime Primary Circular "+" Action Menu */}
@@ -337,7 +312,7 @@ export const PlanTableList = React.memo(function PlanTableList({
                 disabled={isFetchingImporters || isScanning}
                 onClick={() => setPlusMenuOpen((v) => !v)}
                 className="w-8 h-8 rounded-full bg-[#C7F33C] text-black hover:bg-[#b5dc35] transition-colors flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
-                title="ดึงรายชื่อผู้นำเข้า / สแกนราคาตลาด"
+                title="Fetch importers or scan market prices"
               >
                 {isFetchingImporters || isScanning ? (
                   <Loader2 className="w-4 h-4 text-black animate-spin" />
@@ -347,9 +322,9 @@ export const PlanTableList = React.memo(function PlanTableList({
               </button>
 
               {plusMenuOpen && (
-                <div className="absolute right-0 mt-2 w-64 rounded-xl border border-[#4E4F50] bg-[#252728] p-1.5 z-30 space-y-0.5">
+                <div className="absolute right-0 mt-2 w-72 rounded-xl border border-[#4E4F50] bg-[#252728] p-1.5 z-30 space-y-0.5">
                   <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                    ดึงรายชื่อผู้นำเข้า ({country || "เลือกประเทศฝั่งซ้าย"})
+                    Fetch Importers ({country || "Select Country"})
                   </div>
                   <button
                     type="button"
@@ -357,10 +332,10 @@ export const PlanTableList = React.memo(function PlanTableList({
                       setPlusMenuOpen(false);
                       void onFetchSource("MY_NPRA");
                     }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] cursor-pointer text-left"
                   >
-                    <span>อย. มาเลเซีย NPRA (แบรนด์ไทย)</span>
-                    <span className="text-[10px] text-[#C7F33C]">FREE</span>
+                    <span className="truncate">MY NPRA Cosmetic FDA (Thai Brands)</span>
+                    <span className="text-[10px] text-[#C7F33C] shrink-0">FREE</span>
                   </button>
                   <button
                     type="button"
@@ -368,10 +343,10 @@ export const PlanTableList = React.memo(function PlanTableList({
                       setPlusMenuOpen(false);
                       void onFetchSource("SG_HSA");
                     }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] cursor-pointer text-left"
                   >
-                    <span>อย. สิงคโปร์ HSA (แบรนด์ไทย)</span>
-                    <span className="text-[10px] text-[#C7F33C]">FREE</span>
+                    <span className="truncate">SG HSA Cosmetic FDA (Thai Brands)</span>
+                    <span className="text-[10px] text-[#C7F33C] shrink-0">FREE</span>
                   </button>
                   <button
                     type="button"
@@ -379,10 +354,10 @@ export const PlanTableList = React.memo(function PlanTableList({
                       setPlusMenuOpen(false);
                       void onFetchSource("FR_INSEE");
                     }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] cursor-pointer text-left"
                   >
-                    <span>ฝรั่งเศส INSEE (46.45Z)</span>
-                    <span className="text-[10px] text-[#C7F33C]">FREE</span>
+                    <span className="truncate">France INSEE (46.45Z)</span>
+                    <span className="text-[10px] text-[#C7F33C] shrink-0">FREE</span>
                   </button>
                   <button
                     type="button"
@@ -390,10 +365,10 @@ export const PlanTableList = React.memo(function PlanTableList({
                       setPlusMenuOpen(false);
                       void onFetchSource("NO_BRREG");
                     }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] cursor-pointer text-left"
                   >
-                    <span>นอร์เวย์ BRREG (46.450)</span>
-                    <span className="text-[10px] text-[#C7F33C]">FREE</span>
+                    <span className="truncate">Norway BRREG (46.450)</span>
+                    <span className="text-[10px] text-[#C7F33C] shrink-0">FREE</span>
                   </button>
                   <button
                     type="button"
@@ -401,10 +376,10 @@ export const PlanTableList = React.memo(function PlanTableList({
                       setPlusMenuOpen(false);
                       void onFetchSource("FI_PRH");
                     }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] cursor-pointer text-left"
                   >
-                    <span>ฟินแลนด์ PRH (46450)</span>
-                    <span className="text-[10px] text-[#C7F33C]">FREE</span>
+                    <span className="truncate">Finland PRH (46.450)</span>
+                    <span className="text-[10px] text-[#C7F33C] shrink-0">FREE</span>
                   </button>
                   <button
                     type="button"
@@ -413,10 +388,10 @@ export const PlanTableList = React.memo(function PlanTableList({
                       setPlusMenuOpen(false);
                       void onFetchSource("ID_BPOM");
                     }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer text-left"
                   >
-                    <span>อย. อินโดนีเซีย BPOM</span>
-                    <span className="text-[10px] text-slate-400">{apifyConfigured ? "APIFY" : "OFF"}</span>
+                    <span className="truncate">ID BPOM Cosmetic FDA</span>
+                    <span className="text-[10px] text-slate-400 shrink-0">{apifyConfigured ? "APIFY" : "OFF"}</span>
                   </button>
                   <button
                     type="button"
@@ -425,10 +400,10 @@ export const PlanTableList = React.memo(function PlanTableList({
                       setPlusMenuOpen(false);
                       void onFetchSource("NG_NAFDAC");
                     }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer text-left"
                   >
-                    <span>อย. ไนจีเรีย NAFDAC</span>
-                    <span className="text-[10px] text-slate-400">{apifyConfigured ? "APIFY" : "OFF"}</span>
+                    <span className="truncate">NG NAFDAC Cosmetic FDA</span>
+                    <span className="text-[10px] text-slate-400 shrink-0">{apifyConfigured ? "APIFY" : "OFF"}</span>
                   </button>
                   <button
                     type="button"
@@ -437,13 +412,13 @@ export const PlanTableList = React.memo(function PlanTableList({
                       setPlusMenuOpen(false);
                       void onFetchSource("QUALIFY_TOP");
                     }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer text-left"
                   >
-                    <span className="inline-flex items-center gap-1.5">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                      AI ตรวจเว็บผู้นำเข้า (Top 5)
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span className="truncate">AI Website Audit (Top 5)</span>
                     </span>
-                    <span className="text-[10px] text-emerald-400">FREE</span>
+                    <span className="text-[10px] text-emerald-400 shrink-0">FREE</span>
                   </button>
                   <button
                     type="button"
@@ -452,11 +427,13 @@ export const PlanTableList = React.memo(function PlanTableList({
                       setPlusMenuOpen(false);
                       void onFetchSource("GOOGLE_PLACES");
                     }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer text-left"
                   >
-                    <span className="inline-flex items-center gap-1.5">
-                      <MapPin className="w-3.5 h-3.5 text-amber-400" />
-                      Google Maps {country ? `(${country})` : ""}
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span className="truncate">
+                        Google Maps B2B Distributors{country ? ` (${country})` : ""}
+                      </span>
                     </span>
                   </button>
                   <button
@@ -466,13 +443,13 @@ export const PlanTableList = React.memo(function PlanTableList({
                       setPlusMenuOpen(false);
                       void onFetchSource("SERP_DISTRIBUTOR");
                     }}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer text-left"
                   >
-                    <span className="inline-flex items-center gap-1.5">
-                      <Globe className="w-3.5 h-3.5 text-sky-400" />
-                      Web Distributor {country ? `(${country})` : ""}
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <Globe className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <span className="truncate">Web Distributors{country ? ` (${country})` : ""}</span>
                     </span>
-                    <span className="text-[10px] text-sky-400">{searchApiConfigured ? "SERP" : "OFF"}</span>
+                    <span className="text-[10px] text-sky-400 shrink-0">{searchApiConfigured ? "SERP" : "OFF"}</span>
                   </button>
                   {blApiConfigured && (
                     <button
@@ -482,11 +459,11 @@ export const PlanTableList = React.memo(function PlanTableList({
                         setPlusMenuOpen(false);
                         void onFetchSource("BL_API");
                       }}
-                      className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer"
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer text-left"
                     >
-                      <span className="inline-flex items-center gap-1.5">
-                        <Ship className="w-3.5 h-3.5 text-[#C7F33C]" />
-                        B/L API {country ? `(${country})` : ""}
+                      <span className="inline-flex items-center gap-1.5 min-w-0">
+                        <Ship className="w-3.5 h-3.5 text-[#C7F33C] shrink-0" />
+                        <span className="truncate">B/L Customs API{country ? ` (${country})` : ""}</span>
                       </span>
                     </button>
                   )}
@@ -497,10 +474,10 @@ export const PlanTableList = React.memo(function PlanTableList({
                         setPlusMenuOpen(false);
                         void onFetchSource("UK_CH");
                       }}
-                      className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] cursor-pointer"
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] cursor-pointer text-left"
                     >
-                      <span>UK Companies House</span>
-                      <span className="text-[10px] text-slate-400">FREE</span>
+                      <span className="truncate">UK Companies House</span>
+                      <span className="text-[10px] text-slate-400 shrink-0">FREE</span>
                     </button>
                   )}
                   <button
@@ -509,17 +486,17 @@ export const PlanTableList = React.memo(function PlanTableList({
                       setPlusMenuOpen(false);
                       blCsvRef.current?.click();
                     }}
-                    className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] cursor-pointer"
+                    className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] cursor-pointer text-left"
                   >
-                    <Upload className="w-3.5 h-3.5 text-[#C7F33C]" />
-                    <span>อัปโหลด B/L CSV</span>
+                    <Upload className="w-3.5 h-3.5 text-[#C7F33C] shrink-0" />
+                    <span className="truncate">Upload Customs B/L CSV</span>
                   </button>
 
                   {searchApiConfigured && (
                     <>
                       <div className="border-t border-[#3A3B3C] my-1" />
                       <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                        สแกนราคาตลาด ({country || "เลือกประเทศ"})
+                        Scan Market Prices ({country || "Select Country"})
                       </div>
                       <button
                         type="button"
@@ -528,10 +505,10 @@ export const PlanTableList = React.memo(function PlanTableList({
                           setPlusMenuOpen(false);
                           void onScanNow(defaultScanPlatform, { mode: "category" });
                         }}
-                        className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer"
+                        className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer text-left"
                       >
-                        <RefreshCw className="w-3.5 h-3.5 text-slate-300" />
-                        <span>สแกนราคาขายจริง ({hsCode})</span>
+                        <RefreshCw className="w-3.5 h-3.5 text-slate-300 shrink-0" />
+                        <span className="truncate">Scan Local Market Prices ({hsCode})</span>
                       </button>
                       <button
                         type="button"
@@ -540,10 +517,10 @@ export const PlanTableList = React.memo(function PlanTableList({
                           setPlusMenuOpen(false);
                           void onScanNow(defaultScanPlatform, { mode: "thai_footprint" });
                         }}
-                        className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer"
+                        className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-200 hover:bg-[#3A3B3C] disabled:opacity-40 cursor-pointer text-left"
                       >
-                        <Flag className="w-3.5 h-3.5 text-[#C7F33C]" />
-                        <span>สแกนแบรนด์ไทยในตลาด</span>
+                        <Flag className="w-3.5 h-3.5 text-[#C7F33C] shrink-0" />
+                        <span className="truncate">Scan Thai Brands</span>
                       </button>
                     </>
                   )}
@@ -555,7 +532,7 @@ export const PlanTableList = React.memo(function PlanTableList({
 
         {/* ==================== UNIFIED SINGLE COUNTRY TABLE (CLICK ROW → 650px SLIDEOVER DRAWER) ==================== */}
         <div>
-          <div className="sticky top-10 z-10 bg-[#252728]/95 border-b border-[#4E5052] backdrop-blur-md px-3 py-1.5 select-none">
+          <div className="sticky top-10 z-10 bg-[#252728]/95 border-b border-[#4E4F50] backdrop-blur-md px-3 py-1.5 select-none">
             <div className="grid grid-cols-[minmax(0,1fr)_82px_68px_98px_72px_88px] gap-3 items-center w-full text-[11px] font-bold uppercase tracking-wider text-slate-400">
               <div className="flex items-center gap-2">
                 <span className="w-1.5 h-3.5 bg-[#C7F33C] rounded-full shrink-0" />
@@ -572,9 +549,9 @@ export const PlanTableList = React.memo(function PlanTableList({
           {countryRows.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-24 text-center">
               <Globe className="w-10 h-10 text-slate-600 mb-3" />
-              <p className="text-sm font-bold text-slate-300">ไม่มีประเทศที่ตรงกับตัวกรอง</p>
+              <p className="text-sm font-bold text-slate-300">No countries match the current filters</p>
               <p className="text-xs text-slate-500 mt-1">
-                ติ๊กเลือก Category หรือ Country ในแถบด้านซ้ายเพื่อแสดงตลาดส่งออก
+                Select a Category or Country in the left sidebar to view export markets.
               </p>
             </div>
           ) : (
@@ -594,7 +571,7 @@ export const PlanTableList = React.memo(function PlanTableList({
                         onOpenCountryDetail(r.countryCode);
                       }
                     }}
-                    title={`${r.countryName} · คลิกเพื่อเปิดดู Importers, Market Prices & Reverse Ex-Work`}
+                    title={`${r.countryName} · Click to view Importers, Market Prices & Reverse Ex-Work`}
                     className={`group/row w-full text-left transition-colors duration-100 cursor-pointer select-none px-3 py-1.5 flex items-center min-h-[36px] border-b border-[#3A3B3C]/60 ${
                       isOpen ? "bg-[#2C2E30] text-white" : "text-slate-100 hover:bg-[#3A3B3C]/45"
                     }`}

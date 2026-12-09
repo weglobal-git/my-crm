@@ -107,12 +107,13 @@ after(async () => {
 // 1. Static Security & Sidecar Configuration Tests
 // ============================================================================
 
-test("Sidecars security audit: all 4 sidecar.json files obey automation/SKILL.md & zero-wildcard rules", () => {
+test("Sidecars security audit: all 5 sidecar.json files obey automation/SKILL.md & zero-wildcard rules", () => {
   const sidecarIds = [
     "export-brand-importer-discovery",
     "export-website-deep-audit",
     "export-contact-catalog-verifier",
     "export-gov-registry-sync",
+    "export-priority-deep-research",
   ];
   const baseDir = path.join(os.homedir(), ".gemini", "config", "sidecars");
 
@@ -1248,4 +1249,271 @@ test("Regression #63: Thai-brand-only Job 1 claim, BRAND_NOT_MENTIONED_IN_CITATI
   const ccContact = savedEnt.contacts.find((c) => c.emailNormalized === "customercare@dattashree-zz.com");
   assert.ok(ccContact, "Sibling corporate domain contact email must be saved");
   assert.equal(ccContact.department, "SUPPORT", "Customer Care Hotline must be downgraded from COMMERCIAL -> SUPPORT");
+});
+
+test("Priority deep_company_research queue: claim + ingest + nextResearchAfter 90d reset + ASC NULLS LAST priority on audit/contact jobs", async () => {
+  const priorityEpoch = new Date("1970-01-01T00:00:00.000Z");
+
+  // 1. Seed 3 synthetic ZZ entities:
+  //    - unqueuedHighFit (score 90, nextResearchAfter = null)
+  //    - queuedPriorityNoSite (score 40, nextResearchAfter = 1970-01-01, no website yet)
+  //    - queuedWithSite (score 30, nextResearchAfter = 1970-01-01, has website — tests priority ordering in audit/contact jobs)
+  const unqueuedHighFit = await prisma.exportEntity.create({
+    data: {
+      countryCode: TEST_COUNTRY,
+      canonicalName: "Unqueued High Fit Beauty ZZ Ltd",
+      normalizedName: "unqueued high fit beauty zz",
+      website: "https://unqueued-high-zz.example",
+      rootDomain: "unqueued-high-zz.example",
+      status: "ACTIVE",
+      verificationStatus: "VERIFIED_GOV",
+      baseFitScore: 90,
+      nextResearchAfter: null,
+    },
+  });
+
+  const queuedPriorityNoSite = await prisma.exportEntity.create({
+    data: {
+      countryCode: TEST_COUNTRY,
+      canonicalName: "User Queued Priority Importer ZZ Corp",
+      normalizedName: "user queued priority importer zz",
+      website: null,
+      rootDomain: null,
+      status: "ACTIVE",
+      verificationStatus: "UNVERIFIED_AI",
+      baseFitScore: 40,
+      nextResearchAfter: priorityEpoch,
+    },
+  });
+
+  // Simulate POST /api/plan/importers/[id]/queue-research upserting the EMPTY epoch cache entry
+  const queuedHash = computeRequestHash({ entityId: queuedPriorityNoSite.id });
+  await prisma.exportApiCacheEntry.upsert({
+    where: {
+      provider_endpointKey_requestHash: {
+        provider: TEST_PROVIDER,
+        endpointKey: "deep_company_research",
+        requestHash: queuedHash,
+      },
+    },
+    create: {
+      provider: TEST_PROVIDER,
+      endpointKey: "deep_company_research",
+      requestHash: queuedHash,
+      canonicalParamsJson: {
+        entityId: queuedPriorityNoSite.id,
+        companyName: queuedPriorityNoSite.canonicalName,
+        countryCode: TEST_COUNTRY,
+        priority: "USER_REQUESTED",
+      },
+      status: "EMPTY",
+      expiresAt: priorityEpoch,
+      lockToken: null,
+      lockExpiresAt: null,
+    },
+    update: {
+      status: "EMPTY",
+      expiresAt: priorityEpoch,
+      lockToken: null,
+      lockExpiresAt: null,
+    },
+  });
+
+  // 2. Claim deep_company_research -> must claim ONLY queuedPriorityNoSite (even without website), skip unqueuedHighFit!
+  const deepClaim = await claimAgentWork(prisma, {
+    jobType: "deep_company_research",
+    limit: 5,
+    countryCode: TEST_COUNTRY,
+    provider: TEST_PROVIDER,
+  });
+  assert.equal(deepClaim.skippedBusy, false);
+  assert.equal(deepClaim.claimedCount, 1);
+  assert.equal(deepClaim.items[0].entityId, queuedPriorityNoSite.id);
+  assert.notEqual(deepClaim.items[0].entityId, unqueuedHighFit.id);
+  assert.ok(deepClaim.jobMutexLockToken);
+  assert.equal(deepClaim.ingestSchemaHint.jobSpecificItemKeys[0].startsWith("entityId"), true);
+
+  // Verify cache entry transitioned atomically to IN_FLIGHT with active lockExpiresAt
+  const inFlightCache = await prisma.exportApiCacheEntry.findUniqueOrThrow({
+    where: { id: deepClaim.items[0].cacheEntryId },
+  });
+  assert.equal(inFlightCache.status, "IN_FLIGHT");
+  assert.equal(inFlightCache.lockToken, deepClaim.items[0].lockToken);
+  assert.ok(inFlightCache.lockExpiresAt && inFlightCache.lockExpiresAt.getTime() > Date.now());
+
+  // 3. Ingest deep_company_research findings -> merges website/role/fit/contacts/brands/summary, resets nextResearchAfter +90d, completes cache lease & releases mutex
+  const fixedNow = new Date("2026-12-08T09:00:00.000Z");
+  const mockVerify: CitationVerifierFn = async (url) => ({
+    url,
+    finalUrl: url,
+    rootDomain: new URL(url).hostname.replace(/^www\./, ""),
+    ok: true,
+    httpStatus: 200,
+    title: "User Queued Priority Importer ZZ Corp - Official Brands",
+    publishedDate: new Date("2026-11-01T00:00:00.000Z"),
+  });
+
+  const deepIngest = await ingestResearchPayload(
+    prisma,
+    {
+      runId: deepClaim.runId!,
+      jobType: "deep_company_research",
+      jobMutexLockToken: deepClaim.jobMutexLockToken,
+      items: [
+        {
+          itemKey: deepClaim.items[0].itemKey,
+          cacheEntryId: deepClaim.items[0].cacheEntryId,
+          lockToken: deepClaim.items[0].lockToken,
+          countryCode: TEST_COUNTRY,
+          entityId: queuedPriorityNoSite.id,
+          companyName: queuedPriorityNoSite.canonicalName,
+          website: "https://priority-importer-zz.example",
+          generalEmail: "import@priority-importer-zz.example",
+          entityRole: "IMPORTER_DISTRIBUTOR",
+          factoryFit: "HIGH",
+          obmFit: true,
+          oemFit: true,
+          carriedBrands: ["Carebeau", "Mistine"],
+          aiOrigins: ["TH", "KR"],
+          summaryTh: "ผลวิจัยเชิงลึกยืนยันว่าเป็นผู้นำเข้าเครื่องสำอาง B2B นำเข้าแบรนด์ไทยหลายแบรนด์",
+          citations: ["https://priority-importer-zz.example/about-us"],
+          evidencePublishedAt: "2026-11-01",
+          confidenceScore: 75,
+          contacts: [
+            {
+              contactType: "PERSON",
+              fullName: "Nadia Rahman",
+              jobTitle: "Head of Procurement",
+              department: "PROCUREMENT",
+              email: "nadia@priority-importer-zz.example",
+            },
+            {
+              contactType: "ROLE_INBOX",
+              email: "purchasing@priority-importer-zz.example",
+            },
+          ],
+        },
+      ],
+    },
+    { verifyCitationUrl: mockVerify, provider: TEST_PROVIDER, now: fixedNow }
+  );
+
+  assert.equal(deepIngest.acceptedQuarantined, 1);
+  assert.equal(deepIngest.rejected, 0);
+  assert.equal(deepIngest.mutexReleased, true);
+
+  // Check ExportResearchArtifact
+  const deepArt = await prisma.exportResearchArtifact.findUniqueOrThrow({
+    where: { id: deepIngest.items[0].artifactId! },
+  });
+  assert.equal(deepArt.entityId, queuedPriorityNoSite.id);
+  assert.equal(deepArt.researchType, "DEEP_COMPANY_RESEARCH");
+  assert.equal(deepArt.sourceChannel, "LOCAL_ANTIGRAVITY_CRON");
+  assert.equal(deepArt.reviewStatus, "PENDING_REVIEW");
+  assert.equal(Number(deepArt.costUsd), 0);
+  assert.deepEqual(
+    (deepArt.structuredFindingsJson as Record<string, unknown>).carriedBrands,
+    ["Carebeau", "Mistine"]
+  );
+
+  // Check ExportEntity merged fields + nextResearchAfter reset to NOW + 90d!
+  const updatedQueued = await prisma.exportEntity.findUniqueOrThrow({
+    where: { id: queuedPriorityNoSite.id },
+    include: { contacts: true },
+  });
+  assert.equal(updatedQueued.website, "https://priority-importer-zz.example");
+  assert.equal(updatedQueued.rootDomain, "priority-importer-zz.example");
+  assert.equal(updatedQueued.generalEmail, "import@priority-importer-zz.example");
+  assert.equal(updatedQueued.entityRole, "IMPORTER_DISTRIBUTOR");
+  assert.equal(updatedQueued.factoryFit, "HIGH");
+  assert.equal(updatedQueued.obmFit, true);
+  assert.equal(updatedQueued.oemFit, true);
+  assert.ok(updatedQueued.nextResearchAfter);
+  assert.equal(
+    updatedQueued.nextResearchAfter!.getTime(),
+    fixedNow.getTime() + API_CACHE_TTL_MS.SUCCESS,
+    "nextResearchAfter must reset to NOW() + 90d"
+  );
+  assert.ok(
+    updatedQueued.contacts.some(
+      (c) => c.contactType === "PERSON" && c.fullName === "Nadia Rahman" && c.emailStatus === "UNVERIFIED"
+    ),
+    "PERSON contact must be upserted with UNVERIFIED status"
+  );
+  assert.ok(
+    updatedQueued.contacts.some(
+      (c) => c.contactType === "ROLE_INBOX" && c.emailNormalized === "purchasing@priority-importer-zz.example"
+    ),
+    "ROLE_INBOX contact must be upserted"
+  );
+
+  // Check cache lease completed as SUCCESS with lockToken=null
+  const completedCache = await prisma.exportApiCacheEntry.findUniqueOrThrow({
+    where: { id: deepClaim.items[0].cacheEntryId },
+  });
+  assert.equal(completedCache.status, "SUCCESS");
+  assert.equal(completedCache.lockToken, null);
+  assert.equal(completedCache.lockExpiresAt, null);
+
+  // Subsequent deep_company_research claim must return 0 (no longer queued)
+  const emptyDeepClaim = await claimAgentWork(prisma, {
+    jobType: "deep_company_research",
+    limit: 5,
+    countryCode: TEST_COUNTRY,
+    provider: TEST_PROVIDER,
+  });
+  assert.equal(emptyDeepClaim.skippedBusy, false);
+  assert.equal(emptyDeepClaim.claimedCount, 0);
+
+  // 4. Verify website_deep_audit & contact_catalog_verify prioritize nextResearchAfter ASC NULLS LAST
+  const queuedLowFitWithSite = await prisma.exportEntity.create({
+    data: {
+      countryCode: TEST_COUNTRY,
+      canonicalName: "Queued Low Score Priority ZZ Sdn Bhd",
+      normalizedName: "queued low score priority zz",
+      website: "https://queued-low-zz.example",
+      rootDomain: "queued-low-zz.example",
+      status: "ACTIVE",
+      verificationStatus: "VERIFIED_GOV",
+      baseFitScore: 45,
+      nextResearchAfter: priorityEpoch,
+    },
+  });
+
+  const auditPriorityClaim = await claimAgentWork(prisma, {
+    jobType: "website_deep_audit",
+    limit: 1,
+    countryCode: TEST_COUNTRY,
+    provider: TEST_PROVIDER,
+  });
+  assert.equal(auditPriorityClaim.claimedCount, 1);
+  assert.equal(
+    auditPriorityClaim.items[0].entityId,
+    queuedLowFitWithSite.id,
+    "website_deep_audit must pick user-queued entity FIRST over higher-fit unqueued entity"
+  );
+  if (auditPriorityClaim.jobMutexLockToken) {
+    await releaseJobMutex(prisma, "website_deep_audit", auditPriorityClaim.jobMutexLockToken, TEST_PROVIDER);
+  }
+
+  const contactPriorityClaim = await claimAgentWork(prisma, {
+    jobType: "contact_catalog_verify",
+    limit: 1,
+    countryCode: TEST_COUNTRY,
+    provider: TEST_PROVIDER,
+  });
+  assert.equal(contactPriorityClaim.claimedCount, 1);
+  assert.equal(
+    contactPriorityClaim.items[0].entityId,
+    queuedLowFitWithSite.id,
+    "contact_catalog_verify must pick user-queued entity FIRST over higher-fit unqueued entity"
+  );
+  if (contactPriorityClaim.jobMutexLockToken) {
+    await releaseJobMutex(
+      prisma,
+      "contact_catalog_verify",
+      contactPriorityClaim.jobMutexLockToken,
+      TEST_PROVIDER
+    );
+  }
 });

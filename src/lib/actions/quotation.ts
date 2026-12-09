@@ -2306,7 +2306,7 @@ export async function getRequotePayload(
     }
 
     const liveProduct = productMap.get(item.productId);
-    if (!liveProduct || liveProduct.status === ProductStatus.UNAVAILABLE) {
+    if (!liveProduct) {
       warnings.push({
         type: "PRODUCT_DELETED",
         productName: item.productNameSnapshot,
@@ -2315,15 +2315,20 @@ export async function getRequotePayload(
       continue;
     }
 
-    const inStockVariants = (liveProduct.variants || []).filter(
+    const allLiveVariants = liveProduct.variants || [];
+    const inStockVariants = allLiveVariants.filter(
       (v) => (v.status ?? ProductStatus.AVAILABLE) === ProductStatus.AVAILABLE
     );
     let resolvedVariantId = item.variantId;
     if (item.variantId) {
-      const matchedLive = inStockVariants.find((v) => v.id === item.variantId);
+      const matchedLive = allLiveVariants.find((v) => v.id === item.variantId);
       if (!matchedLive) {
         const fallbackVariant =
-          inStockVariants.find((v) => v.isDefault) || inStockVariants[0] || null;
+          inStockVariants.find((v) => v.isDefault) ||
+          inStockVariants[0] ||
+          allLiveVariants.find((v) => v.isDefault) ||
+          allLiveVariants[0] ||
+          null;
         warnings.push({
           type: "VARIANT_UNAVAILABLE",
           productName: item.productNameSnapshot,

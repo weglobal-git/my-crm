@@ -178,30 +178,53 @@ export function ExecutiveBriefModal({
     if (raw === "GO" && (provenImportersCount > 0 || scopedImporters.length >= 3 || share >= 5)) {
       return {
         code: "GO",
-        label: "GO — แนะนำบุกตลาด",
+        label: "GO — Recommended Market Entry",
         cls: "bg-[#242D16] border-[#688523] text-[#C7F33C] print:bg-emerald-50 print:border-emerald-600 print:text-emerald-800",
-        reason: `มาร์จิ้น Ex-Work ผ่านเกณฑ์ (${waterfall.calc.estimatedGmPct !== null ? `GM ~${waterfall.calc.estimatedGmPct.toFixed(0)}%` : "คุ้มทุน"}) ${
-          hasMarketDemand ? "ตลาดมีความต้องการนำเข้าจริง" : ""
-        } และมีผู้นำเข้าพร้อมติดต่อ ${scopedImporters.length} ราย`,
+        reason: `Ex-Work margin meets target (${
+          waterfall.calc.estimatedGmPct !== null
+            ? `GM ~${waterfall.calc.estimatedGmPct.toFixed(0)}%`
+            : "viable margin"
+        })${hasMarketDemand ? " with proven import demand" : ""} and ${scopedImporters.length} target ${
+          scopedImporters.length === 1 ? "importer" : "importers"
+        } ready for outreach.`,
       };
     }
     if (raw === "NEW_RD") {
       return {
         code: "NEW R&D",
-        label: "NEW R&D — ปรับสูตร/ลดต้นทุน",
+        label: "NEW R&D — Reformulate / Reduce Cost",
         cls: "bg-rose-950/50 border-rose-500/50 text-rose-300 print:bg-rose-50 print:border-rose-600 print:text-rose-800",
-        reason: `เพดานราคาหน้าโรงงาน (฿${waterfall.calc.targetExWorkThb.toFixed(1)}) ต่ำกว่าต้นทุนปัจจุบัน แนะนำออกสูตรต้นทุนเป้า ≤฿${waterfall.calc.targetFactoryCostThb.toFixed(1)} หรือเน้นจำหน่ายช่องทาง Modern Trade / OEM`,
+        reason: `Max Ex-Work ceiling (฿${waterfall.calc.targetExWorkThb.toFixed(
+          1
+        )}) is below current factory cost. Recommend developing a cost-optimized SKU at ≤฿${waterfall.calc.targetFactoryCostThb.toFixed(
+          1
+        )} or prioritizing Modern Trade / OEM channels.`,
       };
     }
     return {
       code: "ADJUST",
-      label: "ADJUST — ปรับขนาดบรรจุ/ช่องทาง",
+      label: "ADJUST — Optimize Pack Size / Channel",
       cls: "bg-amber-950/50 border-amber-500/50 text-amber-300 print:bg-amber-50 print:border-amber-600 print:text-amber-800",
-      reason: `ราคาหน้าโรงงานเป้าหมาย ฿${waterfall.calc.targetExWorkThb.toFixed(1)} ${
-        waterfall.isEstimatedShelf ? "(ใช้ราคาประมาณการ — ควรสแกนราคาขายจริงเพิ่มเติม)" : "ใกล้เคียงราคาปัจจุบัน"
-      } แนะนำปรับไซส์บรรจุภัณฑ์หรือขายตรง Distributor เพื่อลด GP แพลตฟอร์ม`,
+      reason: `Target Ex-Work price is ฿${waterfall.calc.targetExWorkThb.toFixed(1)} ${
+        waterfall.isEstimatedShelf
+          ? "(estimated benchmark — scan local retail prices to validate)"
+          : "(close to current pricing)"
+      }. Consider adjusting pack size or selling directly to distributors to reduce platform GP.`,
     };
   }, [waterfall, comtrade, mocRow, provenImportersCount, scopedImporters.length]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -243,7 +266,7 @@ export function ExecutiveBriefModal({
     },
   ];
 
-  const todayLabel = new Date().toLocaleDateString("th-TH", {
+  const todayLabel = new Date().toLocaleDateString("en-US", {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -251,7 +274,7 @@ export function ExecutiveBriefModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-6 print:static print:inset-auto print:bg-white print:p-0 print:block"
+      className="fixed inset-0 z-[150] bg-black/75 flex items-center justify-center p-3 sm:p-6 print:static print:inset-auto print:bg-white print:p-0 print:block"
       onClick={onClose}
     >
       <div
@@ -332,9 +355,9 @@ export function ExecutiveBriefModal({
 
           {/* 2. 4 Executive KPI Cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 print:grid-cols-4">
-            <div className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-3.5 print:bg-slate-50 print:border-slate-300">
-              <div className="text-[11px] text-slate-400 print:text-slate-600">
-                มูลค่านำเข้ารวม (UN Comtrade)
+            <div className="rounded-xl bg-[#3A3B3C] border border-[#4E4F50] p-3.5 print:bg-slate-50 print:border-slate-300">
+              <div className="text-[11px] text-slate-300 print:text-slate-600">
+                Total Import Value (UN Comtrade)
               </div>
               <div className="text-lg font-black text-white mt-1 tabular-nums print:text-slate-900">
                 {isLoadingComtrade ? (
@@ -356,9 +379,9 @@ export function ExecutiveBriefModal({
               </div>
             </div>
 
-            <div className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-3.5 print:bg-slate-50 print:border-slate-300">
-              <div className="text-[11px] text-slate-400 print:text-slate-600">
-                ส่วนแบ่งประเทศไทย (Market Share)
+            <div className="rounded-xl bg-[#3A3B3C] border border-[#4E4F50] p-3.5 print:bg-slate-50 print:border-slate-300">
+              <div className="text-[11px] text-slate-300 print:text-slate-600">
+                Thailand Market Share
               </div>
               <div className="text-lg font-black text-[#C7F33C] mt-1 tabular-nums print:text-lime-700">
                 {isLoadingComtrade
@@ -369,16 +392,16 @@ export function ExecutiveBriefModal({
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums print:text-slate-600">
                 {comtrade?.thailandRank
-                  ? `อันดับ #${comtrade.thailandRank} · ${fmtUsd(comtrade.thailandImportUsd)}`
+                  ? `Rank #${comtrade.thailandRank} · ${fmtUsd(comtrade.thailandImportUsd)}`
                   : mocRow?.yoyGrowthPct !== null && mocRow?.yoyGrowthPct !== undefined
                     ? `TH Export YoY ${mocRow.yoyGrowthPct >= 0 ? "+" : ""}${mocRow.yoyGrowthPct.toFixed(1)}%`
                     : "Bilateral share"}
               </div>
             </div>
 
-            <div className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-3.5 print:bg-slate-50 print:border-slate-300">
-              <div className="text-[11px] text-slate-400 print:text-slate-600">
-                เพดานราคาหน้าโรงงาน (Max Ex-Work)
+            <div className="rounded-xl bg-[#3A3B3C] border border-[#4E4F50] p-3.5 print:bg-slate-50 print:border-slate-300">
+              <div className="text-[11px] text-slate-300 print:text-slate-600">
+                Max Ex-Work Ceiling
               </div>
               <div className="text-lg font-black text-white mt-1 tabular-nums print:text-slate-900">
                 ฿{wf.targetExWorkThb.toFixed(1)}
@@ -390,15 +413,15 @@ export function ExecutiveBriefModal({
               </div>
             </div>
 
-            <div className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-3.5 print:bg-slate-50 print:border-slate-300">
-              <div className="text-[11px] text-slate-400 print:text-slate-600">
-                ผู้นำเข้าเป้าหมายในระบบ
+            <div className="rounded-xl bg-[#3A3B3C] border border-[#4E4F50] p-3.5 print:bg-slate-50 print:border-slate-300">
+              <div className="text-[11px] text-slate-300 print:text-slate-600">
+                Target Importers
               </div>
               <div className="text-lg font-black text-white mt-1 tabular-nums print:text-slate-900">
-                {scopedImporters.length} ราย
+                {scopedImporters.length} {scopedImporters.length === 1 ? "company" : "companies"}
               </div>
               <div className="text-[11px] text-emerald-400 mt-0.5 tabular-nums print:text-emerald-700">
-                {provenImportersCount} รายยืนยันจากรัฐ/เว็บแล้ว
+                {provenImportersCount} verified via registry/web
               </div>
             </div>
           </div>
@@ -406,11 +429,11 @@ export function ExecutiveBriefModal({
           {/* 3. Visual Charts Row: Left = UN Comtrade Donut + Competitor Share Bars, Right = Reverse Ex-Work Waterfall */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 print:grid-cols-2 print-avoid-break">
             {/* LEFT VISUAL: UN Comtrade Share Donut + Competitor Bars */}
-            <div className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-4 space-y-3 print:bg-white print:border-slate-300">
+            <div className="rounded-xl bg-[#3A3B3C] border border-[#4E4F50] p-4 space-y-3 print:bg-white print:border-slate-300">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-100 print:text-slate-900">
                   <Globe className="w-3.5 h-3.5 text-[#C7F33C] print:text-lime-700" />
-                  <span>Market Size & Thailand Share</span>
+                  <span>Market Size &amp; Thailand Share</span>
                 </div>
                 <span className="text-[10px] text-slate-400 tabular-nums print:text-slate-600">
                   {comtrade?.source === "UN_COMTRADE_LIVE" || comtrade?.source === "UN_COMTRADE_CACHED"
@@ -422,7 +445,7 @@ export function ExecutiveBriefModal({
               {isLoadingComtrade ? (
                 <div className="py-12 flex items-center justify-center gap-2 text-xs text-slate-400">
                   <Loader2 className="w-4 h-4 animate-spin text-[#C7F33C]" />
-                  <span>กำลังดึงข้อมูลมูลค่านำเข้าจาก UN Comtrade...</span>
+                  <span>Loading import data from UN Comtrade...</span>
                 </div>
               ) : comtrade && comtrade.totalImportUsd > 0 ? (
                 <>
@@ -435,7 +458,7 @@ export function ExecutiveBriefModal({
                           cy="56"
                           r={radius}
                           fill="none"
-                          stroke="#3A3B3C"
+                          stroke="#252728"
                           strokeWidth="12"
                         />
                         {topCompPct > 0 && (
@@ -487,26 +510,26 @@ export function ExecutiveBriefModal({
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-slate-300 truncate print:text-slate-700">
                             <span className="w-2.5 h-2.5 rounded-full bg-sky-400 shrink-0" />
-                            {nonThTop.countryName} (#1 คู่แข่ง)
+                            {nonThTop.countryName} (#1 Competitor)
                           </span>
                           <span className="font-semibold tabular-nums text-sky-400 print:text-sky-700">
                             {nonThTop.sharePct.toFixed(1)}%
                           </span>
                         </div>
                       )}
-                      <div className="pt-1 border-t border-[#3A3B3C] text-[11px] text-slate-400 space-y-0.5 print:border-slate-200 print:text-slate-600">
+                      <div className="pt-1 border-t border-[#4E4F50] text-[11px] text-slate-400 space-y-0.5 print:border-slate-200 print:text-slate-600">
                         {comtrade.thailandUsdPerKg && comtrade.avgWorldUsdPerKg && (
                           <div>
-                            ราคาเฉลี่ยไทย{" "}
+                            Thailand Avg{" "}
                             <strong className="text-slate-200 print:text-slate-900">
                               ${comtrade.thailandUsdPerKg.toFixed(2)}/kg
                             </strong>{" "}
-                            vs ตลาดรวม ${comtrade.avgWorldUsdPerKg.toFixed(2)}/kg
+                            vs. Market Avg ${comtrade.avgWorldUsdPerKg.toFixed(2)}/kg
                           </div>
                         )}
                         {mocRow && mocRow.thExportYtdThb > 0 && (
                           <div>
-                            ยอดส่งออกไทย (MOC YTD):{" "}
+                            Thailand Export (MOC YTD):{" "}
                             <strong className="text-slate-200 print:text-slate-900">
                               {fmtThb(mocRow.thExportYtdThb)}
                             </strong>
@@ -524,7 +547,7 @@ export function ExecutiveBriefModal({
                   </div>
 
                   {/* Top Exporting Competitors Horizontal Bar Chart */}
-                  <div className="space-y-1.5 pt-2 border-t border-[#3A3B3C] print:border-slate-200">
+                  <div className="space-y-1.5 pt-2 border-t border-[#4E4F50] print:border-slate-200">
                     <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 print:text-slate-600">
                       Top Exporting Countries into {countryCfg.code}
                     </div>
@@ -535,7 +558,7 @@ export function ExecutiveBriefModal({
                             className={
                               comp.isThailand
                                 ? "font-bold text-[#C7F33C] print:text-lime-700"
-                                : "text-slate-300 print:text-slate-800"
+                                : "text-slate-200 print:text-slate-800"
                             }
                           >
                             {comp.countryName}
@@ -545,7 +568,7 @@ export function ExecutiveBriefModal({
                             {fmtUsd(comp.valueUsd)} ({comp.sharePct.toFixed(1)}%)
                           </span>
                         </div>
-                        <div className="h-1.5 w-full rounded-full bg-[#3A3B3C] overflow-hidden print:bg-slate-200">
+                        <div className="h-1.5 w-full rounded-full bg-[#252728] overflow-hidden print:bg-slate-200">
                           <div
                             className={`h-full rounded-full ${
                               comp.isThailand
@@ -561,10 +584,10 @@ export function ExecutiveBriefModal({
                 </>
               ) : (
                 <div className="py-8 text-center space-y-1.5 text-xs text-slate-400">
-                  <p>{comtrade?.note || "ยังไม่มีข้อมูล UN Comtrade สำหรับประเทศและ HS Code นี้"}</p>
+                  <p>{comtrade?.note || "No UN Comtrade data available for this country and HS code yet."}</p>
                   {mocRow && mocRow.thExportYtdThb > 0 && (
                     <p className="text-slate-200 font-semibold print:text-slate-900">
-                      อ้างอิงกรมการค้าต่างประเทศ (MOC): ไทยส่งออกไป {countryCfg.name} มูลค่า{" "}
+                      Thailand MOC Reference: YTD exports to {countryCfg.name} totaled{" "}
                       {fmtThb(mocRow.thExportYtdThb)}
                     </p>
                   )}
@@ -573,7 +596,7 @@ export function ExecutiveBriefModal({
             </div>
 
             {/* RIGHT VISUAL: Reverse Ex-Work Waterfall + Local Price Corridor */}
-            <div className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-4 space-y-3 print:bg-white print:border-slate-300">
+            <div className="rounded-xl bg-[#3A3B3C] border border-[#4E4F50] p-4 space-y-3 print:bg-white print:border-slate-300">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-100 print:text-slate-900">
                   <TrendingUp className="w-3.5 h-3.5 text-[#C7F33C] print:text-lime-700" />
@@ -589,13 +612,13 @@ export function ExecutiveBriefModal({
                 {wfBars.map((bar) => (
                   <div key={bar.label} className="space-y-1">
                     <div className="flex items-center justify-between text-xs tabular-nums">
-                      <span className="text-slate-300 print:text-slate-800">{bar.label}</span>
+                      <span className="text-slate-200 print:text-slate-800">{bar.label}</span>
                       <span className="font-bold text-slate-100 print:text-slate-900">
                         ฿{bar.value.toFixed(1)}{" "}
                         <span className="text-[10px] font-normal text-slate-400">({bar.pct}%)</span>
                       </span>
                     </div>
-                    <div className="h-2.5 w-full rounded-full bg-[#3A3B3C] overflow-hidden print:bg-slate-200">
+                    <div className="h-2.5 w-full rounded-full bg-[#252728] overflow-hidden print:bg-slate-200">
                       <div className={`h-full rounded-full ${bar.color}`} style={{ width: `${bar.pct}%` }} />
                     </div>
                   </div>
@@ -603,9 +626,9 @@ export function ExecutiveBriefModal({
               </div>
 
               {/* Local Price Corridor */}
-              <div className="pt-3 border-t border-[#3A3B3C] space-y-2 print:border-slate-200">
+              <div className="pt-3 border-t border-[#4E4F50] space-y-2 print:border-slate-200">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-bold uppercase tracking-wider text-slate-400 print:text-slate-600">
+                  <span className="font-bold uppercase tracking-wider text-slate-300 print:text-slate-600">
                     Local Shelf Price Corridor ({scopedListings.length} listings)
                   </span>
                   {waterfall.isEstimatedShelf && (
@@ -614,7 +637,7 @@ export function ExecutiveBriefModal({
                 </div>
 
                 {priceStats.min !== null && priceStats.median !== null && priceStats.max !== null ? (
-                  <div className="grid grid-cols-3 gap-2 text-center bg-[#252728] border border-[#3A3B3C] rounded-lg p-2 tabular-nums print:bg-slate-50 print:border-slate-300">
+                  <div className="grid grid-cols-3 gap-2 text-center bg-[#252728] border border-[#4E4F50] rounded-lg p-2 tabular-nums print:bg-slate-50 print:border-slate-300">
                     <div>
                       <div className="text-[10px] text-slate-400 print:text-slate-600">Lowest</div>
                       <div className="text-xs font-bold text-slate-200 print:text-slate-900">
@@ -635,8 +658,9 @@ export function ExecutiveBriefModal({
                     </div>
                   </div>
                 ) : (
-                  <p className="text-[11px] text-slate-400 print:text-slate-600">
-                    ยังไม่ได้สแกนราคาขายจริงในประเทศนี้ — ใช้ราคาอ้างอิง ฿{wf.shelfPriceThb.toFixed(0)} เพื่อคำนวณเบื้องต้น
+                  <p className="text-[11px] text-slate-300 print:text-slate-600">
+                    No local retail prices scanned yet — using estimated benchmark shelf price of ฿
+                    {wf.shelfPriceThb.toFixed(0)} for preliminary calculation.
                   </p>
                 )}
 
@@ -651,7 +675,7 @@ export function ExecutiveBriefModal({
           </div>
 
           {/* 4. Top 5 Verified Importers Ready to Pitch */}
-          <div className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-4 space-y-2.5 print:bg-white print:border-slate-300 print-avoid-break">
+          <div className="rounded-xl bg-[#3A3B3C] border border-[#4E4F50] p-4 space-y-2.5 print:bg-white print:border-slate-300 print-avoid-break">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-100 print:text-slate-900">
                 <Building2 className="w-3.5 h-3.5 text-[#C7F33C] print:text-lime-700" />
@@ -666,7 +690,7 @@ export function ExecutiveBriefModal({
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-[#3A3B3C] text-[10px] uppercase tracking-wider text-slate-400 print:border-slate-300 print:text-slate-600">
+                    <tr className="border-b border-[#4E4F50] text-[10px] uppercase tracking-wider text-slate-400 print:border-slate-300 print:text-slate-600">
                       <th className="py-1.5 pr-3">Company</th>
                       <th className="py-1.5 pr-3">Source</th>
                       <th className="py-1.5 pr-3">Qualification</th>
@@ -678,7 +702,7 @@ export function ExecutiveBriefModal({
                     {scopedImporters.slice(0, 5).map((imp) => (
                       <tr
                         key={imp.id}
-                        className="border-b border-[#3A3B3C]/60 last:border-b-0 print:border-slate-200"
+                        className="border-b border-[#4E4F50]/60 last:border-b-0 print:border-slate-200"
                       >
                         <td className="py-2 pr-3 font-semibold text-slate-100 print:text-slate-900">
                           {imp.companyName}
@@ -691,7 +715,7 @@ export function ExecutiveBriefModal({
                               ? `${imp.shipmentCount} SKUs / Reg`
                               : "Ready to qualify"}
                         </td>
-                        <td className="py-2 pr-3 text-slate-400 tabular-nums print:text-slate-700">
+                        <td className="py-2 pr-3 text-slate-300 tabular-nums print:text-slate-700">
                           {imp.phone || imp.website || imp.email || "—"}
                         </td>
                         <td className="py-2 text-right font-bold text-[#C7F33C] tabular-nums print:text-lime-700">
@@ -703,18 +727,19 @@ export function ExecutiveBriefModal({
                 </table>
               </div>
             ) : (
-              <p className="text-xs text-slate-400 py-3">
-                ยังไม่มีรายชื่อผู้นำเข้าของประเทศ {countryCfg.name} ในฐานข้อมูล — กดปุ่ม + บนหน้าหลักเพื่อดึงจาก API รัฐหรือ Google Maps
+              <p className="text-xs text-slate-300 py-3">
+                No target importers recorded for {countryCfg.name} yet — use the &quot;+&quot; menu on the
+                main toolbar to import from government registries or Google Maps.
               </p>
             )}
           </div>
 
           {/* 5. Regulatory, FTA & Entry Action Summary */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs print:grid-cols-3 print-avoid-break">
-            <div className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-3.5 space-y-1 print:bg-slate-50 print:border-slate-300">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400 print:text-slate-600">
+            <div className="rounded-xl bg-[#3A3B3C] border border-[#4E4F50] p-3.5 space-y-1 print:bg-slate-50 print:border-slate-300">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-300 print:text-slate-600">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#C7F33C] print:text-lime-700" />
-                <span>Regulatory & Halal</span>
+                <span>Regulatory &amp; Halal</span>
               </div>
               <p className="text-slate-200 leading-relaxed print:text-slate-800">{countryCfg.regSummary}</p>
               <div className="flex flex-wrap gap-1 pt-1">
@@ -729,10 +754,10 @@ export function ExecutiveBriefModal({
               </div>
             </div>
 
-            <div className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-3.5 space-y-1 print:bg-slate-50 print:border-slate-300">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400 print:text-slate-600">
+            <div className="rounded-xl bg-[#3A3B3C] border border-[#4E4F50] p-3.5 space-y-1 print:bg-slate-50 print:border-slate-300">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-300 print:text-slate-600">
                 <Ship className="w-3.5 h-3.5 text-sky-400 print:text-sky-700" />
-                <span>Logistics & Tariff</span>
+                <span>Logistics &amp; Tariff</span>
               </div>
               <p className="text-slate-200 leading-relaxed print:text-slate-800">
                 FTA Duty <strong>{countryCfg.ftaDutyPct}%</strong> (MFN {countryCfg.mfnDutyPct}%) · VAT{" "}
@@ -743,13 +768,14 @@ export function ExecutiveBriefModal({
               </p>
             </div>
 
-            <div className="rounded-xl bg-[#1E1F21] border border-[#3A3B3C] p-3.5 space-y-1 print:bg-slate-50 print:border-slate-300">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400 print:text-slate-600">
+            <div className="rounded-xl bg-[#3A3B3C] border border-[#4E4F50] p-3.5 space-y-1 print:bg-slate-50 print:border-slate-300">
+              <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-300 print:text-slate-600">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 print:text-emerald-700" />
                 <span>Recommended Entry Mode</span>
               </div>
               <p className="text-slate-200 leading-relaxed print:text-slate-800">
-                OBM 80% (Carebeau / Enjoy / Homm) ทดลองตลาดผ่านผู้นำเข้า 1–2 รายแรก (MOQ 3,000 ชิ้น/SKU) ควบคู่เสนอ OEM 20% สำหรับเชนที่มีแบรนด์ตัวเอง
+                80% OBM (Carebeau / Enjoy / Homm) market pilot via 1–2 initial distributors (MOQ 3,000
+                pcs/SKU), alongside 20% OEM proposals for private-label retail chains.
               </p>
             </div>
           </div>
