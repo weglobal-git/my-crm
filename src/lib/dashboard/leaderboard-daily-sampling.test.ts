@@ -45,7 +45,7 @@ test('leaderboard-daily-sampling: correctly samples daily health and aggregates 
       invoiceId: null,
       isPinned: false,
       hotNote: null,
-      createdAt: createBangkokDate(2026, 8, 20),
+      createdAt: createBangkokDate(2026, 8, 30, 10, 0, 0),
       updatedAt: createBangkokDate(2026, 9, 5),
       company: { id: 'comp-1', name: 'Clean Co', displayName: 'Clean Co' },
       owner: { id: 'user-clean', name: 'Clean Rep', email: null, image: null, departments: [] },
@@ -173,7 +173,7 @@ test('leaderboard-daily-sampling: historical sampling retains earlier log when n
       invoiceId: null,
       isPinned: false,
       hotNote: null,
-      createdAt: createBangkokDate(2026, 8, 20),
+      createdAt: createBangkokDate(2026, 9, 2, 10, 0),
       updatedAt: createBangkokDate(2026, 9, 6, 8, 28),
       company: { id: 'comp-mild', name: 'Maple Jidapa', displayName: 'Maple Jidapa' },
       owner: { id: 'user-mild', name: 'Mild', email: null, image: null, departments: [] },
@@ -282,7 +282,7 @@ test('leaderboard-daily-sampling: OPEN deal with expired due date is counted as 
   assert.equal(oct6Record.redCardsCount, 1, 'Should count deal as red card because due date is expired');
   assert.equal(oct6Record.redCardDetails.length, 1);
   assert.equal(oct6Record.redCardDetails[0].topic, 'Follow Up M2J');
-  assert.equal(oct6Record.redCardDetails[0].redHoursToday, 9);
+  assert.equal(oct6Record.redCardDetails[0].redHoursToday, 3.2);
   assert.ok(oct6Record.redCardDetails[0].overdueWorkingHours > 0);
 });
 
@@ -489,18 +489,18 @@ test('leaderboard-daily-sampling: historical due date is reconstructed from logs
   assert.equal(oct6Record.cleanCardsCount, 1);
   assert.equal(oct6Record.redHours, 0);
 
-  // Day 7 (Oct 7): Red Card starting at 08:00 on 07 Oct (9h today, 9h overdue - NOT 134.4h!)
+  // Day 7 (Oct 7): Yellow all day on Due Date (0 Red under 3-stage workday timing)
   const oct7Record = yuiSummary.dailyRecords.find((r) => r.dateKey === '2026-10-07');
   assert.ok(oct7Record);
-  assert.equal(oct7Record.redCardsCount, 1, 'Oct 7 is due date reached');
-  assert.equal(oct7Record.redHours, 9);
-  assert.equal(oct7Record.redCardDetails[0].overdueWorkingHours, 9, 'Overdue hours should be 9h from due date start, NOT 134h');
+  assert.equal(oct7Record.redCardsCount, 0, 'Oct 7 is Due Date (Yellow all day, 0 Red)');
+  assert.equal(oct7Record.redHours, 0);
 
-  // Day 8 (Oct 8): Clean! Updated at 10:21
+  // Day 8 (Oct 8): Red from 08:00 until updated at 10:21 (2.4h rounded from 2h21m, NOT 134h!)
   const oct8Record = yuiSummary.dailyRecords.find((r) => r.dateKey === '2026-10-08');
   assert.ok(oct8Record);
-  assert.equal(oct8Record.redCardsCount, 0, 'Oct 8 is clean because updated at 10:21');
-  assert.equal(oct8Record.cleanCardsCount, 1);
+  assert.equal(oct8Record.redCardsCount, 1, 'Oct 8 turns Red at 08:00 until cleared at 10:21');
+  assert.equal(oct8Record.redHours, 2.4);
+  assert.equal(oct8Record.redCardDetails[0].overdueWorkingHours, 2.4, 'Overdue hours should be 2.4h from Oct 8 08:00, NOT 134h');
 });
 
 test('leaderboard-daily-sampling Regression: closing all open cards after clean working days retains 50 XP Card Health', () => {
@@ -561,7 +561,7 @@ test('leaderboard-daily-sampling Regression: closing all open cards after clean 
   assert.equal(summary.kpiStatus, 'Perfect');
 });
 
-test('leaderboard-daily-sampling v2: [TIER:0H] notes do not reset timer and 2-Stage Due Date stays clean until 17:00', () => {
+test('leaderboard-daily-sampling v2: [TIER:0H] notes do not reset timer and 3-Stage Due Date stays clean on Due Date & turns Red next workday 08:00', () => {
   const users = [{ id: 'user-rep', name: 'Rep' }];
 
   const dealDueToday: KanbanCardDTO = {
@@ -622,7 +622,7 @@ test('leaderboard-daily-sampling v2: [TIER:0H] notes do not reset timer and 2-St
     .dailyRecords.find((r) => r.dateKey === '2026-10-05')!;
   assert.equal(afternoonRec.redCardsCount, 0, 'Must be Amber Due Today (0 Red) before 17:00');
 
-  // 2. Sampled at 23:00 on Oct 5 (past 17:00 without a real >= +9h/+27h update) -> Red (9h missed workday)!
+  // 2. Sampled at 23:00 on Oct 5 (still Due Date under 3-stage timing -> Yellow / 0 Red)
   const nightSampling = calculateDailySamplingForMonth({
     departmentUsers: users,
     deals: [dealDueToday],
@@ -635,8 +635,23 @@ test('leaderboard-daily-sampling v2: [TIER:0H] notes do not reset timer and 2-St
   const nightRec = nightSampling
     .get('user-rep')!
     .dailyRecords.find((r) => r.dateKey === '2026-10-05')!;
-  assert.equal(nightRec.redCardsCount, 1, '[TIER:0H] note must NOT clear Due Date; turns Red past 17:00');
-  assert.equal(nightRec.redHours, 9);
+  assert.equal(nightRec.redCardsCount, 0, 'Due Date stays Yellow all day (0 Red on Oct 5)');
+
+  // 3. Sampled on Oct 6 at 17:00 (next working day without real >= +9h/+27h update) -> Red (9h missed workday)!
+  const nextDaySampling = calculateDailySamplingForMonth({
+    departmentUsers: users,
+    deals: [dealDueToday],
+    month: 10,
+    year: 2026,
+    companyHolidays: new Set(['2026-10-03']),
+    leavesByUser: new Map(),
+    asOfDate: createBangkokDate(2026, 9, 6, 17, 0, 0),
+  });
+  const nextDayRec = nextDaySampling
+    .get('user-rep')!
+    .dailyRecords.find((r) => r.dateKey === '2026-10-06')!;
+  assert.equal(nextDayRec.redCardsCount, 1, '[TIER:0H] note must NOT clear Due Date; turns Red next working day at 08:00');
+  assert.equal(nextDayRec.redHours, 9);
 });
 
 test('leaderboard-daily-sampling v2.2: Heavy-Load Shield records graceDaysCount when holding >= 15 active cards with only 1 red card', () => {

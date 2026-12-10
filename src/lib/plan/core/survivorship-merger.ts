@@ -313,7 +313,7 @@ export function getSourceTrustTierForProvider(sourceType: string): SourceTrustTi
   ) {
     return "T5_VERIFIED_CONTACT_API";
   }
-  if (s === "GOOGLE_PLACES" || s === "T6_GOOGLE_PLACES") {
+  if (s === "GOOGLE_PLACES" || s === "MANUAL_INTAKE" || s === "T6_GOOGLE_PLACES") {
     return "T6_GOOGLE_PLACES";
   }
   if (

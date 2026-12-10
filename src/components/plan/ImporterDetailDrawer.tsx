@@ -19,6 +19,7 @@ import {
   Plus,
   ShieldCheck,
   Sparkles,
+  Trash2,
   User,
   Users,
   UserSearch,
@@ -81,6 +82,8 @@ interface ImporterDetailDrawerProps {
   onAnalyze: (importerId: string) => Promise<void>;
   onPushToCrm: (importerId: string) => Promise<void>;
   onQueueDeepResearch: (importerId: string) => Promise<string | null>;
+  onPromptCopied?: (label: string, etaLabel: string) => void;
+  onDismiss?: (importerId: string, companyName: string) => Promise<void>;
 }
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -106,9 +109,10 @@ const SOURCE_LABELS: Record<string, string> = {
   GOV_REGISTRY: "Gov Registry",
   TH_MOC: "TH MOC",
   GOOGLE_PLACES: "Google Maps B2B",
+  MANUAL_INTAKE: "Manual Intake",
   SERP_DISTRIBUTOR: "Web B2B",
   AI_RESEARCH: "AI Research",
-  ANTIGRAVITY_LOCAL_AGENT: "Local AI Cron",
+  ANTIGRAVITY_LOCAL_AGENT: "Local AI ($0)",
 };
 
 function formatVerificationBadge(status?: string): { label: string; cls: string } {
@@ -147,7 +151,7 @@ function formatVerificationBadge(status?: string): { label: string; cls: string 
 }
 
 function formatResearchChannel(channel: string): string {
-  if (channel === "LOCAL_ANTIGRAVITY_CRON") return "Local AI Cron";
+  if (channel === "LOCAL_ANTIGRAVITY_CRON") return "Local AI ($0)";
   if (channel === "WEB_GEMINI_API" || channel === "WEB_AI" || channel === "GEMINI_SEARCH") {
     return "Web AI";
   }
@@ -221,7 +225,7 @@ function sanitizeWhatsappDigits(raw: string | null | undefined): string | null {
 }
 
 function buildFallbackAntigravityPrompt(companyName: string, countryCode: string): string {
-  return `Run priority deep research for queued SB Interlab export importer "${companyName}" (${countryCode}) using: npm --prefix /Users/light/my-crm run export-job:claim -- --job deep_company_research --limit 1, research via search_web and export-job:fetch-page, and ingest via export-job:ingest.`;
+  return `Run priority deep research for queued SB Interlab export importer "${companyName}" (${countryCode}) using: npm --prefix /Users/light/my-crm run export-job:claim -- --job deep_company_research --country ${countryCode} --limit 1, research via search_web and export-job:fetch-page, and ingest via export-job:ingest.`;
 }
 
 export function ImporterDetailDrawer({
@@ -235,6 +239,8 @@ export function ImporterDetailDrawer({
   onAnalyze,
   onPushToCrm,
   onQueueDeepResearch,
+  onPromptCopied,
+  onDismiss,
 }: ImporterDetailDrawerProps) {
   const [mounted, setMounted] = useState(false);
   const [internalIsOpen, setInternalIsOpen] = useState(false);
@@ -244,7 +250,9 @@ export function ImporterDetailDrawer({
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isPushing, setIsPushing] = useState(false);
   const [isQueuingResearch, setIsQueuingResearch] = useState(false);
+  const [isDismissing, setIsDismissing] = useState(false);
   const [copiedPitch, setCopiedPitch] = useState(false);
+  const [copiedWhatsapp, setCopiedWhatsapp] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [localPromptOverride, setLocalPromptOverride] = useState<{
     id: string;
@@ -290,9 +298,15 @@ export function ImporterDetailDrawer({
     | {
         fitScore?: number;
         profileSummary?: string;
+        positioningAngle?: string;
+        recommendedCategories?: string[];
         recommendedCarebeauSkus?: string[];
         pitchEmailSubject?: string;
         pitchMessage?: string;
+        whatsappOpener?: string;
+        targetContactName?: string | null;
+        targetContactTitle?: string | null;
+        portfolioUrl?: string;
       }
     | null;
 
@@ -399,6 +413,7 @@ export function ImporterDetailDrawer({
   const handleCopyPrompt = async () => {
     await navigator.clipboard.writeText(effectivePrompt);
     setCopiedPrompt(true);
+    onPromptCopied?.(`${active.companyName} (${active.countryCode})`, "~1–2 min");
     setTimeout(() => setCopiedPrompt(false), 1800);
   };
 
@@ -409,6 +424,23 @@ export function ImporterDetailDrawer({
     );
     setCopiedPitch(true);
     setTimeout(() => setCopiedPitch(false), 1800);
+  };
+
+  const handleCopyWhatsapp = async () => {
+    if (!ai?.whatsappOpener) return;
+    await navigator.clipboard.writeText(ai.whatsappOpener);
+    setCopiedWhatsapp(true);
+    setTimeout(() => setCopiedWhatsapp(false), 1800);
+  };
+
+  const handleDismiss = async () => {
+    if (!onDismiss) return;
+    setIsDismissing(true);
+    try {
+      await onDismiss(active.id, active.companyName);
+    } finally {
+      setIsDismissing(false);
+    }
   };
 
   const subBarActions: SubBarActionItem[] = [
@@ -428,6 +460,19 @@ export function ImporterDetailDrawer({
       disabled: isAnalyzing,
       loading: isAnalyzing,
     },
+    ...(onDismiss
+      ? [
+          {
+            id: "dismiss-importer",
+            label: "Remove / Disqualify",
+            icon: Trash2,
+            variant: "danger" as const,
+            onClick: () => void handleDismiss(),
+            disabled: isDismissing,
+            loading: isDismissing,
+          },
+        ]
+      : []),
   ];
 
   const latestResearch = active.latestResearch ?? null;
@@ -1086,16 +1131,34 @@ export function ImporterDetailDrawer({
 
             {/* Section 5: AI Sales Pitch & Deep Research */}
             <div className="bg-[#3A3B3C] border border-[#4E4F50] rounded-2xl p-5 space-y-4">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <h3 className="text-xs font-bold text-slate-100 uppercase tracking-wider flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-[#C7F33C]" />
                   <span>AI Sales Pitch &amp; Deep Research</span>
                 </h3>
-                {typeof ai?.fitScore === "number" && (
-                  <span className="px-2.5 py-0.5 rounded-full bg-[#C7F33C] text-black font-bold text-[10px] tabular-nums">
-                    Pitch Fit {ai.fitScore}/100
-                  </span>
-                )}
+                <div className="flex items-center gap-2">
+                  {ai && (
+                    <button
+                      type="button"
+                      disabled={isAnalyzing}
+                      onClick={() => void handleAnalyze()}
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#252728] hover:bg-[#4E4F50] border border-[#4E4F50] text-[10px] font-semibold text-slate-200 cursor-pointer transition-colors disabled:opacity-40"
+                      title="Regenerate pitch using latest contacts, port distance & non-competing categories"
+                    >
+                      {isAnalyzing ? (
+                        <Loader2 className="w-3 h-3 animate-spin text-[#C7F33C]" />
+                      ) : (
+                        <Sparkles className="w-3 h-3 text-[#C7F33C]" />
+                      )}
+                      <span>{isAnalyzing ? "Refreshing..." : "Regenerate"}</span>
+                    </button>
+                  )}
+                  {typeof ai?.fitScore === "number" && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-[#C7F33C] text-black font-bold text-[10px] tabular-nums">
+                      Pitch Fit {ai.fitScore}/100
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* AI Sales Pitch */}
@@ -1105,10 +1168,50 @@ export function ImporterDetailDrawer({
                     <p className="text-xs text-slate-200 leading-relaxed">{ai.profileSummary}</p>
                   )}
 
+                  {ai.positioningAngle && (
+                    <div className="rounded-xl bg-[#252728] border border-[#4E4F50]/60 px-3 py-2 text-[11px] text-slate-300 leading-relaxed">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-sky-300 mr-1.5">
+                        Positioning:
+                      </span>
+                      {ai.positioningAngle}
+                    </div>
+                  )}
+
+                  {ai.recommendedCategories && ai.recommendedCategories.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          Recommended Non-Competing Categories
+                        </div>
+                        {ai.portfolioUrl && toSafeHttpUrl(ai.portfolioUrl) && (
+                          <a
+                            href={toSafeHttpUrl(ai.portfolioUrl)!}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#C7F33C] hover:underline"
+                          >
+                            <span>Full Carebeau Portfolio</span>
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ai.recommendedCategories.map((cat, idx) => (
+                          <span
+                            key={idx}
+                            className="px-2.5 py-1 rounded-lg bg-[#252728] text-sky-300 border border-sky-500/30 text-[11px]"
+                          >
+                            {cat}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {ai.recommendedCarebeauSkus && ai.recommendedCarebeauSkus.length > 0 && (
                     <div className="space-y-1.5">
                       <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Recommended SB SKUs
+                        Reference SB SKUs
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {ai.recommendedCarebeauSkus.map((sku, idx) => (
@@ -1126,8 +1229,14 @@ export function ImporterDetailDrawer({
                   {ai.pitchMessage && (
                     <div className="rounded-xl bg-[#252728] border border-[#4E4F50]/60 p-4 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
-                        <div className="text-xs font-bold text-slate-100 truncate">
-                          {ai.pitchEmailSubject || "Outreach Pitch"}
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                            Day-0 Plain-Text Email
+                            {ai.targetContactName ? ` · To ${ai.targetContactName}` : ""}
+                          </div>
+                          <div className="text-xs font-bold text-slate-100 truncate mt-0.5">
+                            {ai.pitchEmailSubject || "Outreach Pitch"}
+                          </div>
                         </div>
                         <button
                           type="button"
@@ -1139,11 +1248,52 @@ export function ImporterDetailDrawer({
                           ) : (
                             <Copy className="w-3 h-3" />
                           )}
-                          <span>{copiedPitch ? "Copied" : "Copy Pitch"}</span>
+                          <span>{copiedPitch ? "Copied" : "Copy Email"}</span>
                         </button>
                       </div>
                       <p className="text-xs text-slate-300 whitespace-pre-line leading-relaxed">
                         {ai.pitchMessage}
+                      </p>
+                    </div>
+                  )}
+
+                  {ai.whatsappOpener && (
+                    <div className="rounded-xl bg-[#252728] border border-emerald-500/30 p-3.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                          <MessageCircle className="w-3 h-3" />
+                          <span>Day-2 WhatsApp Follow-Up</span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyWhatsapp()}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#3A3B3C] border border-[#4E4F50] text-[10px] font-semibold text-slate-200 hover:text-white cursor-pointer transition-colors"
+                          >
+                            {copiedWhatsapp ? (
+                              <Check className="w-3 h-3 text-[#C7F33C]" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            <span>{copiedWhatsapp ? "Copied" : "Copy"}</span>
+                          </button>
+                          {companyWhatsappDigits && (
+                            <a
+                              href={`https://wa.me/${companyWhatsappDigits}?text=${encodeURIComponent(
+                                ai.whatsappOpener
+                              )}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-950/70 border border-emerald-500/40 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-900/60 transition-colors"
+                            >
+                              <MessageCircle className="w-3 h-3" />
+                              <span>Open WhatsApp</span>
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-300 whitespace-pre-line leading-relaxed">
+                        {ai.whatsappOpener}
                       </p>
                     </div>
                   )}

@@ -69,3 +69,20 @@ When working on Pipeline (`/pipeline`), KanbanBoard, EditDealPanel, or any deal-
 6. **Mandatory Verification**: You MUST run `npm run verify:pipeline` before completing your turn, ensuring 0 TypeScript errors and all automated tests pass.
 
 <!-- END:pipeline-deal-panel-architecture -->
+
+<!-- BEGIN:poteto-anti-slop -->
+
+## Code Quality & Anti-Slop Enforcers (Poteto Pyramid)
+
+Do not add prose rules for checks that can be enforced automatically. Follow `.agents/skills/poteto-anti-slop/SKILL.md` and run automated enforcers before completing work:
+
+| Rule / Boundary | Tier-2 Enforcer |
+| --- | --- |
+| TypeScript strict compile across repo | `npm run typecheck` |
+| `/plan` zero shadows, English-only UI, no `server-only` in `core/`, no `revalidatePath('/pipeline')`, no v1 `exportImporterLead` in `/plan` APIs, God-file & `console.log` ratchets, Manual-Only AI mode | `npm run verify:guards` + `npm run test:guards` |
+| `/plan` ESLint architectural & hygiene rules | `npm run lint:plan` |
+| Full `/plan` verification gate | `npm run verify:plan` |
+| Full repository verification gate | `npm run verify:all` |
+| Codebase slop, God-files, dead files & prose audit | `npm run audit:slop` |
+
+<!-- END:poteto-anti-slop -->

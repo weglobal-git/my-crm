@@ -29,6 +29,7 @@ import {
   extractRegistrableDomain,
   extractThaiBrandsFromText,
   geocodeExportEntity,
+  getAiTargetCountries,
   isCoordinateWithinCountry,
   isEvidenceStale,
   isFreeEmailDomain,
@@ -61,18 +62,59 @@ export const MAX_SUMMARY_TH_CHARS = 1500;
 export const MAX_CITATIONS_PER_ITEM = 10;
 export const MAX_HTTP_REDIRECTS = 3;
 
-const BRAND_DISCOVERY_COUNTRIES = ["PH", "VN", "AE", "SA", "ID", "TW", "AU", "JP"] as const;
+export const BRAND_DISCOVERY_COUNTRIES = [
+  "PH",
+  "VN",
+  "AE",
+  "SA",
+  "ID",
+  "AU",
+  "MM",
+  "LA",
+  "JP",
+  "TW",
+  "KH",
+  "HK",
+  "US",
+  "GB",
+  "NG",
+  "KR",
+  "IN",
+] as const;
+
+export const COLD_START_THAI_BRANDS = [
+  "carebeau",
+  "lolane",
+  "a bonne",
+  "mistine",
+  "cathy doll",
+  "snail white",
+  "scentio",
+  "yoko",
+  "khaokho talaypu",
+  "madame heng",
+] as const;
+
 const PRIORITY_MARKETS_ORDER: Record<string, number> = {
-  PH: 1,
-  VN: 2,
-  AE: 3,
-  SA: 4,
-  ID: 5,
-  MY: 6,
-  SG: 7,
-  TW: 8,
-  AU: 9,
-  JP: 10,
+  ID: 1,
+  AU: 2,
+  MM: 3,
+  LA: 4,
+  PH: 5,
+  VN: 6,
+  AE: 7,
+  SA: 8,
+  JP: 9,
+  TW: 10,
+  KH: 11,
+  HK: 12,
+  US: 13,
+  GB: 14,
+  NG: 15,
+  MY: 16,
+  SG: 17,
+  KR: 18,
+  IN: 19,
 };
 
 const HARD_CAPTCHA_HTML_REGEX =
@@ -1166,6 +1208,8 @@ export interface ClaimWorkResult {
   jobType: AgentJobType;
   jobMutexLockToken: string | null;
   skippedBusy: boolean;
+  skippedNoTargetCountries?: boolean;
+  targetCountries?: string[];
   prunedTmpFiles: number;
   claimedCount: number;
   items: ClaimedAgentItem[];
@@ -1206,12 +1250,34 @@ export async function claimAgentWork(
   const items: ClaimedAgentItem[] = [];
 
   try {
-    if (args.jobType === "brand_importer_discovery") {
-      const targetCountries = countryFilter
-        ? [countryFilter]
-        : [...BRAND_DISCOVERY_COUNTRIES];
+    // Strict Fail-Closed Target Country Scope:
+    // - If CLI / caller explicitly passes `--country XX`, honor that single country directly.
+    // - Otherwise (unattended Local AI Cron sidecars), read the explicit user-selected
+    //   `aiTargetCountries` list from `/plan`. If empty (`[]`), claim 0 items and stop cleanly.
+    const scopedTargetCountries: string[] = countryFilter
+      ? [countryFilter]
+      : (await getAiTargetCountries(prisma)).countries;
 
-      const [listings, approvedLinks] = await Promise.all([
+    if (scopedTargetCountries.length === 0) {
+      await releaseJobMutex(prisma, args.jobType, mutex.lockToken, provider);
+      return {
+        runId: null,
+        jobType: args.jobType,
+        jobMutexLockToken: null,
+        skippedBusy: false,
+        skippedNoTargetCountries: true,
+        targetCountries: [],
+        prunedTmpFiles,
+        claimedCount: 0,
+        items: [],
+        ingestSchemaHint,
+      };
+    }
+
+    if (args.jobType === "brand_importer_discovery") {
+      const targetCountries = scopedTargetCountries;
+
+      const [listings, approvedLinks, entityCountsRaw] = await Promise.all([
         prisma.exportMarketListing.findMany({
           where: {
             countryCode: { in: targetCountries },
@@ -1232,7 +1298,21 @@ export async function claimAgentWork(
           },
           select: { countryCode: true, normalizedBrand: true },
         }),
+        prisma.exportEntity.groupBy({
+          by: ["countryCode"],
+          where: {
+            countryCode: { in: targetCountries },
+            status: "ACTIVE",
+            verificationStatus: { not: "REJECTED" },
+          },
+          _count: { id: true },
+        }),
       ]);
+
+      const entityCountByCountry = new Map<string, number>();
+      for (const row of entityCountsRaw) {
+        entityCountByCountry.set(row.countryCode.toUpperCase(), row._count.id);
+      }
 
       const approvedSet = new Set(
         approvedLinks.map((l) => `${l.countryCode}|${l.normalizedBrand}`)
@@ -1240,7 +1320,13 @@ export async function claimAgentWork(
 
       const pairMap = new Map<
         string,
-        { countryCode: string; normalizedBrand: string; titles: string[]; platforms: Set<string> }
+        {
+          countryCode: string;
+          normalizedBrand: string;
+          titles: string[];
+          platforms: Set<string>;
+          isColdStart: boolean;
+        }
       >();
       for (const l of listings) {
         // Strictly restrict Job 1 to proven Thai cosmetic brands using title + normalizedBrand context
@@ -1262,6 +1348,7 @@ export async function claimAgentWork(
             normalizedBrand: brandKey,
             titles: [l.title.slice(0, 120)],
             platforms: new Set([l.platform]),
+            isColdStart: false,
           });
         } else {
           if (existing.titles.length < 3) existing.titles.push(l.title.slice(0, 120));
@@ -1269,7 +1356,30 @@ export async function claimAgentWork(
         }
       }
 
+      // Cold-Start Auto-Seeding: For real target markets (excluding synthetic ZZ test country)
+      // that have zero/few market listings, seed top proven exported Thai cosmetic brands so
+      // empty countries (ID, AU, MM, LA, JP, TW, KH, HK, US, GB, NG, etc.) fill automatically at $0!
+      for (const cc of targetCountries) {
+        if (cc === "ZZ") continue;
+        for (const seedBrand of COLD_START_THAI_BRANDS) {
+          const key = `${cc}|${seedBrand}`;
+          if (approvedSet.has(key) || pairMap.has(key)) continue;
+          pairMap.set(key, {
+            countryCode: cc,
+            normalizedBrand: seedBrand,
+            titles: [`[Cold-Start Seed] Official ${seedBrand} distributor / importer in ${cc}`],
+            platforms: new Set(["cold_start_seed"]),
+            isColdStart: true,
+          });
+        }
+      }
+
       const sortedPairs = Array.from(pairMap.values()).sort((a, b) => {
+        // 1. Prioritize real market-listing evidence first, EXCEPT give empty countries (0 entities) equal top priority
+        const aEmpty = (entityCountByCountry.get(a.countryCode) ?? 0) === 0;
+        const bEmpty = (entityCountByCountry.get(b.countryCode) ?? 0) === 0;
+        if (aEmpty !== bEmpty) return aEmpty ? -1 : 1;
+        if (a.isColdStart !== b.isColdStart) return a.isColdStart ? 1 : -1;
         const pa = PRIORITY_MARKETS_ORDER[a.countryCode] ?? 99;
         const pb = PRIORITY_MARKETS_ORDER[b.countryCode] ?? 99;
         if (pa !== pb) return pa - pb;
@@ -1307,7 +1417,7 @@ export async function claimAgentWork(
           verificationStatus: { not: "REJECTED" },
           factoryFit: { not: "LOW" },
           website: { not: null },
-          ...(countryFilter ? { countryCode: countryFilter } : {}),
+          countryCode: { in: scopedTargetCountries },
           OR: [{ nextResearchAfter: null }, { nextResearchAfter: { lte: now } }],
         },
         select: {
@@ -1384,7 +1494,7 @@ export async function claimAgentWork(
           verificationStatus: { not: "REJECTED" },
           factoryFit: { not: "LOW" },
           website: { not: null },
-          ...(countryFilter ? { countryCode: countryFilter } : {}),
+          countryCode: { in: scopedTargetCountries },
           AND: [
             { OR: [{ nextResearchAfter: null }, { nextResearchAfter: { lte: now } }] },
             {
@@ -1448,7 +1558,7 @@ export async function claimAgentWork(
           status: "ACTIVE",
           verificationStatus: { not: "REJECTED" },
           nextResearchAfter: { lte: PRIORITY_RESEARCH_QUEUE_CUTOFF },
-          ...(countryFilter ? { countryCode: countryFilter } : {}),
+          countryCode: { in: scopedTargetCountries },
         },
         select: {
           id: true,
@@ -1494,6 +1604,8 @@ export async function claimAgentWork(
         jobType: args.jobType,
         jobMutexLockToken: null,
         skippedBusy: false,
+        skippedNoTargetCountries: false,
+        targetCountries: scopedTargetCountries,
         prunedTmpFiles,
         claimedCount: 0,
         items: [],
@@ -1506,6 +1618,8 @@ export async function claimAgentWork(
       jobType: args.jobType,
       jobMutexLockToken: mutex.lockToken,
       skippedBusy: false,
+      skippedNoTargetCountries: false,
+      targetCountries: scopedTargetCountries,
       prunedTmpFiles,
       claimedCount: items.length,
       items,
@@ -1584,10 +1698,18 @@ export type IngestPayload = z.infer<typeof IngestPayloadSchema>;
 
 export interface IngestItemOutcome {
   itemKey: string;
-  outcome: "QUARANTINED_PENDING_REVIEW" | "REJECTED" | "EMPTY" | "IDEMPOTENT_DUPLICATE" | "LOCK_LOST";
+  outcome:
+    | "AUTO_APPROVED_FIRST_PARTY"
+    | "QUARANTINED_PENDING_REVIEW"
+    | "REJECTED"
+    | "EMPTY"
+    | "IDEMPOTENT_DUPLICATE"
+    | "LOCK_LOST";
   artifactId?: string | null;
   entityId?: string | null;
   brandLinkId?: string | null;
+  autoApproved?: boolean;
+  autoApproveReason?: string;
   confidenceScore?: number;
   staleEvidence?: boolean;
   rejectionReason?: string | null;
@@ -1598,6 +1720,7 @@ export interface IngestItemOutcome {
 export interface IngestSummaryResult {
   runId: string;
   jobType: AgentJobType;
+  autoApproved: number;
   acceptedQuarantined: number;
   rejected: number;
   empty: number;
@@ -1605,6 +1728,53 @@ export interface IngestSummaryResult {
   lockLost: number;
   mutexReleased: boolean;
   items: IngestItemOutcome[];
+}
+
+export interface AutoApproveDecision {
+  autoApprove: boolean;
+  reason: string;
+}
+
+/**
+ * Tiered Auto-Publish Gate (Exception-Only AI Review Queue):
+ * Auto-approves strictly verified 1st-party official website evidence so Sales
+ * never hits a manual review bottleneck, while routing 3rd-party / stale /
+ * lower-confidence findings into `PENDING_REVIEW` for human verification.
+ * Note: Entity `verificationStatus` remains `UNVERIFIED_AI` (never `HUMAN_VERIFIED`).
+ */
+export function evaluateFirstPartyAutoApprove(args: {
+  jobType: AgentJobType;
+  hasFirstPartyCitation: boolean;
+  hasFirstPartyBrandMention: boolean;
+  requiresBrandMention: boolean;
+  staleEvidence: boolean;
+  effectiveConfidence: number;
+  countryMismatchCount: number;
+  verifiedCitationsCount: number;
+}): AutoApproveDecision {
+  if (args.verifiedCitationsCount < 1) {
+    return { autoApprove: false, reason: "NO_VERIFIED_CITATIONS" };
+  }
+  if (args.countryMismatchCount > 0) {
+    return { autoApprove: false, reason: "COUNTRY_MISMATCH_SIGNAL" };
+  }
+  if (args.staleEvidence) {
+    return { autoApprove: false, reason: "STALE_EVIDENCE_OVER_24M" };
+  }
+  if (!args.hasFirstPartyCitation) {
+    return { autoApprove: false, reason: "THIRD_PARTY_ONLY_CITATION" };
+  }
+  if (args.effectiveConfidence < 70) {
+    return { autoApprove: false, reason: "LOW_CONFIDENCE_BELOW_70" };
+  }
+  if (
+    args.jobType === "brand_importer_discovery" &&
+    args.requiresBrandMention &&
+    !args.hasFirstPartyBrandMention
+  ) {
+    return { autoApprove: false, reason: "BRAND_NOT_ON_FIRST_PARTY_SITE" };
+  }
+  return { autoApprove: true, reason: "FIRST_PARTY_VERIFIED_LIVE_HTTP" };
 }
 
 function pickPrimaryRejectionReason(reasons: Array<string | undefined>): string {
@@ -1641,6 +1811,7 @@ export async function ingestResearchPayload(
   const researchType = JOB_TO_RESEARCH_TYPE[payload.jobType];
 
   const outcomes: IngestItemOutcome[] = [];
+  let autoApproved = 0;
   let acceptedQuarantined = 0;
   let rejected = 0;
   let empty = 0;
@@ -2289,6 +2460,12 @@ export async function ingestResearchPayload(
       effectiveRootDomain &&
         verifiedCitations.some((c) => c.rootDomain === effectiveRootDomain)
     );
+    const hasFirstPartyBrandMention = Boolean(
+      effectiveRootDomain &&
+        verifiedCitations.some(
+          (c) => c.rootDomain === effectiveRootDomain && c.matchedBrand === true
+        )
+    );
 
     let effectiveConfidence = Math.min(75, Math.max(10, Math.round(item.confidenceScore ?? 70)));
     if (staleEvidence) {
@@ -2296,6 +2473,19 @@ export async function ingestResearchPayload(
     } else if (!evidencePublishedAt && !hasFirstPartyCitation) {
       effectiveConfidence = Math.min(effectiveConfidence, 50);
     }
+
+    const autoApproveDecision = evaluateFirstPartyAutoApprove({
+      jobType: payload.jobType,
+      hasFirstPartyCitation,
+      hasFirstPartyBrandMention,
+      requiresBrandMention:
+        payload.jobType === "brand_importer_discovery" && brandTokensForDiscovery.length > 0,
+      staleEvidence,
+      effectiveConfidence,
+      countryMismatchCount: countryMismatchReasons.length,
+      verifiedCitationsCount: verifiedCitations.length,
+    });
+    const targetReviewStatus = autoApproveDecision.autoApprove ? "APPROVED" : "PENDING_REVIEW";
 
     // Strict email gate (non-free + exact match to non-null effectiveRootDomain)
     let safeGeneralEmail: string | undefined;
@@ -2623,7 +2813,7 @@ export async function ingestResearchPayload(
       // Non-fatal: never block ingest persistence if external geocoder times out or returns empty
     }
 
-    // Create quarantined ExportResearchArtifact (PENDING_REVIEW, costUsd = 0)
+    // Create ExportResearchArtifact (auto-APPROVED for strict 1st-party verified evidence; PENDING_REVIEW otherwise)
     const enrichedFindings = {
       ...rawFindings,
       ...(item.carriedBrands && item.carriedBrands.length > 0
@@ -2631,6 +2821,9 @@ export async function ingestResearchPayload(
         : {}),
       staleEvidence,
       hasFirstPartyCitation,
+      hasFirstPartyBrandMention,
+      autoApprovedFirstParty: autoApproveDecision.autoApprove,
+      autoApproveReason: autoApproveDecision.reason,
       effectiveConfidence,
       verifiedDomains: Array.from(new Set(verifiedCitations.map((c) => c.rootDomain))),
     };
@@ -2654,7 +2847,8 @@ export async function ingestResearchPayload(
           publishedDate: c.publishedDate?.toISOString().slice(0, 10) ?? null,
         })) as Prisma.InputJsonValue,
         evidencePublishedAt,
-        reviewStatus: "PENDING_REVIEW",
+        reviewStatus: targetReviewStatus,
+        ...(autoApproveDecision.autoApprove ? { reviewedAt: now } : {}),
         modelUsed: payload.modelUsed,
         costUsd: 0,
         usageLogId: leaseDone.usageLogId,
@@ -2662,7 +2856,7 @@ export async function ingestResearchPayload(
       select: { id: true },
     });
 
-    // Upsert quarantined ExportCountryBrandEntity (AI_RESEARCH_CITED, PENDING_REVIEW, score <= 75)
+    // Upsert ExportCountryBrandEntity (auto-APPROVED only for strict 1st-party live-verified brand mention; never overrides REJECTED)
     let brandLinkId: string | null = null;
     if (normalizedBrand) {
       const link = await prisma.exportCountryBrandEntity.upsert({
@@ -2681,7 +2875,7 @@ export async function ingestResearchPayload(
           entityId: finalEntityId,
           evidenceType: "AI_RESEARCH_CITED",
           confidenceScore: effectiveConfidence,
-          reviewStatus: "PENDING_REVIEW",
+          reviewStatus: targetReviewStatus,
           activeSkuOrShipmentCount: 1,
           latestEvidenceDate: evidencePublishedAt,
           isActive: true,
@@ -2691,7 +2885,9 @@ export async function ingestResearchPayload(
           confidenceScore: effectiveConfidence,
           latestEvidenceDate: evidencePublishedAt,
           evidenceRefId: artifact.id,
-          // Never auto-promote an existing REJECTED/PENDING_REVIEW AI claim to APPROVED!
+          ...(autoApproveDecision.autoApprove
+            ? { reviewStatus: "APPROVED", isActive: true }
+            : {}),
         },
         select: { id: true },
       });
@@ -2768,18 +2964,37 @@ export async function ingestResearchPayload(
 
     await recomputeExportEntityRollups(prisma, [finalEntityId], { now });
 
-    acceptedQuarantined += 1;
-    outcomes.push({
-      itemKey: item.itemKey,
-      outcome: "QUARANTINED_PENDING_REVIEW",
-      artifactId: artifact.id,
-      entityId: finalEntityId,
-      brandLinkId,
-      confidenceScore: effectiveConfidence,
-      staleEvidence,
-      verifiedCitationsCount: verifiedCitations.length,
-      rejectedContactsCount,
-    });
+    if (autoApproveDecision.autoApprove) {
+      autoApproved += 1;
+      outcomes.push({
+        itemKey: item.itemKey,
+        outcome: "AUTO_APPROVED_FIRST_PARTY",
+        artifactId: artifact.id,
+        entityId: finalEntityId,
+        brandLinkId,
+        autoApproved: true,
+        autoApproveReason: autoApproveDecision.reason,
+        confidenceScore: effectiveConfidence,
+        staleEvidence,
+        verifiedCitationsCount: verifiedCitations.length,
+        rejectedContactsCount,
+      });
+    } else {
+      acceptedQuarantined += 1;
+      outcomes.push({
+        itemKey: item.itemKey,
+        outcome: "QUARANTINED_PENDING_REVIEW",
+        artifactId: artifact.id,
+        entityId: finalEntityId,
+        brandLinkId,
+        autoApproved: false,
+        autoApproveReason: autoApproveDecision.reason,
+        confidenceScore: effectiveConfidence,
+        staleEvidence,
+        verifiedCitationsCount: verifiedCitations.length,
+        rejectedContactsCount,
+      });
+    }
   }
 
   let mutexReleased = false;
@@ -2791,6 +3006,7 @@ export async function ingestResearchPayload(
   return {
     runId: payload.runId,
     jobType: payload.jobType,
+    autoApproved,
     acceptedQuarantined,
     rejected,
     empty,

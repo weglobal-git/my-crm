@@ -3,12 +3,23 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { KeyRound, Ship, Sparkles } from "lucide-react";
+import { KeyRound, Plus, Ship, Sparkles } from "lucide-react";
 import { WorkspaceLayout } from "@/components/layout/WorkspaceLayout";
 import { useDialog } from "@/providers/DialogProvider";
 import { getCountryConfig, type MarketPlatform } from "@/lib/plan/constants";
+import {
+  buildMultiCountryAntigravityPrompt,
+  buildSingleCountryAntigravityPrompt,
+  estimateManualAiMinutes,
+  type CountryPipelineReport,
+} from "@/lib/plan/core/country-report-types";
 import type { ExportPlanSnapshot } from "@/lib/plan/plan-snapshot";
 import type { BlCsvImportStatsDto, BlCsvProviderId } from "./PlanFiltersDrawer";
+import {
+  AiManualProgressBar,
+  type ArmedPromptNotice,
+  type LocalEnrichProgressState,
+} from "./AiManualProgressBar";
 import { PlanFilterSidebar } from "./PlanFilterSidebar";
 import { PlanTableList } from "./PlanTableList";
 
@@ -42,6 +53,11 @@ const ApiConfigModal = dynamic(
   { ssr: false }
 );
 
+const AddImporterModal = dynamic(
+  () => import("./AddImporterModal").then((m) => m.AddImporterModal),
+  { ssr: false }
+);
+
 interface ExportPlanViewProps {
   initialSnapshot: ExportPlanSnapshot;
 }
@@ -71,7 +87,7 @@ function parseUrlMultiParam(raw: string | null): string[] {
 
 export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
   const router = useRouter();
-  const { toast } = useDialog();
+  const { toast, confirm } = useDialog();
   const [snapshot, setSnapshot] = useState<ExportPlanSnapshot>(initialSnapshot);
   const [filters, setFilters] = useState<FilterState>({
     year: initialSnapshot.period.year,
@@ -95,6 +111,21 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
   const [hasOpenedReviewQueue, setHasOpenedReviewQueue] = useState(false);
   const [isApiConfigOpen, setIsApiConfigOpen] = useState(false);
   const [hasOpenedApiConfig, setHasOpenedApiConfig] = useState(false);
+  const [isAddImporterOpen, setIsAddImporterOpen] = useState(false);
+  const [hasOpenedAddImporter, setHasOpenedAddImporter] = useState(false);
+  const [addImporterCountryCode, setAddImporterCountryCode] = useState<string | null>(null);
+  const [pendingAiTargetCodes, setPendingAiTargetCodes] = useState<Record<string, boolean>>({});
+  const [localEnrichJob, setLocalEnrichJob] = useState<LocalEnrichProgressState | null>(null);
+  const [armedPrompt, setArmedPrompt] = useState<ArmedPromptNotice | null>(null);
+
+  const armManualPromptProgress = useCallback((label: string, etaLabel: string) => {
+    setArmedPrompt({
+      id: Date.now(),
+      label,
+      etaLabel,
+      armedAtMs: Date.now(),
+    });
+  }, []);
   const [lastBlImportStats, setLastBlImportStats] = useState<BlCsvImportStatsDto | null>(null);
   const [briefCountryOverride, setBriefCountryOverride] = useState<string | null>(null);
   const [selectedCountryDrawerCode, setSelectedCountryDrawerCode] = useState<string | null>(null);
@@ -102,6 +133,9 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
   const [hasOpenedImporter, setHasOpenedImporter] = useState(false);
   const [queuedPromptsByImporterId, setQueuedPromptsByImporterId] = useState<
     Record<string, string>
+  >({});
+  const [countryRunReports, setCountryRunReports] = useState<
+    Record<string, CountryPipelineReport>
   >({});
 
   // Category counts computed across all SB Interlab catalog products (grouped by primaryMarketHs6)
@@ -276,6 +310,9 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
   };
 
   const handleFetchImporterSource = async (action: string, overrideCountryCode?: string) => {
+    const targetCode = (overrideCountryCode || primaryCountry || "PH").toUpperCase();
+    const startedAt = new Date().toISOString();
+    const startedMs = Date.now();
     setIsFetchingImporters(true);
     try {
       const res = await fetch("/api/plan/importers", {
@@ -283,90 +320,151 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action,
-          countryCode: overrideCountryCode || primaryCountry || "PH",
+          countryCode: targetCode,
           hsCode: primaryHsCode === "ALL" ? "330590" : primaryHsCode,
         }),
       });
       const data = await res.json();
+      if (data.report) {
+        setCountryRunReports((prev) => ({
+          ...prev,
+          [targetCode]: data.report as CountryPipelineReport,
+        }));
+      } else if (!res.ok) {
+        const cfg = getCountryConfig(targetCode);
+        setCountryRunReports((prev) => ({
+          ...prev,
+          [targetCode]: {
+            runId: `err_${targetCode}_${Date.now()}`,
+            countryCode: targetCode,
+            countryName: cfg.name,
+            mode: action,
+            startedAt,
+            finishedAt: new Date().toISOString(),
+            totalDurationMs: Date.now() - startedMs,
+            overallStatus: "ERROR",
+            beforeImportersCount: 0,
+            afterImportersCount: 0,
+            netNewImporters: 0,
+            steps: [
+              {
+                stepId: action.toLowerCase(),
+                label: `Run ${action}`,
+                status: "ERROR",
+                durationMs: Date.now() - startedMs,
+                summary: data.error || `HTTP ${res.status}`,
+                metrics: { httpStatus: res.status },
+                errorCode: `HTTP_${res.status}`,
+                errorMessage: data.error || "Request failed",
+              },
+            ],
+            localCronCommand: buildSingleCountryAntigravityPrompt(targetCode, cfg.name),
+          },
+        }));
+      }
+
       if (!res.ok) {
         toast({ title: "Fetch Failed", description: data.error || "Unable to fetch importers", type: "error" });
         return;
       }
+      const report = data.report as CountryPipelineReport | undefined;
       toast({
         title: action === "QUALIFY_TOP" ? "Companies Verified" : "Importers Updated",
-        description:
-          action === "QUALIFY_TOP"
+        description: report
+          ? `${report.beforeImportersCount} → ${report.afterImportersCount} importers (${report.overallStatus})`
+          : action === "QUALIFY_TOP"
             ? `AI-verified ${data.qualifiedCount ?? data.imported ?? 0} companies`
             : `Imported ${data.imported ?? 0} companies`,
-        type: "success",
+        type: report?.overallStatus === "ERROR" ? "error" : "success",
       });
       await fetchSnapshot(filters);
     } finally {
       setIsFetchingImporters(false);
+      setLocalEnrichJob(null);
     }
   };
 
   const handleAutoEnrichCountry = async (countryCode: string, govAction?: string | null) => {
-    setIsFetchingImporters(true);
+    const targetCode = countryCode.toUpperCase();
+    const targetCfg = getCountryConfig(targetCode);
     const hsCodeParam = primaryHsCode === "ALL" ? "330590" : primaryHsCode;
-    const discoveryAction = govAction || "GOOGLE_PLACES";
-    let importedCount = 0;
-    let verifiedCount = 0;
-    let discoveryError: string | null = null;
-    let verifyError: string | null = null;
+    const startedAt = new Date().toISOString();
+    const startedMs = Date.now();
+    setIsFetchingImporters(true);
+    setLocalEnrichJob({
+      countryCode: targetCode,
+      countryName: targetCfg.name,
+      startedAtMs: startedMs,
+      hasGovSync: Boolean(govAction),
+    });
 
     try {
-      // Step 1: Free Gov Registry Sync (if available) or Google Maps B2B Discovery
-      const step1Res = await fetch("/api/plan/importers", {
+      const res = await fetch("/api/plan/importers", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: discoveryAction,
-          countryCode,
+          action: "AUTO_ENRICH",
+          countryCode: targetCode,
+          govAction: govAction ?? null,
           hsCode: hsCodeParam,
         }),
       });
-      const step1Data = await step1Res.json();
-      if (step1Res.ok) {
-        importedCount = Number(step1Data.imported ?? 0);
-      } else {
-        discoveryError = step1Data.error || "Discovery source failed";
-      }
-
-      // Step 2: AI Verify top companies in this country
-      const step2Res = await fetch("/api/plan/importers", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "QUALIFY_TOP",
-          countryCode,
-          hsCode: hsCodeParam,
-        }),
-      });
-      const step2Data = await step2Res.json();
-      if (step2Res.ok) {
-        verifiedCount = Number(step2Data.qualifiedCount ?? step2Data.imported ?? 0);
-      } else {
-        verifyError = step2Data.error || "AI verification failed";
-      }
-
-      if (discoveryError && verifyError) {
+      const data = await res.json();
+      if (data.report) {
+        const report = data.report as CountryPipelineReport;
+        setCountryRunReports((prev) => ({ ...prev, [targetCode]: report }));
+        toast({
+          title:
+            report.overallStatus === "ERROR"
+              ? "Auto-Enrich Failed"
+              : report.overallStatus === "PARTIAL"
+                ? "Auto-Enrich Completed (Partial)"
+                : "Country Auto-Enriched",
+          description: `${report.beforeImportersCount} → ${report.afterImportersCount} importers · ${data.qualifiedCount ?? 0} classified (see report in drawer)`,
+          type: report.overallStatus === "ERROR" ? "error" : "success",
+        });
+      } else if (!res.ok) {
+        const cfg = getCountryConfig(targetCode);
+        setCountryRunReports((prev) => ({
+          ...prev,
+          [targetCode]: {
+            runId: `err_${targetCode}_${Date.now()}`,
+            countryCode: targetCode,
+            countryName: cfg.name,
+            mode: "AUTO_ENRICH",
+            startedAt,
+            finishedAt: new Date().toISOString(),
+            totalDurationMs: Date.now() - startedMs,
+            overallStatus: "ERROR",
+            beforeImportersCount: 0,
+            afterImportersCount: 0,
+            netNewImporters: 0,
+            steps: [
+              {
+                stepId: "auto_enrich",
+                label: "Auto-Enrich Country Pipeline",
+                status: "ERROR",
+                durationMs: Date.now() - startedMs,
+                summary: data.error || `HTTP ${res.status}`,
+                metrics: { httpStatus: res.status },
+                errorCode: `HTTP_${res.status}`,
+                errorMessage: data.error || "Pipeline request failed",
+              },
+            ],
+            localCronCommand: buildSingleCountryAntigravityPrompt(targetCode, cfg.name),
+          },
+        }));
         toast({
           title: "Auto-Enrich Failed",
-          description: discoveryError,
+          description: data.error || "Unable to enrich country",
           type: "error",
-        });
-      } else {
-        toast({
-          title: "Country Auto-Enriched",
-          description: `${importedCount} discovered · ${verifiedCount} AI-verified${discoveryError ? ` (${discoveryError})` : ""}`,
-          type: "success",
         });
       }
 
       await fetchSnapshot(filters);
     } finally {
       setIsFetchingImporters(false);
+      setLocalEnrichJob(null);
     }
   };
 
@@ -468,6 +566,115 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
     await fetchSnapshot(filters);
   };
 
+  const handleToggleAiTargetCountry = async (countryCode: string) => {
+    const code = countryCode.trim().toUpperCase();
+    const prevTargets = snapshot.aiTargetCountries ?? [];
+    const currentlyEnabled = prevTargets.includes(code);
+    const nextEnabled = !currentlyEnabled;
+    const optimisticTargets = nextEnabled
+      ? [...prevTargets, code]
+      : prevTargets.filter((c) => c !== code);
+
+    setPendingAiTargetCodes((prev) => ({ ...prev, [code]: true }));
+    setSnapshot((prev) => ({ ...prev, aiTargetCountries: optimisticTargets }));
+
+    try {
+      const res = await fetch("/api/plan/ai-targets", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ countryCode: code, enabled: nextEnabled }),
+      });
+      const data = (await res.json()) as { countries?: string[]; error?: string };
+      if (!res.ok || !Array.isArray(data.countries)) {
+        setSnapshot((prev) => ({ ...prev, aiTargetCountries: prevTargets }));
+        toast({
+          title: "Failed to Update AI Target",
+          description: data.error || "Unable to update target country scope",
+          type: "error",
+        });
+        return;
+      }
+      setSnapshot((prev) => ({ ...prev, aiTargetCountries: data.countries as string[] }));
+    } catch {
+      setSnapshot((prev) => ({ ...prev, aiTargetCountries: prevTargets }));
+      toast({
+        title: "Network Error",
+        description: "Unable to save AI target country setting",
+        type: "error",
+      });
+    } finally {
+      setPendingAiTargetCodes((prev) => {
+        const next = { ...prev };
+        delete next[code];
+        return next;
+      });
+    }
+  };
+
+  const handleClearAiTargetCountries = async () => {
+    const prevTargets = snapshot.aiTargetCountries ?? [];
+    if (prevTargets.length === 0) return;
+
+    setSnapshot((prev) => ({ ...prev, aiTargetCountries: [] }));
+    try {
+      const res = await fetch("/api/plan/ai-targets", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ countries: [] }),
+      });
+      const data = (await res.json()) as { countries?: string[]; error?: string };
+      if (!res.ok || !Array.isArray(data.countries)) {
+        setSnapshot((prev) => ({ ...prev, aiTargetCountries: prevTargets }));
+        toast({
+          title: "Failed to Clear AI Targets",
+          description: data.error || "Unable to clear AI target countries",
+          type: "error",
+        });
+        return;
+      }
+      setSnapshot((prev) => ({ ...prev, aiTargetCountries: data.countries as string[] }));
+    } catch {
+      setSnapshot((prev) => ({ ...prev, aiTargetCountries: prevTargets }));
+      toast({
+        title: "Network Error",
+        description: "Unable to clear AI target countries",
+        type: "error",
+      });
+    }
+  };
+
+  const handleDismissImporter = async (importerId: string, companyName: string) => {
+    const ok = await confirm({
+      title: `Remove "${companyName}"?`,
+      description:
+        "This company will be removed from /plan and permanently blocked from re-importing on future Auto-Enrich or AI discovery runs.",
+      confirmText: "Remove & Block",
+      cancelText: "Cancel",
+      variant: "danger",
+    });
+    if (!ok) return;
+
+    const res = await fetch(`/api/plan/importers/${encodeURIComponent(importerId)}/dismiss`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: "Disqualified by user in Export Plan" }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      toast({
+        title: "Failed to Remove Company",
+        description: data.error || "Unable to remove company",
+        type: "error",
+      });
+      return;
+    }
+
+    if (selectedImporterId === importerId) {
+      setSelectedImporterId(null);
+    }
+    await fetchSnapshot(filters);
+  };
+
   const handlePushToCrm = async (importerId: string) => {
     const res = await fetch(`/api/plan/importers/${importerId}/push-crm`, {
       method: "POST",
@@ -526,8 +733,8 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
       });
     } else {
       toast({
-        title: "Queued for Free AI Research",
-        description: `${data.companyName || "Company"} added to Antigravity priority queue ($0). Copy the prompt or wait for scheduled cron.`,
+        title: "Queued for Manual $0 AI Research",
+        description: `${data.companyName || "Company"} queued (~1–2 min). Copy the prompt to run in Antigravity Chat.`,
         type: "success",
       });
     }
@@ -574,6 +781,19 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
           <button
             type="button"
             onClick={() => {
+              setAddImporterCountryCode(selectedCountryDrawerCode || primaryCountry || null);
+              setHasOpenedAddImporter(true);
+              setIsAddImporterOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full border bg-[#242D16] border-[#688523] text-[#C7F33C] hover:bg-[#2E3A1B] hover:border-[#C7F33C] text-xs font-semibold transition-colors cursor-pointer"
+            title="Add an overseas company from exhibition or online for AI Deep Research (with duplicate check)"
+          >
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            <span>Add Company</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               setHasOpenedFilterDrawer(true);
               setFilterDrawerSession((n) => n + 1);
               setIsFilterDrawerOpen(true);
@@ -611,7 +831,7 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
                 ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C] hover:bg-[#C7F33C]/20"
                 : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-white hover:bg-[#3A3B3C]"
             }`}
-            title="AI Review Queue — Review importer records from AI Research & Cron"
+            title="AI Review Queue — Review importer records from Manual AI Research"
           >
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
             <span>AI Review</span>
@@ -644,6 +864,8 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
             countries={snapshot.countries}
             importers={snapshot.importers}
             listings={snapshot.listings}
+            aiTargetCountries={snapshot.aiTargetCountries ?? []}
+            pendingAiTargetCodes={pendingAiTargetCodes}
             activeFilterCount={activeFilterCount}
             isLoading={isLoading}
             isScanning={isScanning}
@@ -655,6 +877,27 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
             onOpenCountryDetail={(code) => {
               setSelectedImporterId(null);
               setSelectedCountryDrawerCode(code);
+            }}
+            onOpenAddImporter={(overrideCode?: string) => {
+              setAddImporterCountryCode(
+                overrideCode || selectedCountryDrawerCode || primaryCountry || null
+              );
+              setHasOpenedAddImporter(true);
+              setIsAddImporterOpen(true);
+            }}
+            onToggleAiTargetCountry={handleToggleAiTargetCountry}
+            onClearAiTargetCountries={handleClearAiTargetCountries}
+            onCopyMultiTargetAiPrompt={() => {
+              const targets = snapshot.aiTargetCountries ?? [];
+              if (targets.length === 0) return;
+              const prompt = buildMultiCountryAntigravityPrompt(targets);
+              const eta = estimateManualAiMinutes(targets.length);
+              void navigator.clipboard.writeText(prompt).then(() => {
+                armManualPromptProgress(
+                  `${targets.length} ${targets.length === 1 ? "Country" : "Countries"} (${targets.join(", ")})`,
+                  eta.label
+                );
+              });
             }}
             onFetchSource={handleFetchImporterSource}
             onUploadBlCsv={handleUploadBlCsvFromMenu}
@@ -712,10 +955,16 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
           selectedImporterId={selectedImporterId}
           isFetchingImporters={isFetchingImporters}
           isScanning={isScanning}
+          isAiTarget={(snapshot.aiTargetCountries ?? []).includes(
+            activeCountryDrawer.countryCode
+          )}
+          isTogglingAiTarget={Boolean(
+            pendingAiTargetCodes[activeCountryDrawer.countryCode]
+          )}
           searchApiConfigured={snapshot.apiStatus.searchApi.configured}
           ukConfigured={snapshot.apiStatus.ukCompaniesHouse.configured}
           onClose={() => {
-            if (!selectedImporterId) {
+            if (!selectedImporterId && !isAddImporterOpen) {
               setSelectedCountryDrawerCode(null);
             }
           }}
@@ -723,6 +972,13 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
             setHasOpenedImporter(true);
             setSelectedImporterId(imp.id);
           }}
+          onOpenAddImporter={(code) => {
+            setAddImporterCountryCode(code);
+            setHasOpenedAddImporter(true);
+            setIsAddImporterOpen(true);
+          }}
+          onToggleAiTarget={handleToggleAiTargetCountry}
+          onDismissImporter={handleDismissImporter}
           onPushToCrm={handlePushToCrm}
           onFetchSource={handleFetchImporterSource}
           onAutoEnrichCountry={handleAutoEnrichCountry}
@@ -731,6 +987,24 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
             setBriefCountryOverride(code);
             setHasOpenedBrief(true);
             setIsBriefOpen(true);
+          }}
+          onCopyLocalAiPrompt={(code, name) => {
+            const prompt = buildSingleCountryAntigravityPrompt(code, name);
+            void navigator.clipboard.writeText(prompt).then(() => {
+              armManualPromptProgress(`${name} (${code})`, "~3–5 min");
+            });
+          }}
+          onPromptCopied={armManualPromptProgress}
+          executionReport={
+            countryRunReports[activeCountryDrawer.countryCode] ?? null
+          }
+          onDismissReport={() => {
+            const code = activeCountryDrawer.countryCode;
+            setCountryRunReports((prev) => {
+              const next = { ...prev };
+              delete next[code];
+              return next;
+            });
           }}
         />
       )}
@@ -755,6 +1029,8 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
           onAnalyze={handleAnalyzeImporter}
           onPushToCrm={handlePushToCrm}
           onQueueDeepResearch={handleQueueDeepResearch}
+          onPromptCopied={armManualPromptProgress}
+          onDismiss={handleDismissImporter}
         />
       )}
 
@@ -809,6 +1085,47 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
           }}
         />
       )}
+
+      {hasOpenedAddImporter && (
+        <AddImporterModal
+          isOpen={isAddImporterOpen}
+          defaultCountryCode={addImporterCountryCode}
+          countries={snapshot.countries}
+          aiTargetCountries={snapshot.aiTargetCountries ?? []}
+          onEnableAiTargetCountry={async (code) => {
+            if (!(snapshot.aiTargetCountries ?? []).includes(code)) {
+              await handleToggleAiTargetCountry(code);
+            }
+          }}
+          onPromptCopied={armManualPromptProgress}
+          onClose={() => setIsAddImporterOpen(false)}
+          onSuccess={async (res) => {
+            if (res.entityId && res.antigravityPrompt) {
+              setQueuedPromptsByImporterId((prev) => ({
+                ...prev,
+                [res.entityId as string]: res.antigravityPrompt as string,
+              }));
+            }
+            await fetchSnapshot(filters);
+          }}
+          onOpenCompany={(entityId, code) => {
+            if (filters.countries.length > 0 && !filters.countries.includes(code)) {
+              applyFilters({ ...filters, countries: [] });
+            }
+            setSelectedCountryDrawerCode(code);
+            setHasOpenedImporter(true);
+            setSelectedImporterId(entityId);
+          }}
+        />
+      )}
+      <AiManualProgressBar
+        localEnrichJob={localEnrichJob}
+        armedPrompt={armedPrompt}
+        onDismissArmedPrompt={() => setArmedPrompt(null)}
+        onAiRunFinished={async () => {
+          await fetchSnapshot(filters);
+        }}
+      />
     </WorkspaceLayout>
   );
 }

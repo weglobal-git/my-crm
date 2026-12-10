@@ -7,18 +7,20 @@ import {
   Building2,
   Calculator,
   Check,
+  Copy,
   ExternalLink,
   FileBarChart2,
   Flag,
   Globe,
   Link2,
+  Loader2,
   Map as MapIcon,
-  MapPin,
-  RefreshCw,
+  Plus,
   ShieldCheck,
   Ship,
   ShoppingBag,
   Sparkles,
+  Trash2,
   TrendingUp,
 } from "lucide-react";
 import { SlideOverPanel, type SlideOverTab } from "@/components/ui/SlideOverPanel";
@@ -31,6 +33,10 @@ import {
   getCountrySeaPorts,
   type NearestSeaPortResult,
 } from "@/lib/plan/core/country-ports";
+import {
+  buildSingleCountryAntigravityPrompt,
+  type CountryPipelineReport,
+} from "@/lib/plan/core/country-report-types";
 import type {
   ExportCatalogProductDto,
   ExportCountryRadarRow,
@@ -44,6 +50,7 @@ import {
   extractPackSizeGramsOrMl,
   getDefaultChannelPresetForCountry,
 } from "@/lib/plan/pricing-waterfall";
+import { CountryExecutionReportCard } from "./CountryExecutionReportCard";
 import { ReverseExWorkCalculator } from "./ReverseExWorkCalculator";
 import type { ExportMapPin } from "./ExportLocationMap";
 
@@ -82,18 +89,27 @@ interface CountryDetailDrawerProps {
   selectedImporterId?: string | null;
   isFetchingImporters: boolean;
   isScanning: boolean;
+  isAiTarget?: boolean;
+  isTogglingAiTarget?: boolean;
   searchApiConfigured: boolean;
   ukConfigured: boolean;
   onClose: () => void;
   onSelectImporter: (importer: ImporterItem) => void;
+  onOpenAddImporter?: (countryCode: string) => void;
+  onToggleAiTarget?: (countryCode: string) => Promise<void>;
+  onDismissImporter?: (importerId: string, companyName: string) => Promise<void>;
   onPushToCrm?: (importerId: string) => Promise<void>;
-  onFetchSource: (action: string, countryCode: string) => Promise<void>;
+  onFetchSource?: (action: string, countryCode: string) => Promise<void>;
   onAutoEnrichCountry: (countryCode: string, govAction?: string | null) => Promise<void>;
   onScanNow: (
     platform: Exclude<MarketPlatform, "ALL">,
     options?: { mode?: "category" | "thai_footprint"; countryCode?: string }
   ) => Promise<void>;
   onOpenBriefModal: (countryCode: string) => void;
+  onCopyLocalAiPrompt?: (countryCode: string, countryName: string) => void;
+  onPromptCopied?: (label: string, etaLabel: string) => void;
+  executionReport?: CountryPipelineReport | null;
+  onDismissReport?: () => void;
 }
 
 const COUNTRY_TABS: SlideOverTab[] = [
@@ -125,9 +141,10 @@ const SOURCE_META: Record<string, { label: string; cls: string }> = {
   GOV_REGISTRY: { label: "Gov FDA", cls: "text-emerald-400" },
   TH_MOC: { label: "TH MOC", cls: "text-slate-400" },
   GOOGLE_PLACES: { label: "Google Maps", cls: "text-amber-300" },
+  MANUAL_INTAKE: { label: "Manual", cls: "text-violet-300" },
   SERP_DISTRIBUTOR: { label: "Web B2B", cls: "text-sky-400" },
   AI_RESEARCH: { label: "AI Research", cls: "text-sky-400" },
-  ANTIGRAVITY_LOCAL_AGENT: { label: "AI Cron", cls: "text-sky-400" },
+  ANTIGRAVITY_LOCAL_AGENT: { label: "Local AI", cls: "text-sky-400" },
 };
 
 const GOV_SYNC_BY_COUNTRY: Record<string, { action: string; label: string }> = {
@@ -360,14 +377,22 @@ export function CountryDetailDrawer({
   selectedImporterId,
   isFetchingImporters,
   isScanning,
+  isAiTarget = false,
+  isTogglingAiTarget = false,
   searchApiConfigured,
   ukConfigured,
   onClose,
   onSelectImporter,
-  onFetchSource,
+  onOpenAddImporter,
+  onToggleAiTarget,
+  onDismissImporter,
   onAutoEnrichCountry,
   onScanNow,
   onOpenBriefModal,
+  onCopyLocalAiPrompt,
+  onPromptCopied,
+  executionReport,
+  onDismissReport,
 }: CountryDetailDrawerProps) {
   const [activeTab, setActiveTab] = useState<string>("importers");
   const [importerQuery, setImporterQuery] = useState("");
@@ -575,39 +600,42 @@ export function CountryDetailDrawer({
 
     if (activeTab === "importers") {
       const importerActions: SubBarActionItem[] = [
+        ...(onOpenAddImporter
+          ? [
+              {
+                id: "add-manual-importer",
+                label: "Add Company (Exhibition / Online)",
+                icon: Plus,
+                onClick: () => onOpenAddImporter(country.countryCode),
+                disabled: false,
+              },
+            ]
+          : []),
         {
           id: "auto-enrich-country",
-          label: "Auto-Enrich Country (Free)",
+          label: govSync
+            ? `Auto-Enrich All-in-One (${govSync.label} · ~0.5–1 min)`
+            : "Auto-Enrich All-in-One (Maps + Geocode · ~0.5–1 min)",
           icon: Sparkles,
           onClick: () => void onAutoEnrichCountry(country.countryCode, govSync?.action ?? null),
           disabled: isFetchingImporters,
           loading: isFetchingImporters,
           variant: "success",
         },
-        govSync
-          ? {
-              id: "gov-registry",
-              label: govSync.label,
-              icon: RefreshCw,
-              onClick: () => void onFetchSource(govSync.action, country.countryCode),
-              disabled: isFetchingImporters,
-              loading: isFetchingImporters,
-            }
-          : {
-              id: "maps-b2b",
-              label: "Fetch Google Maps B2B",
-              icon: MapPin,
-              onClick: () => void onFetchSource("GOOGLE_PLACES", country.countryCode),
-              disabled: isFetchingImporters,
-              loading: isFetchingImporters,
-            },
         {
-          id: "ai-verify-top",
-          label: "Verify Companies (AI)",
-          icon: ShieldCheck,
-          onClick: () => void onFetchSource("QUALIFY_TOP", country.countryCode),
-          disabled: isFetchingImporters || importers.length === 0,
-          loading: isFetchingImporters,
+          id: "copy-local-ai-prompt",
+          label: "Copy Manual $0 AI Prompt (~3–5 min)",
+          icon: Copy,
+          onClick: () => {
+            if (onCopyLocalAiPrompt) {
+              onCopyLocalAiPrompt(country.countryCode, country.countryName);
+            } else {
+              void navigator.clipboard.writeText(
+                buildSingleCountryAntigravityPrompt(country.countryCode, country.countryName)
+              );
+            }
+          },
+          disabled: false,
         },
       ];
 
@@ -734,6 +762,13 @@ export function CountryDetailDrawer({
     const contactsBadgeCount = personCount > 0 ? personCount : imp.contacts?.length ?? 0;
     const proofBadge = isThaiVerified ? getThaiProofBadge(imp) : null;
     const nearestPort = nearestPortByImporterId.get(imp.id) ?? null;
+    const hasAnyContact = Boolean(imp.website || imp.phone || imp.email);
+    const isLowFitRetail =
+      !isThaiVerified &&
+      (imp.qualification?.factoryFit === "LOW" ||
+        imp.qualification?.businessRole === "UNCLEAR" ||
+        imp.qualification?.businessRole === "SALON_EQUIPMENT");
+    const hasCorporateSite = !isThaiVerified && Boolean(host);
 
     const volumeSuffix = isThaiVerified
       ? (imp.totalFdaSkus ?? 0) > 0
@@ -800,6 +835,32 @@ export function CountryDetailDrawer({
                 Researching
               </span>
             )}
+            {!hasAnyContact && (
+              <span
+                className="text-[10px] font-semibold px-1.5 py-0.5 rounded leading-none shrink-0 bg-rose-950/60 text-rose-300 border border-rose-500/35"
+                title="No website, phone, or email found"
+              >
+                No Contact
+              </span>
+            )}
+            {isLowFitRetail && (
+              <span
+                className="text-[10px] font-semibold px-1.5 py-0.5 rounded leading-none shrink-0 bg-amber-950/60 text-amber-300 border border-amber-500/35"
+                title="Low B2B factory fit or unclear retail shop — review or disqualify"
+              >
+                {imp.qualification?.businessRole === "SALON_EQUIPMENT"
+                  ? "Salon Equip."
+                  : "Low Fit · Retail?"}
+              </span>
+            )}
+            {!isLowFitRetail && hasAnyContact && hasCorporateSite && (
+              <span
+                className="text-[10px] font-semibold px-1.5 py-0.5 rounded leading-none shrink-0 bg-sky-950/50 text-sky-300 border border-sky-500/30"
+                title={host || "Corporate website verified"}
+              >
+                Website
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2 text-[11px] text-slate-400 truncate tabular-nums">
             <span className={src.cls}>
@@ -811,8 +872,22 @@ export function CountryDetailDrawer({
           </div>
         </div>
 
-        {(nearestPort || imp.crmCompanyId) && (
+        {(nearestPort || imp.crmCompanyId || onDismissImporter) && (
           <div className="shrink-0 flex items-center gap-1.5">
+            {onDismissImporter && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void onDismissImporter(imp.id, imp.companyName);
+                }}
+                title="Remove / Disqualify company"
+                aria-label={`Remove ${imp.companyName}`}
+                className="opacity-0 group-hover/imp:opacity-100 focus:opacity-100 p-1 rounded-md text-slate-400 hover:text-rose-300 hover:bg-rose-950/60 border border-transparent hover:border-rose-500/35 transition-all cursor-pointer shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
             {nearestPort && (
               <span
                 title={`${formatPortDistanceKm(nearestPort.distanceKm)} from ${nearestPort.port.name} (${nearestPort.port.code})`}
@@ -991,11 +1066,64 @@ export function CountryDetailDrawer({
           </div>
         ) : null
       }
+      headerRight={
+        country && onToggleAiTarget ? (
+          <button
+            type="button"
+            disabled={isTogglingAiTarget}
+            aria-pressed={isAiTarget}
+            onClick={() => void onToggleAiTarget(country.countryCode)}
+            title={
+              isAiTarget
+                ? `Manual AI Scope is ON for ${country.countryName} — Click to turn OFF`
+                : `Manual AI Scope is OFF for ${country.countryName} — Click to turn ON`
+            }
+            className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+              isAiTarget
+                ? "bg-[#242D16] border-[#688523] text-[#C7F33C] hover:border-[#C7F33C]"
+                : "bg-[#252728] border-[#4E4F50] text-slate-400 hover:text-slate-100 hover:border-slate-400"
+            }`}
+          >
+            {isTogglingAiTarget ? (
+              <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+            ) : (
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  isAiTarget ? "bg-[#C7F33C]" : "bg-slate-500"
+                }`}
+              />
+            )}
+            <span>{isAiTarget ? "AI Target: ON" : "AI Target: OFF"}</span>
+          </button>
+        ) : undefined
+      }
       subBar={renderContextualSubBar()}
     >
       {/* ==================== TAB 1: IMPORTERS ==================== */}
       {country && activeTab === "importers" && (
         <div className="space-y-4">
+          {isFetchingImporters && (
+            <div className="rounded-xl bg-[#252728] border border-[#C7F33C]/40 px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-xs text-slate-200">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Loader2 className="w-4 h-4 animate-spin text-[#C7F33C] shrink-0" />
+                <span className="truncate">
+                  Auto-Enriching {country.countryName}... (Est. ~0.5–1 min · keep laptop open)
+                </span>
+              </div>
+              <span className="text-[10px] font-semibold text-amber-300 shrink-0">
+                Live progress ↘
+              </span>
+            </div>
+          )}
+
+          {executionReport && onDismissReport && (
+            <CountryExecutionReportCard
+              report={executionReport}
+              onDismiss={onDismissReport}
+              onPromptCopied={onPromptCopied}
+            />
+          )}
+
           {mappedPins.length > 0 && showMap && (
             <ExportLocationMap
               mode="multi"

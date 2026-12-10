@@ -22,7 +22,7 @@ export async function POST(
       return NextResponse.json({ error: "Importer entity not found" }, { status: 404 });
     }
 
-    const antigravityPrompt = `Run priority deep research for queued SB Interlab export importer "${entity.canonicalName}" (${entity.countryCode}) using: npm --prefix /Users/light/my-crm run export-job:claim -- --job deep_company_research --limit 1, research via search_web and export-job:fetch-page, and ingest via export-job:ingest.`;
+    const antigravityPrompt = `Run priority deep research for queued SB Interlab export importer "${entity.canonicalName}" (${entity.countryCode}) using: npm --prefix /Users/light/my-crm run export-job:claim -- --job deep_company_research --country ${entity.countryCode} --limit 1, research via search_web and export-job:fetch-page, and ingest via export-job:ingest.`;
 
     const now = new Date();
     const requestHash = computeRequestHash({ entityId: entity.id });

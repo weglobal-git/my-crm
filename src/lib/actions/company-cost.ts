@@ -80,9 +80,12 @@ export async function saveCompanyCostOverheadAction(
     });
 
     return { success: true, data: sanitized };
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("Failed to save company cost overhead to DB:", err);
-    return { success: false, error: err?.message || "Failed to save configuration" };
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Failed to save configuration",
+    };
   }
 }
 

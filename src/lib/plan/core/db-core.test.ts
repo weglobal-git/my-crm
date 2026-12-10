@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Prisma, PrismaClient } from "@prisma/client";
 import {
+  computeRequestHash,
+  DEFAULT_JOB_MUTEX_PROVIDER,
+  findDuplicateImporterInCountry,
+  intakeManualImporter,
   MAX_SOURCE_SNAPSHOT_BYTES,
   recomputeExportEntityRollups,
   resolveActiveEntityId,
@@ -38,6 +42,13 @@ async function cleanupSyntheticEntities(): Promise<void> {
     where: { OR: [{ countryCode: TEST_COUNTRY }, ...(ids.length ? [{ entityId: { in: ids } }] : [])] },
   });
   if (ids.length > 0) {
+    await prisma.exportApiCacheEntry.deleteMany({
+      where: {
+        provider: DEFAULT_JOB_MUTEX_PROVIDER,
+        endpointKey: "deep_company_research",
+        requestHash: { in: ids.map((entityId) => computeRequestHash({ entityId })) },
+      },
+    });
     await prisma.exportEntityContact.deleteMany({ where: { entityId: { in: ids } } });
     await prisma.exportCountryBrandEntity.deleteMany({
       where: { OR: [{ countryCode: TEST_COUNTRY }, { entityId: { in: ids } }] },
@@ -847,4 +858,220 @@ test("Scenario (e): recomputeExportEntityRollups computes exact avgValuedShipmen
   assert.equal(Number(stored.totalBlValueUsd24m), 80000);
   assert.deepEqual(stored.provenOriginsJson, ["TH"]);
   assert.deepEqual(stored.aiOriginsJson, ["KR", "JP"], "provenOriginsJson rollup must NEVER overwrite or mix with aiOriginsJson");
+});
+
+test("Scenario (h): Anti-Resurrection Guard blocks re-importing ARCHIVED + REJECTED entities via Place ID, Name, or Domain", async () => {
+  // 1. Initial Google Maps discovery creates a retail shop lead with GOOGLE_PLACE_ID + domain
+  const initial = await resolveOrCreateEntity(prisma, {
+    countryCode: TEST_COUNTRY,
+    canonicalName: "Dismissed Retail Shop ZZ",
+    sourceTier: "T6_GOOGLE_PLACES",
+    website: "https://dismissed-retail-zz.example",
+    aliases: [
+      { keyType: "GOOGLE_PLACE_ID", value: "ChIJ_ZZ_DISMISSED_001", sourceType: "GOOGLE_PLACES" },
+    ],
+    enforceCountryConsistency: false,
+  });
+  assert.equal(initial.action, "CREATED");
+
+  // 2. Human user dismisses / disqualifies the company (ARCHIVED + REJECTED)
+  await prisma.exportEntity.update({
+    where: { id: initial.entityId },
+    data: {
+      status: "ARCHIVED",
+      verificationStatus: "REJECTED",
+      factoryFit: "LOW",
+      lockedFields: ["verificationStatus", "factoryFit"],
+    },
+  });
+
+  // 3. Re-running Google Maps discovery with the same GOOGLE_PLACE_ID MUST NOT mutate or re-create
+  const retryByPlaceId = await resolveOrCreateEntity(prisma, {
+    countryCode: TEST_COUNTRY,
+    canonicalName: "Dismissed Retail Shop ZZ Renamed",
+    sourceTier: "T6_GOOGLE_PLACES",
+    phone: "+6599998888",
+    aliases: [
+      { keyType: "GOOGLE_PLACE_ID", value: "ChIJ_ZZ_DISMISSED_001", sourceType: "GOOGLE_PLACES" },
+    ],
+    enforceCountryConsistency: false,
+  });
+  assert.equal(retryByPlaceId.action, "UNCHANGED");
+  assert.equal(retryByPlaceId.skippedRejected, true);
+  assert.equal(retryByPlaceId.entityId, initial.entityId);
+
+  // 4. Re-running AI discovery with the same normalizedName (and no Place ID) MUST NOT create a duplicate
+  const retryByName = await resolveOrCreateEntity(prisma, {
+    countryCode: TEST_COUNTRY,
+    canonicalName: "Dismissed Retail Shop ZZ",
+    sourceTier: "T7_AI_AGENT",
+    enforceCountryConsistency: false,
+  });
+  assert.equal(retryByName.action, "UNCHANGED");
+  assert.equal(retryByName.skippedRejected, true);
+  assert.equal(retryByName.entityId, initial.entityId);
+
+  // 5. Re-running with a different name but the same rootDomain MUST NOT resurrect either
+  const retryByDomain = await resolveOrCreateEntity(prisma, {
+    countryCode: TEST_COUNTRY,
+    canonicalName: "Brand New Alias Name ZZ",
+    sourceTier: "T7_AI_AGENT",
+    website: "https://www.dismissed-retail-zz.example/about",
+    enforceCountryConsistency: false,
+  });
+  assert.equal(retryByDomain.action, "UNCHANGED");
+  assert.equal(retryByDomain.skippedRejected, true);
+  assert.equal(retryByDomain.entityId, initial.entityId);
+
+  // Confirm DB still has ONLY the 1 ARCHIVED + REJECTED row and phone was NOT overwritten
+  const allMatches = await prisma.exportEntity.findMany({
+    where: {
+      countryCode: TEST_COUNTRY,
+      OR: [
+        { id: initial.entityId },
+        { rootDomain: "dismissed-retail-zz.example" },
+      ],
+    },
+  });
+  assert.equal(allMatches.length, 1);
+  assert.equal(allMatches[0].status, "ARCHIVED");
+  assert.equal(allMatches[0].verificationStatus, "REJECTED");
+  assert.equal(allMatches[0].phone, null);
+});
+
+test("Scenario (i): Manual Importer Intake blocks duplicates (name/stem/domain/phone), merges hints, restores dismissed & queues $0 AI Deep Research", async () => {
+  // 1. Rejects domestic Thailand (TH)
+  await assert.rejects(
+    () =>
+      intakeManualImporter(prisma, {
+        countryCode: "TH",
+        companyName: "Local Thai Distributor Co., Ltd.",
+      }),
+    /domestic/i
+  );
+
+  // 2. Creates brand-new exhibition lead, saves business-card contact, and auto-queues Priority Deep Research
+  const created = await intakeManualImporter(prisma, {
+    countryCode: TEST_COUNTRY,
+    companyName: "Cosmoprof Horizon Beauty Co., Ltd.",
+    intakeChannel: "EXHIBITION",
+    eventOrReference: "Cosmoprof Asia 2026 Booth 3E-12",
+    website: "https://www.cosmoprof-horizon-zz.example",
+    phone: "+6591234567",
+    email: "maria@cosmoprof-horizon-zz.example",
+    contactName: "Maria Santos",
+    contactJobTitle: "Purchasing Manager",
+    notes: "Interested in Carebeau Hair Treatment & Body Scrub",
+    autoQueueAi: true,
+  });
+
+  assert.equal(created.outcome, "CREATED");
+  assert.ok(created.entityId);
+  assert.equal(created.queueStatus, "QUEUED");
+  assert.equal(created.contactSaved, true);
+  assert.ok(created.antigravityPrompt?.includes("deep_company_research"));
+
+  const createdRow = await prisma.exportEntity.findUniqueOrThrow({
+    where: { id: created.entityId },
+    include: { contacts: true, sources: true },
+  });
+  assert.equal(createdRow.status, "ACTIVE");
+  assert.equal(createdRow.rootDomain, "cosmoprof-horizon-zz.example");
+  assert.ok(
+    createdRow.nextResearchAfter &&
+      createdRow.nextResearchAfter.getTime() <= new Date("1970-01-02T00:00:00Z").getTime()
+  );
+  assert.ok(createdRow.sources.some((s) => s.sourceType === "MANUAL_INTAKE"));
+  assert.ok(
+    createdRow.contacts.some(
+      (c) => c.contactType === "PERSON" && c.fullName === "Maria Santos"
+    )
+  );
+
+  // 3. Exact name duplicate is BLOCKED (zero duplicate row)
+  const dupExact = await intakeManualImporter(prisma, {
+    countryCode: TEST_COUNTRY,
+    companyName: "Cosmoprof Horizon Beauty Co., Ltd.",
+  });
+  assert.equal(dupExact.outcome, "DUPLICATE_ACTIVE");
+  assert.equal(dupExact.duplicate?.entityId, created.entityId);
+  assert.equal(dupExact.duplicate?.matchReason, "EXACT_NAME");
+
+  // 4. Similar stem (missing legal suffix) is BLOCKED
+  const dupStem = await findDuplicateImporterInCountry(prisma, {
+    countryCode: TEST_COUNTRY,
+    companyName: "Cosmoprof Horizon Beauty",
+  });
+  assert.equal(dupStem?.entityId, created.entityId);
+  assert.ok(dupStem?.matchReason === "EXACT_NAME" || dupStem?.matchReason === "SIMILAR_NAME");
+
+  // 5. Different name with SAME corporate domain is BLOCKED
+  const dupDomain = await intakeManualImporter(prisma, {
+    countryCode: TEST_COUNTRY,
+    companyName: "Totally Different Trade Name ZZ",
+    website: "https://cosmoprof-horizon-zz.example/brands",
+  });
+  assert.equal(dupDomain.outcome, "DUPLICATE_ACTIVE");
+  assert.equal(dupDomain.duplicate?.entityId, created.entityId);
+  assert.equal(dupDomain.duplicate?.matchReason, "DOMAIN");
+
+  // 6. Different name with SAME phone is BLOCKED
+  const dupPhone = await intakeManualImporter(prisma, {
+    countryCode: TEST_COUNTRY,
+    companyName: "Another Phone Variant ZZ",
+    phone: "+6591234567",
+  });
+  assert.equal(dupPhone.outcome, "DUPLICATE_ACTIVE");
+  assert.equal(dupPhone.duplicate?.entityId, created.entityId);
+  assert.equal(dupPhone.duplicate?.matchReason, "PHONE");
+
+  // 7. Explicit mergeIntoExistingId updates hints & queues AI without creating a 2nd entity
+  const merged = await intakeManualImporter(prisma, {
+    countryCode: TEST_COUNTRY,
+    companyName: "Cosmoprof Horizon Beauty",
+    intakeChannel: "BUSINESS_CARD",
+    contactName: "David Lim",
+    contactJobTitle: "CEO",
+    email: "david@cosmoprof-horizon-zz.example",
+    mergeIntoExistingId: created.entityId,
+    autoQueueAi: true,
+  });
+  assert.equal(merged.outcome, "MERGED_EXISTING");
+  assert.equal(merged.entityId, created.entityId);
+  assert.equal(merged.contactSaved, true);
+
+  // 8. Dismissed (ARCHIVED + REJECTED) entity triggers DUPLICATE_DISMISSED, then explicit restore reactivates it
+  await prisma.exportEntity.update({
+    where: { id: created.entityId },
+    data: {
+      status: "ARCHIVED",
+      verificationStatus: "REJECTED",
+      factoryFit: "LOW",
+      lockedFields: ["verificationStatus", "factoryFit"],
+    },
+  });
+
+  const dupDismissed = await intakeManualImporter(prisma, {
+    countryCode: TEST_COUNTRY,
+    companyName: "Cosmoprof Horizon Beauty Co., Ltd.",
+  });
+  assert.equal(dupDismissed.outcome, "DUPLICATE_DISMISSED");
+  assert.equal(dupDismissed.duplicate?.status, "DISMISSED");
+
+  const restored = await intakeManualImporter(prisma, {
+    countryCode: TEST_COUNTRY,
+    companyName: "Cosmoprof Horizon Beauty Co., Ltd.",
+    allowRestoreDismissed: true,
+    autoQueueAi: true,
+  });
+  assert.equal(restored.outcome, "RESTORED");
+  assert.equal(restored.entityId, created.entityId);
+  assert.equal(restored.queueStatus, "QUEUED");
+
+  const afterRestore = await prisma.exportEntity.findUniqueOrThrow({
+    where: { id: created.entityId },
+  });
+  assert.equal(afterRestore.status, "ACTIVE");
+  assert.equal(afterRestore.verificationStatus, "UNVERIFIED_AI");
+  assert.equal(afterRestore.lockedFields.includes("verificationStatus"), false);
 });

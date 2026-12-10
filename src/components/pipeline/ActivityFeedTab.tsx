@@ -87,8 +87,7 @@ export interface ActivityFeedTabProps {
     createdNote?: unknown;
     updatedDeal?: unknown;
   }) => void;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  setActiveTab: (tab: any) => void;
+  setActiveTab: (tab: 'notes') => void;
   session: Session | null;
   activitySearchQuery?: string;
   canEditDueDate: boolean;

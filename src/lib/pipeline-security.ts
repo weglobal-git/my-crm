@@ -61,7 +61,24 @@ type RecipientPermissionMeta = {
   permKeys: Set<string>;
 };
 const pipelineRecipientMetaCache = new Map<string, { expiresAt: number; recipients: RecipientPermissionMeta[] }>();
-const opportunityReadAccessCache = new Map<string, { expiresAt: number; opportunity: any }>();
+type CachedOpportunityAccess = {
+  id: string;
+  ownerId: string;
+  aiInboxDepartmentId: string | null;
+  type: string;
+  status: string;
+  updatedAt: Date;
+  owner: {
+    id: string;
+    isAiSystemUser?: boolean;
+    departments?: Array<{ id: string; name: string }>;
+  };
+  teamMembers: Array<{
+    id: string;
+    departments?: Array<{ id: string; name: string }>;
+  }>;
+};
+const opportunityReadAccessCache = new Map<string, { expiresAt: number; opportunity: CachedOpportunityAccess }>();
 
 export function invalidateOpportunityReadAccess(opportunityId?: string) {
   if (opportunityId) {
@@ -129,7 +146,7 @@ export async function requireOpportunityAccess(
   const cacheKey = `${actor.id}:${opportunityId}`;
   const now = Date.now();
 
-  let opportunity: any;
+  let opportunity: CachedOpportunityAccess | null = null;
   if (isReadOnlyView) {
     const cached = opportunityReadAccessCache.get(cacheKey);
     if (cached && cached.expiresAt > now) {

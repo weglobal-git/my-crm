@@ -29,6 +29,7 @@ import {
   isNonTargetMncOrNoise,
 } from "./core/entity-normalizer";
 import { resolveActiveEntityId } from "./core/entity-resolver";
+import { getAiTargetCountries } from "./core/ai-target-countries";
 import {
   getSourceTrustTierForProvider,
   SOURCE_TRUST_RANK,
@@ -97,21 +98,6 @@ export interface ExportCatalogProductDto {
   cartonQuantity: number | null;
   thbPerKg: number | null;
   unitsPer20ft: number;
-}
-
-export interface FmRd03Spec {
-  rinseType?: "RINSE_OFF" | "LEAVE_ON";
-  exportCountry?: string;
-  usageArea?: string;
-  colorSpec?: string;
-  fragranceSpec?: string;
-  netWeightSpec?: string;
-  estimatedSalesPlan?: string;
-  estimatedPoSpec?: string;
-  desiredCharacteristics?: string;
-  targetCostPerUnitThb?: number | null;
-  raLegalRequired?: boolean;
-  raLegalNotes?: string;
 }
 
 export interface ImporterDecisionMaker {
@@ -227,9 +213,9 @@ export interface ExportPlanSnapshot {
     whiteSpaceCountriesCount: number;
     totalImporterLeads: number;
     totalBestsellers: number;
-    totalRdBriefs: number;
   };
   pendingReviewCount: number;
+  aiTargetCountries: string[];
   countries: ExportCountryRadarRow[];
   allProducts: ExportCatalogProductDto[];
   catalogProducts: ExportCatalogProductDto[];
@@ -265,26 +251,6 @@ export interface ExportPlanSnapshot {
     snippet: string | null;
     fetchedAt: string;
     linkedImporters: LinkedBrandImporter[];
-  }>;
-  rdBriefs: Array<{
-    id: string;
-    countryCode: string;
-    hsCode: string;
-    track: string;
-    title: string;
-    conceptSummary: string;
-    heroIngredients: string | null;
-    packSizeSpec: string | null;
-    shelfPriceMinThb: number | null;
-    shelfPriceMaxThb: number | null;
-    maxFobThb: number | null;
-    targetFactoryCostThb: number | null;
-    painPoints: string[];
-    fmRd03: FmRd03Spec | null;
-    regulatoryNotes: string | null;
-    closestCatalogProduct: string | null;
-    status: string;
-    createdAt: string;
   }>;
   importers: ExportImporterItem[];
   apiStatus: MaskedExportApiConfig;
@@ -1034,7 +1000,7 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
   const yearStart = new Date(Date.UTC(year, 0, 1));
   const yearEnd = new Date(Date.UTC(year + 1, 0, 1));
 
-  // 2. Parallel reads across MOC, CRM, ExportEntity (Schema v2.1 strict select), Brand Links, Listings, Briefs, Pending Reviews, API config
+  // Parallel reads across MOC, CRM, ExportEntity (Schema v2.1 strict select), Brand Links, Listings, Pending Reviews, API config
   const [
     mocRowsRaw,
     prevMocRowsRaw,
@@ -1043,12 +1009,12 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
     crmOpps,
     entityCountsByCountry,
     listingsRaw,
-    rdBriefsRaw,
     entitiesRaw,
     brandLinksRaw,
     pendingArtifactCount,
     pendingBrandLinkCount,
     apiStatus,
+    aiTargetState,
   ] = await Promise.all([
     prisma.exportMocStat.findMany({
       where: { year, month, hsCode: { in: targetMocHsCodes } },
@@ -1139,15 +1105,6 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
         }),
     countryParsed.isNone || hsParsed.isNone
       ? Promise.resolve([])
-      : prisma.exportRdBrief.findMany({
-          where: {
-            ...(countryParsed.codes.length > 0 ? { countryCode: { in: countryParsed.codes } } : {}),
-          },
-          orderBy: { createdAt: "desc" },
-          take: 30,
-        }),
-    countryParsed.isNone || hsParsed.isNone
-      ? Promise.resolve([])
       : fetchBalancedExportEntities(countryParsed.codes),
     countryParsed.isNone || hsParsed.isNone
       ? Promise.resolve([])
@@ -1183,6 +1140,7 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
       where: { reviewStatus: "PENDING_REVIEW" },
     }),
     getMaskedExportApiConfig(),
+    getAiTargetCountries(prisma),
   ]);
 
   const pendingReviewCount = pendingArtifactCount + pendingBrandLinkCount;
@@ -1316,14 +1274,6 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
         linkedImporters,
       };
     });
-
-  const rdBriefs = rdBriefsRaw
-    .filter(
-      (b) =>
-        !hsParsed.isNone &&
-        (hsParsed.isAll || hsParsed.codes.some((code) => matchesHsFilter(b.hsCode, code, true)))
-    )
-    .slice(0, 25);
 
   // Build importers from Schema v2.1 ExportEntity (or graceful fallback to ExportImporterLead if 0 entities exist)
   const useV2Entities = entityCountsByCountry.length > 0;
@@ -2035,9 +1985,9 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
       whiteSpaceCountriesCount,
       totalImporterLeads: dedupedImporters.length,
       totalBestsellers: listings.length,
-      totalRdBriefs: rdBriefs.length,
     },
     pendingReviewCount,
+    aiTargetCountries: aiTargetState.countries,
     countries,
     allProducts,
     catalogProducts,
@@ -2052,38 +2002,6 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
       targetFactoryCostThb: waterfallCalc?.targetFactoryCostThb ?? null,
     },
     listings,
-    rdBriefs: rdBriefs.map((b) => {
-      const rawPain = b.painPointsJson as unknown;
-      let painPoints: string[] = [];
-      let fmRd03: FmRd03Spec | null = null;
-      if (Array.isArray(rawPain)) {
-        painPoints = rawPain as string[];
-      } else if (rawPain && typeof rawPain === "object") {
-        const obj = rawPain as { items?: unknown; fmRd03?: FmRd03Spec };
-        painPoints = Array.isArray(obj.items) ? (obj.items as string[]) : [];
-        fmRd03 = obj.fmRd03 || null;
-      }
-      return {
-        id: b.id,
-        countryCode: b.countryCode,
-        hsCode: b.hsCode,
-        track: b.track,
-        title: b.title,
-        conceptSummary: b.conceptSummary,
-        heroIngredients: b.heroIngredients,
-        packSizeSpec: b.packSizeSpec,
-        shelfPriceMinThb: b.shelfPriceMinThb,
-        shelfPriceMaxThb: b.shelfPriceMaxThb,
-        maxFobThb: b.maxFobThb,
-        targetFactoryCostThb: b.targetFactoryCostThb,
-        painPoints,
-        fmRd03,
-        regulatoryNotes: b.regulatoryNotes,
-        closestCatalogProduct: b.closestCatalogProduct,
-        status: b.status,
-        createdAt: b.createdAt.toISOString(),
-      };
-    }),
     importers: dedupedImporters,
     apiStatus,
   };

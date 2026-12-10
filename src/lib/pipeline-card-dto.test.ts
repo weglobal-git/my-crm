@@ -171,10 +171,11 @@ test('KanbanCardDTO: sortDeals correctly prioritizes Urgent, Red, and Normal DTO
   assert.equal(sorted[3].id, 'deal-normal', 'Normal card deal must be sorted fourth');
 });
 
-test('2-Stage Due Date: Due Today before 17:00 is Amber (not Red); >= 17:00 becomes Red Card', () => {
+test('3-Stage Due Date: Due Today stays Yellow all day (including 17:00) and becomes Red at 08:00 next working day', () => {
   const dueDay = createBangkokDate(2026, 9, 12, 0, 0, 0); // Mon Oct 12, 2026
   const at1400 = createBangkokDate(2026, 9, 12, 14, 0, 0);
   const at1700 = createBangkokDate(2026, 9, 12, 17, 0, 0);
+  const nextMorning0800 = createBangkokDate(2026, 9, 13, 8, 0, 0); // Tue Oct 13, 2026 08:00
 
   const deal: KanbanCardDTO = {
     id: 'deal-due-today',
@@ -206,14 +207,18 @@ test('2-Stage Due Date: Due Today before 17:00 is Amber (not Red); >= 17:00 beco
   assert.equal(checkIsDueToday(deal, at1400), true);
   assert.equal(checkIsRedCard(deal, new Set(), new Map(), at1400), false, 'Before 17:00 on Due Date must NOT be Red');
 
-  assert.equal(checkIsDueToday(deal, at1700), false);
-  assert.equal(checkIsRedCard(deal, new Set(), new Map(), at1700), true, 'At 17:00 on Due Date must become Red');
+  assert.equal(checkIsDueToday(deal, at1700), true, 'Due Date remains Yellow all day on the due date');
+  assert.equal(checkIsRedCard(deal, new Set(), new Map(), at1700), false, 'Due Date must NOT turn Red at 17:00');
+
+  assert.equal(checkIsDueToday(deal, nextMorning0800), false);
+  assert.equal(checkIsRedCard(deal, new Set(), new Map(), nextMorning0800), true, 'At 08:00 next working day must become Red');
 });
 
-test('Tiered comment windows: [TIER:9H] grants 9h, [TIER:9H:22] preserves 22h ceiling, and [DUE DATE: Removed] gives 9h floor', () => {
+test('Tiered comment windows: [TIER:9H] grants 1 workday, [TIER:9H:22] preserves 22h ceiling, and [DUE DATE: Removed] gives 1-workday floor', () => {
   const mon0800 = createBangkokDate(2026, 9, 12, 8, 0, 0); // Mon Oct 12 08:00
-  const mon1700 = createBangkokDate(2026, 9, 12, 17, 0, 0); // +9h
-  const tue1200 = createBangkokDate(2026, 9, 13, 12, 0, 0); // +13h
+  const tue1600 = createBangkokDate(2026, 9, 13, 16, 0, 0); // Tue Oct 13 (+1 workday -> Yellow all day, not Red yet)
+  const wed0800 = createBangkokDate(2026, 9, 14, 8, 0, 0); // Wed Oct 14 08:00 (Red starts for +1 workday)
+  const wed1200 = createBangkokDate(2026, 9, 14, 12, 0, 0); // Wed Oct 14 12:00 (still clean for 22h/3-workday ceiling)
 
   const baseDeal: KanbanCardDTO = {
     id: 'deal-9h',
@@ -250,10 +255,12 @@ test('Tiered comment windows: [TIER:9H] grants 9h, [TIER:9H:22] preserves 22h ce
     ],
   };
 
-  assert.equal(evaluateCardTimingState(baseDeal, new Set(), new Map(), createBangkokDate(2026, 9, 12, 16, 0, 0)).isRed, false);
-  assert.equal(evaluateCardTimingState(baseDeal, new Set(), new Map(), mon1700).isRed, true, '[TIER:9H] expires after 9 working hours');
+  const tueState = evaluateCardTimingState(baseDeal, new Set(), new Map(), tue1600);
+  assert.equal(tueState.isYellow, true, '[TIER:9H] is Yellow during its +1 eligible workday (Tue)');
+  assert.equal(tueState.isRed, false, '[TIER:9H] stays non-Red through end of its +1 eligible workday');
+  assert.equal(evaluateCardTimingState(baseDeal, new Set(), new Map(), wed0800).isRed, true, '[TIER:9H] turns Red at 08:00 after its +1 workday expires');
 
-  // Preserved ceiling [TIER:9H:22] stays clean past 13h
+  // Preserved ceiling [TIER:9H:22] stays clean past Wed 12:00
   const preservedDeal: KanbanCardDTO = {
     ...baseDeal,
     activityLogs: [
@@ -266,7 +273,7 @@ test('Tiered comment windows: [TIER:9H] grants 9h, [TIER:9H:22] preserves 22h ce
       },
     ],
   };
-  assert.equal(evaluateCardTimingState(preservedDeal, new Set(), new Map(), tue1200).isRed, false);
+  assert.equal(evaluateCardTimingState(preservedDeal, new Set(), new Map(), wed1200).isRed, false);
 
   // [DUE DATE: Removed] grants 9h grace floor (prevents instant evasion to 27h while preventing instant unfair Red)
   const removedDueDeal: KanbanCardDTO = {
@@ -281,6 +288,6 @@ test('Tiered comment windows: [TIER:9H] grants 9h, [TIER:9H:22] preserves 22h ce
       },
     ],
   };
-  assert.equal(evaluateCardTimingState(removedDueDeal, new Set(), new Map(), createBangkokDate(2026, 9, 12, 16, 30, 0)).isRed, false);
-  assert.equal(evaluateCardTimingState(removedDueDeal, new Set(), new Map(), mon1700).isRed, true);
+  assert.equal(evaluateCardTimingState(removedDueDeal, new Set(), new Map(), tue1600).isRed, false);
+  assert.equal(evaluateCardTimingState(removedDueDeal, new Set(), new Map(), wed0800).isRed, true);
 });

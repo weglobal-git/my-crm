@@ -671,6 +671,7 @@ export interface ResolveOrCreateEntityResult {
   mergeResult: MergeEntityResult;
   sourceId: string | null;
   contactResults: UpsertEntityContactResult[];
+  skippedRejected?: boolean;
 }
 
 function toEntityMutableState(row: {
@@ -1046,6 +1047,36 @@ export async function resolveOrCreateEntity(
     });
 
     const currentState = toEntityMutableState(existing);
+
+    // Anti-Resurrection Guard: Once a company has been soft-dismissed (ARCHIVED + REJECTED),
+    // non-human ingestion tiers (Google Maps, AI Cron, SerpApi, legacy sync) MUST NEVER mutate
+    // or re-create it.
+    if (
+      existing.status === "ARCHIVED" &&
+      existing.verificationStatus === "REJECTED" &&
+      sourceTier !== "T1_HUMAN_LOCKED"
+    ) {
+      return {
+        entityId: existing.id,
+        action: "UNCHANGED",
+        matchedBy,
+        conflictDetected: false,
+        conflictWithEntityId: null,
+        authoritativeConflicts: [],
+        mergeResult: {
+          merged: currentState,
+          changedFields: [],
+          skippedFields: [],
+          conflicts: [],
+          demotedAliases: [],
+          fieldProvenanceJson: (currentState.fieldProvenanceJson ?? {}) as FieldProvenanceMap,
+        },
+        sourceId: null,
+        contactResults: [],
+        skippedRejected: true,
+      };
+    }
+
     mergeResult = mergeEntityFields(currentState, incomingPatch, sourceTier, fetchedAt, {
       sourceLabel,
       enforceCountryConsistency: input.enforceCountryConsistency ?? true,
@@ -1099,6 +1130,50 @@ export async function resolveOrCreateEntity(
     finalEntityId = existing.id;
     finalRootDomain = mergeResult.merged.rootDomain ?? null;
   } else {
+    // Anti-Resurrection Guard (Name / Domain): If a previously dismissed (ARCHIVED + REJECTED)
+    // entity exists in the same country matching normalizedName or rootDomain, do NOT create a
+    // brand-new ACTIVE duplicate row on subsequent automated runs.
+    if (sourceTier !== "T1_HUMAN_LOCKED") {
+      const rejectedHit = await prisma.exportEntity.findFirst({
+        where: {
+          countryCode,
+          status: "ARCHIVED",
+          verificationStatus: "REJECTED",
+          OR: [
+            { normalizedName },
+            ...(validRootDomain ? [{ rootDomain: validRootDomain }] : []),
+          ],
+        },
+        orderBy: { updatedAt: "desc" },
+      });
+
+      if (rejectedHit) {
+        const rejectedState = toEntityMutableState(rejectedHit);
+        return {
+          entityId: rejectedHit.id,
+          action: "UNCHANGED",
+          matchedBy:
+            rejectedHit.normalizedName === normalizedName
+              ? "EXACT_NORMALIZED_NAME"
+              : "EXACT_ROOT_DOMAIN",
+          conflictDetected: false,
+          conflictWithEntityId: null,
+          authoritativeConflicts: [],
+          mergeResult: {
+            merged: rejectedState,
+            changedFields: [],
+            skippedFields: [],
+            conflicts: [],
+            demotedAliases: [],
+            fieldProvenanceJson: (rejectedState.fieldProvenanceJson ?? {}) as FieldProvenanceMap,
+          },
+          sourceId: null,
+          contactResults: [],
+          skippedRejected: true,
+        };
+      }
+    }
+
     // Create brand-new ACTIVE ExportEntity through mergeEntityFields so all survivorship laws
     // and fieldProvenanceJson timestamps are initialized consistently from day 1.
     const emptyBaseline: ExportEntityMutableState = {

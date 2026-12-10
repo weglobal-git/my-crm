@@ -224,7 +224,9 @@ export async function POST(
 
       const normBrand = normalizeBrandKey(artifact.brandQuery);
       const brandLinkWhere: Prisma.ExportCountryBrandEntityWhereInput = {
-        reviewStatus: "PENDING_REVIEW",
+        evidenceType: "AI_RESEARCH_CITED",
+        reviewStatus:
+          action === "reject" ? { in: ["PENDING_REVIEW", "APPROVED"] } : "PENDING_REVIEW",
         OR: [
           { evidenceRefId: artifact.id },
           ...(candidateEntityIds.length > 0 && normBrand

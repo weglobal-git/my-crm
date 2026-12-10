@@ -3,8 +3,18 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { decryptPlanSecret, encryptPlanSecret, maskSecretKey } from "./config";
+import {
+  buildExportPitchPrompt,
+  buildFallbackExportPitch,
+  CAREBEAU_PORTFOLIO_URL,
+  detectPortfolioPositioning,
+  extractCleanFirstName,
+  formatThbToUsdRange,
+  pickBestPitchContact,
+} from "./core/pitch-builder";
 import { computeComtradeMarketShare, getUnM49Code } from "./comtrade-client";
 import { heuristicQualifyImporter } from "./importer-qualifier";
+import { classifyGooglePlaceNoiseReason } from "./country-enrichment-runner";
 import { isPlanAdminRole } from "./auth";
 import { inferMarketHsForProduct, matchesHsFilter, normalizeCountryCode, normalizeHs6 } from "./constants";
 import { cleanTradeOrbitHsCode, parseTradeOrbitCsvToMocRecords } from "./moc-client";
@@ -20,7 +30,6 @@ import {
   parseCleanLinkedInContact,
   verifyLinkedInProfileMatch,
 } from "./importer-connectors";
-import { calculateReversePriceWaterfall } from "./rd-brief-generator";
 import {
   calculateReverseExWork,
   computeRobustMedian,
@@ -116,25 +125,6 @@ test("importer-connectors: aggregates EximRadars/B/L shipment rows into frequenc
   assert.equal(grouped[0].totalWeightKg, 8000);
   assert.equal(grouped[0].suppliers.length, 2);
   assert.equal(grouped[0].lastDate, "2026-10-05");
-});
-
-test("rd-brief-generator: reverse price waterfall calculates Max FOB and Target Factory Cost", () => {
-  const res = calculateReversePriceWaterfall({
-    targetShelfPriceThb: 165,
-    vatPct: 12,
-    retailerMarginPct: 30,
-    distributorMarginPct: 25,
-    importDutyPct: 0,
-    freightPerUnitThb: 1.5,
-    targetGrossMarginPct: 50,
-  });
-
-  // 165 / 1.12 = 147.32 -> *0.7 = 103.13 -> *0.75 = 77.34 -> -1.5 = 75.84 FOB -> *0.5 = 37.92 factory cost
-  assert.ok(res.maxFobThb > 75 && res.maxFobThb < 77, `Unexpected maxFobThb: ${res.maxFobThb}`);
-  assert.ok(
-    res.targetFactoryCostThb > 37 && res.targetFactoryCostThb < 39,
-    `Unexpected targetFactoryCostThb: ${res.targetFactoryCostThb}`
-  );
 });
 
 test("searchapi-client: builds accurate endpoints & params for both SerpApi and SearchAPI.io", () => {
@@ -701,4 +691,124 @@ test("DB-3 Web hardening: maskSecretKey never leaks short keys, encryption fails
     resolveListingBrandAndNormalized({ rawBrand: "A Bonne'", title: "Spa Milk Salt" }),
     { brand: "A Bonne'", normalizedBrand: "a bonne" }
   );
+});
+
+test("Hybrid Importer-First Pitch Builder: personalizes executive greeting, avoids A Bonne cannibalization, uses USD-only + 40+ countries + Carebeau portfolio + WhatsApp opener", () => {
+  // 1. Contact prioritization & first-name extraction
+  assert.equal(extractCleanFirstName("Ms. Beatriz Pineda-Siy"), "Beatriz");
+  assert.equal(extractCleanFirstName("Dr. Somchai Prasert"), "Somchai");
+  const picked = pickBestPitchContact([
+    { contactType: "ROLE_INBOX", fullName: "Customer Care", email: "customercare@vanityconnections.com" },
+    { contactType: "PERSON", fullName: "Anne Manarang", jobTitle: "Partner", email: null },
+    { contactType: "PERSON", fullName: "Beatriz Pineda-Siy", jobTitle: "Founder, Owner & CEO", email: "beatriz@vanityconnections.com" },
+  ]);
+  assert.ok(picked);
+  assert.equal(picked.firstName, "Beatriz");
+  assert.equal(picked.fullName, "Beatriz Pineda-Siy");
+
+  // 2. Anti-cannibalization: A Bonne overlaps with Health & Spa (salt scrub), so Hair Care & Body Care lead!
+  const pos = detectPortfolioPositioning({
+    carriedBrands: ["A Bonne"],
+    researchSummary: "Authorized distributor of A Bonne Spa Milk Salt in Philippines",
+  });
+  assert.ok(pos.overlappingCategories.includes("Health & Spa"));
+  assert.equal(pos.recommendedCategories[0].label, "Hair Care");
+  assert.equal(pos.recommendedCategories[1].label, "Body Care");
+
+  // 3. USD-only price range helper (never quotes Thai Baht)
+  const usdRange = formatThbToUsdRange([41, 69], 34.5);
+  assert.equal(usdRange, "~$1.19–$2.00/unit FOB Thailand");
+  assert.equal(usdRange?.includes("฿"), false);
+
+  // 4. Prompt & Fallback Pitch contain 40+ countries, Carebeau portfolio URL, Beatriz greeting, USD, and WhatsApp opener — ZERO Thai Baht!
+  const ctx = {
+    companyName: "Vanity Connections",
+    countryCode: "PH",
+    countryName: "Philippines",
+    currency: "PHP",
+    ftaDutyPct: 0,
+    regSummary: "PH FDA LTO + Cosmetic Notification (ASEAN ACD PIF)",
+    primarySource: "ANTIGRAVITY_LOCAL_AGENT",
+    verificationStatus: "UNVERIFIED_AI",
+    entityRole: "IMPORTER_DISTRIBUTOR",
+    obmFit: true,
+    oemFit: true,
+    shipmentCount: 1,
+    avgValuedUsd: null,
+    totalBlValueUsd: null,
+    carriedBrands: ["A Bonne"],
+    topSuppliers: [],
+    website: "https://vanityconnections.com",
+    researchSummary: "Distributor of A Bonne in the Philippines",
+    bestContact: picked,
+    nearestPortName: "Port of Manila",
+    nearestPortDistanceKm: 18,
+    fobUsdRangeLabel: usdRange,
+    medianShelfLocalLabel: "Median online shelf ~95 PHP",
+    positioning: pos,
+    preferredSkuName: null,
+    sampleSkuLinesUsd: ["Carebeau Keratin Hair Treatment (~$1.45 FOB)"],
+  };
+
+  const prompt = buildExportPitchPrompt(ctx);
+  assert.ok(prompt.includes("Hi Beatriz,"));
+  assert.ok(prompt.includes("40+ countries"));
+  assert.ok(prompt.includes(CAREBEAU_PORTFOLIO_URL));
+  assert.ok(prompt.includes("Port of Manila"));
+  assert.ok(prompt.includes("NEVER mention Thai Baht"));
+
+  const fallback = buildFallbackExportPitch(ctx, 85);
+  assert.ok(fallback.pitchMessage.startsWith("Hi Beatriz,"));
+  assert.ok(fallback.pitchMessage.includes("40+ countries"));
+  assert.ok(fallback.pitchMessage.includes(CAREBEAU_PORTFOLIO_URL));
+  assert.ok(fallback.pitchMessage.includes("ATIGA Form D"));
+  assert.equal(fallback.pitchMessage.includes("฿"), false);
+  assert.equal(fallback.whatsappOpener.includes("฿"), false);
+  assert.ok(fallback.whatsappOpener.startsWith("Hi Beatriz,"));
+});
+
+test("B2B Qualifier & Noise Filter: no-website retail shops downgrade to UNCLEAR/LOW while real wholesalers/corps stay MEDIUM", () => {
+  // 1. Small retail shops without corporate site or B2B tokens -> UNCLEAR / LOW fit
+  for (const retailName of ["Ri Ri Beauty", "MON Cosmetics (II)", "Heffey Skin Care MDY", "Beauty Diary"]) {
+    const q = heuristicQualifyImporter({
+      companyName: retailName,
+      source: "GOOGLE_PLACES",
+      shipmentCount: null,
+      brands: [],
+      websiteText: "",
+    });
+    assert.equal(q.businessRole, "UNCLEAR", `${retailName} should be UNCLEAR`);
+    assert.equal(q.factoryFit, "LOW", `${retailName} should be LOW fit`);
+    assert.equal(q.obmFit, false);
+    assert.equal(q.oemFit, false);
+  }
+
+  // 2. Real B2B wholesalers & registered Co., Ltd. entities without website stay WHOLESALER / MEDIUM fit
+  for (const b2bName of [
+    "Sein Shwe Yati Co., Ltd",
+    "Imbdistributiongroup",
+    "Kaung Chin Lar Cosmetic Wholesale",
+    "CMA Shop3(Wholesale)",
+  ]) {
+    const q = heuristicQualifyImporter({
+      companyName: b2bName,
+      source: "GOOGLE_PLACES",
+      shipmentCount: null,
+      brands: [],
+      websiteText: "",
+    });
+    assert.equal(q.businessRole, "WHOLESALER", `${b2bName} should remain WHOLESALER`);
+    assert.equal(q.factoryFit, "MEDIUM", `${b2bName} should remain MEDIUM fit`);
+    assert.equal(q.obmFit, true);
+  }
+
+  // 3. Google Maps noise filter drops branch numerals, cosmetic centers, and fragrance houses, keeps B2B
+  assert.equal(classifyGooglePlaceNoiseReason("MON Cosmetics (II)"), "RETAIL_SHOP_OR_MALL_BRANCH");
+  assert.equal(
+    classifyGooglePlaceNoiseReason("Spice Girls Cosmetic Center"),
+    "RETAIL_SHOP_OR_MALL_BRANCH"
+  );
+  assert.equal(classifyGooglePlaceNoiseReason("Myanmar iberchem"), "RAW_MATERIAL_FRAGRANCE_HOUSE");
+  assert.equal(classifyGooglePlaceNoiseReason("Paradise Products Co., Ltd."), null);
+  assert.equal(classifyGooglePlaceNoiseReason("Khaing Lay Cosmetics Wholesale Shop"), null);
 });

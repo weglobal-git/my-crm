@@ -5,16 +5,23 @@ import os from "node:os";
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
 import {
+  AI_TARGET_COUNTRIES_CONFIG_ID,
   API_CACHE_TTL_MS,
   acquireItemLease,
   acquireJobMutex,
   computeRequestHash,
+  getAiTargetCountries,
   releaseJobMutex,
+  setAiTargetCountries,
+  toggleAiTargetCountry,
 } from "../src/lib/plan/core";
 import {
+  BRAND_DISCOVERY_COUNTRIES,
   buildBrandMatchTokens,
   buildIngestSchemaHint,
   claimAgentWork,
+  COLD_START_THAI_BRANDS,
+  evaluateFirstPartyAutoApprove,
   extractInternalLinks,
   fetchPageForAgent,
   ingestResearchPayload,
@@ -107,7 +114,7 @@ after(async () => {
 // 1. Static Security & Sidecar Configuration Tests
 // ============================================================================
 
-test("Sidecars security audit: all 5 sidecar.json files obey automation/SKILL.md & zero-wildcard rules", () => {
+test("Manual-Only AI Mode audit: all 5 scheduled export Cron sidecars are removed (zero background token burn)", () => {
   const sidecarIds = [
     "export-brand-importer-discovery",
     "export-website-deep-audit",
@@ -117,55 +124,13 @@ test("Sidecars security audit: all 5 sidecar.json files obey automation/SKILL.md
   ];
   const baseDir = path.join(os.homedir(), ".gemini", "config", "sidecars");
 
-  const allowedGrants = new Set([
-    "command(npm --prefix /Users/light/my-crm run export-job:claim)",
-    "command(npm --prefix /Users/light/my-crm run export-job:fetch-page)",
-    "command(npm --prefix /Users/light/my-crm run export-job:ingest)",
-    "command(npm --prefix /Users/light/my-crm run export-job:sync-gov)",
-    "write_file(/Users/light/my-crm/.export-agent-tmp)",
-  ]);
-
   for (const id of sidecarIds) {
     const p = path.join(baseDir, id, "sidecar.json");
-    assert.ok(fs.existsSync(p), `Missing sidecar.json for ${id}`);
-    const cfg = JSON.parse(fs.readFileSync(p, "utf8")) as Record<string, unknown>;
-
-    assert.equal(cfg.builtin, "schedule");
-    assert.equal(cfg.restart_policy, "always");
-    assert.equal(typeof cfg.display_name, "string");
-    assert.equal(typeof cfg.description, "string");
-    assert.equal("workspace_uris" in cfg, false, `${id} must NOT declare workspace_uris`);
-
-    const args = cfg.args as string[];
-    assert.ok(Array.isArray(args) && args.length === 5);
-    assert.ok(args[0].startsWith("CRON_TZ=Asia/Bangkok "), `${id} args[0] must start with CRON_TZ=Asia/Bangkok`);
-    assert.equal(args[1], "agentapi");
-    assert.equal(args[2], "new-conversation");
-    assert.equal(args[3], "--");
-    assert.ok(args[4].includes("npm --prefix /Users/light/my-crm run export-job:"));
-
-    const perms = cfg.agent_permissions as { access_grants?: string[]; workspace_uris?: unknown };
-    assert.ok(perms && Array.isArray(perms.access_grants) && perms.access_grants.length > 0);
-    assert.equal(perms.workspace_uris, undefined, `${id} must NOT grant workspace_uris`);
-
-    for (const grant of perms.access_grants) {
-      assert.equal(grant.includes("*"), false, `${id} must have ZERO wildcards: ${grant}`);
-      assert.ok(allowedGrants.has(grant), `${id} has unexpected permission grant: ${grant}`);
-    }
-
-    if (id !== "export-gov-registry-sync") {
-      // Research sidecars must document envelope keys, summaryTh, noResult/blockedCaptcha, and ingestSchemaHint
-      const prompt = args[4];
-      assert.ok(prompt.includes("summaryTh"), `${id} prompt must specify summaryTh`);
-      assert.ok(prompt.includes("jobMutexLockToken"), `${id} prompt must specify jobMutexLockToken`);
-      assert.ok(prompt.includes("noResult"), `${id} prompt must specify noResult`);
-      assert.ok(prompt.includes("blockedCaptcha"), `${id} prompt must specify blockedCaptcha`);
-      assert.ok(prompt.includes("ingestSchemaHint"), `${id} prompt must reference ingestSchemaHint`);
-      assert.ok(
-        perms.access_grants.includes("command(npm --prefix /Users/light/my-crm run export-job:fetch-page)"),
-        `${id} must grant export-job:fetch-page`
-      );
-    }
+    assert.equal(
+      fs.existsSync(p),
+      false,
+      `${id} scheduled sidecar MUST stay removed in Manual-Only AI Mode`
+    );
   }
 });
 
@@ -561,7 +526,9 @@ test("Layer 4 Country & Email Gate: rejects +66 Thai domestic leakage and strips
     { verifyCitationUrl: mockVerify, provider: TEST_PROVIDER }
   );
 
-  assert.equal(emailRes.acceptedQuarantined, 1);
+  assert.equal(emailRes.autoApproved, 1, "Verified 1st-party official site evidence auto-publishes");
+  assert.equal(emailRes.acceptedQuarantined, 0);
+  assert.equal(emailRes.items[0].outcome, "AUTO_APPROVED_FIRST_PARTY");
   assert.equal(emailRes.items[0].confidenceScore, 75, "AI confidence must be hard-capped <= 75");
   assert.ok(emailRes.items[0].rejectedContactsCount >= 1);
 
@@ -641,7 +608,8 @@ test("Layer 5 Idempotency & job_mutex contention + release lifecycle", async () 
     verifyCitationUrl: mockVerify,
     provider: TEST_PROVIDER,
   });
-  assert.equal(firstIngest.acceptedQuarantined, 1);
+  assert.equal(firstIngest.autoApproved, 1);
+  assert.equal(firstIngest.acceptedQuarantined, 0);
   assert.equal(firstIngest.mutexReleased, true);
 
   // Mutex is now immediately re-acquirable!
@@ -655,6 +623,7 @@ test("Layer 5 Idempotency & job_mutex contention + release lifecycle", async () 
     provider: TEST_PROVIDER,
   });
   assert.equal(secondIngest.idempotentDuplicates, 1);
+  assert.equal(secondIngest.autoApproved, 0);
   assert.equal(secondIngest.acceptedQuarantined, 0);
   assert.equal(secondIngest.items[0].outcome, "IDEMPOTENT_DUPLICATE");
 });
@@ -929,7 +898,8 @@ test("Regression #57/#59: claim pre-filters MNCs & returns ingestSchemaHint; ing
     },
     { verifyCitationUrl: mockVerify, provider: TEST_PROVIDER }
   );
-  assert.equal(auditIngest.acceptedQuarantined, 1);
+  assert.equal(auditIngest.autoApproved, 1);
+  assert.equal(auditIngest.acceptedQuarantined, 0);
   assert.equal(auditIngest.mutexReleased, true);
 
   const auditArtifact = await prisma.exportResearchArtifact.findUniqueOrThrow({
@@ -1035,7 +1005,8 @@ test("Regression #57/#59: claim pre-filters MNCs & returns ingestSchemaHint; ing
     },
     { verifyCitationUrl: mockVerify, provider: TEST_PROVIDER }
   );
-  assert.equal(contactBrandsIngest.acceptedQuarantined, 1);
+  assert.equal(contactBrandsIngest.autoApproved, 1);
+  assert.equal(contactBrandsIngest.acceptedQuarantined, 0);
   const contactBrandsArt = await prisma.exportResearchArtifact.findUniqueOrThrow({
     where: { id: contactBrandsIngest.items[0].artifactId! },
   });
@@ -1398,18 +1369,23 @@ test("Priority deep_company_research queue: claim + ingest + nextResearchAfter 9
     { verifyCitationUrl: mockVerify, provider: TEST_PROVIDER, now: fixedNow }
   );
 
-  assert.equal(deepIngest.acceptedQuarantined, 1);
+  assert.equal(deepIngest.autoApproved, 1);
+  assert.equal(deepIngest.acceptedQuarantined, 0);
   assert.equal(deepIngest.rejected, 0);
   assert.equal(deepIngest.mutexReleased, true);
 
-  // Check ExportResearchArtifact
+  // Check ExportResearchArtifact (1st-party verified auto-publishes while keeping entity UNVERIFIED_AI)
   const deepArt = await prisma.exportResearchArtifact.findUniqueOrThrow({
     where: { id: deepIngest.items[0].artifactId! },
   });
   assert.equal(deepArt.entityId, queuedPriorityNoSite.id);
   assert.equal(deepArt.researchType, "DEEP_COMPANY_RESEARCH");
   assert.equal(deepArt.sourceChannel, "LOCAL_ANTIGRAVITY_CRON");
-  assert.equal(deepArt.reviewStatus, "PENDING_REVIEW");
+  assert.equal(deepArt.reviewStatus, "APPROVED");
+  assert.equal(
+    (deepArt.structuredFindingsJson as Record<string, unknown>).autoApprovedFirstParty,
+    true
+  );
   assert.equal(Number(deepArt.costUsd), 0);
   assert.deepEqual(
     (deepArt.structuredFindingsJson as Record<string, unknown>).carriedBrands,
@@ -1515,5 +1491,171 @@ test("Priority deep_company_research queue: claim + ingest + nextResearchAfter 9
       contactPriorityClaim.jobMutexLockToken,
       TEST_PROVIDER
     );
+  }
+});
+
+test("Tiered Auto-Publish Gate: evaluateFirstPartyAutoApprove & Weekday 08:30-17:30 Sidecar Schedules", () => {
+  // 1. Strict 1st-party live-verified discovery with brand mention on 1st-party site -> AUTO APPROVE
+  assert.equal(
+    evaluateFirstPartyAutoApprove({
+      jobType: "brand_importer_discovery",
+      hasFirstPartyCitation: true,
+      hasFirstPartyBrandMention: true,
+      requiresBrandMention: true,
+      staleEvidence: false,
+      effectiveConfidence: 75,
+      countryMismatchCount: 0,
+      verifiedCitationsCount: 1,
+    }).autoApprove,
+    true
+  );
+
+  // 2. Discovery where brand is only on 3rd-party press (NOT on company's own site) -> QUARANTINE
+  assert.deepEqual(
+    evaluateFirstPartyAutoApprove({
+      jobType: "brand_importer_discovery",
+      hasFirstPartyCitation: true,
+      hasFirstPartyBrandMention: false,
+      requiresBrandMention: true,
+      staleEvidence: false,
+      effectiveConfidence: 75,
+      countryMismatchCount: 0,
+      verifiedCitationsCount: 2,
+    }),
+    { autoApprove: false, reason: "BRAND_NOT_ON_FIRST_PARTY_SITE" }
+  );
+
+  // 3. Third-party only citation -> QUARANTINE
+  assert.equal(
+    evaluateFirstPartyAutoApprove({
+      jobType: "website_deep_audit",
+      hasFirstPartyCitation: false,
+      hasFirstPartyBrandMention: false,
+      requiresBrandMention: false,
+      staleEvidence: false,
+      effectiveConfidence: 70,
+      countryMismatchCount: 0,
+      verifiedCitationsCount: 1,
+    }).autoApprove,
+    false
+  );
+
+  // 4. Stale (>24m) or low confidence (<70) -> QUARANTINE
+  assert.equal(
+    evaluateFirstPartyAutoApprove({
+      jobType: "deep_company_research",
+      hasFirstPartyCitation: true,
+      hasFirstPartyBrandMention: false,
+      requiresBrandMention: false,
+      staleEvidence: true,
+      effectiveConfidence: 45,
+      countryMismatchCount: 0,
+      verifiedCitationsCount: 1,
+    }).autoApprove,
+    false
+  );
+  assert.equal(
+    evaluateFirstPartyAutoApprove({
+      jobType: "contact_catalog_verify",
+      hasFirstPartyCitation: true,
+      hasFirstPartyBrandMention: false,
+      requiresBrandMention: false,
+      staleEvidence: false,
+      effectiveConfidence: 65,
+      countryMismatchCount: 0,
+      verifiedCitationsCount: 1,
+    }).autoApprove,
+    false
+  );
+
+  // 5. Wave 1-2 cold-start coverage includes all empty priority markets & benchmark Thai brands
+  for (const code of ["ID", "AU", "MM", "LA", "JP", "TW", "KH", "HK", "US", "GB", "NG"]) {
+    assert.ok(
+      (BRAND_DISCOVERY_COUNTRIES as readonly string[]).includes(code),
+      `BRAND_DISCOVERY_COUNTRIES must include ${code}`
+    );
+  }
+  assert.ok(COLD_START_THAI_BRANDS.length >= 10);
+  assert.ok((COLD_START_THAI_BRANDS as readonly string[]).includes("carebeau"));
+});
+
+test("Per-Country AI Research Target Scope: fail-closed when 0 selected, strict scoping when toggled ON", async () => {
+  const originalRow = await prisma.systemConfig.findUnique({
+    where: { id: AI_TARGET_COUNTRIES_CONFIG_ID },
+    select: { googleRefreshToken: true },
+  });
+
+  try {
+    // 1. Domestic TH and synthetic ZZ are strictly rejected
+    await assert.rejects(() => toggleAiTargetCountry(prisma, "TH", true), /domestic/i);
+    await assert.rejects(() => toggleAiTargetCountry(prisma, "ZZ", true), /synthetic/i);
+
+    // 2. Clear all target countries -> Fail-Closed: ALL 4 unattended cron jobs claim 0 items!
+    await setAiTargetCountries(prisma, []);
+    const emptyState = await getAiTargetCountries(prisma);
+    assert.deepEqual(emptyState.countries, []);
+
+    for (const jobType of [
+      "brand_importer_discovery",
+      "website_deep_audit",
+      "contact_catalog_verify",
+      "deep_company_research",
+    ] as const) {
+      const res = await claimAgentWork(prisma, {
+        jobType,
+        limit: 3,
+        provider: TEST_PROVIDER,
+      });
+      assert.equal(res.claimedCount, 0, `${jobType} MUST claim 0 items when no AI target countries are selected`);
+      assert.equal(res.skippedNoTargetCountries, true, `${jobType} MUST flag skippedNoTargetCountries=true`);
+      assert.deepEqual(res.targetCountries, []);
+      assert.equal(res.jobMutexLockToken, null, `${jobType} MUST release mutex immediately`);
+    }
+
+    // 3. Toggle ONLY "PH" ON -> unattended cron claims strictly within ["PH"] (zero leak to other countries)
+    const toggledOn = await toggleAiTargetCountry(prisma, "ph", true);
+    assert.equal(toggledOn.enabled, true);
+    assert.deepEqual(toggledOn.countries, ["PH"]);
+
+    const phDiscoveryClaim = await claimAgentWork(prisma, {
+      jobType: "brand_importer_discovery",
+      limit: 2,
+      provider: TEST_PROVIDER,
+    });
+    assert.equal(phDiscoveryClaim.skippedNoTargetCountries, false);
+    assert.deepEqual(phDiscoveryClaim.targetCountries, ["PH"]);
+    assert.ok(phDiscoveryClaim.claimedCount > 0, "Selected target country PH should claim cold-start/listing brands");
+    for (const item of phDiscoveryClaim.items) {
+      assert.equal(item.countryCode, "PH", "Every claimed item MUST strictly match selected target country PH");
+    }
+    if (phDiscoveryClaim.jobMutexLockToken) {
+      await releaseJobMutex(prisma, "brand_importer_discovery", phDiscoveryClaim.jobMutexLockToken, TEST_PROVIDER);
+    }
+
+    // 4. Toggle "PH" back OFF -> returns to empty []
+    const toggledOff = await toggleAiTargetCountry(prisma, "PH");
+    assert.equal(toggledOff.enabled, false);
+    assert.deepEqual(toggledOff.countries, []);
+  } finally {
+    // Clean up any synthetic test leases & restore exact original DB state
+    await prisma.exportApiCacheEntry.deleteMany({
+      where: { provider: TEST_PROVIDER },
+    });
+    if (originalRow) {
+      await prisma.systemConfig.upsert({
+        where: { id: AI_TARGET_COUNTRIES_CONFIG_ID },
+        create: {
+          id: AI_TARGET_COUNTRIES_CONFIG_ID,
+          googleRefreshToken: originalRow.googleRefreshToken,
+        },
+        update: {
+          googleRefreshToken: originalRow.googleRefreshToken,
+        },
+      });
+    } else {
+      await prisma.systemConfig.deleteMany({
+        where: { id: AI_TARGET_COUNTRIES_CONFIG_ID },
+      });
+    }
   }
 });

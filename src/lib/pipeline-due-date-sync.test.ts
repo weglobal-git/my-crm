@@ -598,8 +598,10 @@ test('pipeline-due-date v2 Guardrail: low-signal [TIER:0H] comment (e.g. "ติ
         },
         opportunity: {
           findUnique: async () => ({ dueDate: initialDueDate }),
-          updateMany: async () => {
-            updateManyCalled = true;
+          updateMany: async (args: { data?: Record<string, unknown> }) => {
+            if (args?.data && 'dueDate' in args.data) {
+              updateManyCalled = true;
+            }
             return { count: 1 };
           },
         },

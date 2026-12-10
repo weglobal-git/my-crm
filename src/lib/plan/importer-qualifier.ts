@@ -136,6 +136,32 @@ export function heuristicQualifyImporter(args: {
 
   const hasOfficialImportTerms = /\b(official\s+distributor|exclusive\s+distributor|sole\s+agent|importer|general\s+trading|b2b\s+wholesale|nhập\s+khẩu|phân\s+phối)\b/i.test(hay);
   const hasOwnBrandTerms = /\b(our\s+brands|in-house\s+brand|private\s+label|own\s+brand)\b/i.test(hay);
+  const hasB2bNameSignal =
+    /(?:wholesale|wholesaler|distributor|distribution|importer)/i.test(args.companyName) ||
+    /\b(trading|supply|supplies|agency|agencies|warehouse|cash\s*&\s*carry|b2b|dealer|enterprise|enterprises|corp|corporation|inc|ltd|llc|pte|sdn\s+bhd|co\.?,?\s*ltd|gmbh|j\.?s\.?c\.?)\b/i.test(
+      args.companyName
+    );
+  const hasB2bSignal =
+    hasOfficialImportTerms ||
+    hasB2bNameSignal ||
+    args.websiteText.trim().length >= 200 ||
+    args.brands.length > 0;
+
+  if (!hasB2bSignal) {
+    return {
+      businessRole: "UNCLEAR",
+      importExperience: "LOW",
+      factoryFit: "LOW",
+      obmFit: false,
+      oemFit: false,
+      carriedOriginCountries: origins,
+      estimatedBrandCount: null,
+      summaryTh:
+        "ไม่มีเว็บไซต์องค์กรและไม่พบสัญญาณค้าส่ง/ผู้นำเข้า B2B — อาจเป็นร้านปลีกท้องถิ่น ควรตรวจสอบหรือคัดออก",
+      verifiedAt: now,
+      method: "HEURISTIC",
+    };
+  }
 
   return {
     businessRole: hasOfficialImportTerms ? "IMPORTER_DISTRIBUTOR" : "WHOLESALER",

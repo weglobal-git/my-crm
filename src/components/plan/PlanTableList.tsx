@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Copy,
   FileBarChart2,
   Flag,
   Globe,
@@ -13,10 +14,12 @@ import {
   ShieldCheck,
   Ship,
   SlidersHorizontal,
+  Sparkles,
   Upload,
   X,
 } from "lucide-react";
 import type { CountryMarketConfig, MarketPlatform } from "@/lib/plan/constants";
+import { estimateManualAiMinutes } from "@/lib/plan/core/country-report-types";
 import type { ExportPlanSnapshot } from "@/lib/plan/plan-snapshot";
 
 interface PlanTableListProps {
@@ -29,6 +32,8 @@ interface PlanTableListProps {
   countries: ExportPlanSnapshot["countries"];
   importers: ExportPlanSnapshot["importers"];
   listings: ExportPlanSnapshot["listings"];
+  aiTargetCountries?: string[];
+  pendingAiTargetCodes?: Record<string, boolean>;
   activeFilterCount: number;
   isLoading: boolean;
   isScanning: boolean;
@@ -38,6 +43,10 @@ interface PlanTableListProps {
   apifyConfigured: boolean;
   searchApiConfigured: boolean;
   onOpenCountryDetail: (countryCode: string) => void;
+  onOpenAddImporter?: (countryCode?: string) => void;
+  onToggleAiTargetCountry?: (countryCode: string) => Promise<void>;
+  onClearAiTargetCountries?: () => Promise<void>;
+  onCopyMultiTargetAiPrompt?: () => void;
   onFetchSource: (action: string, overrideCountryCode?: string) => Promise<void>;
   onUploadBlCsv: (csvText: string) => Promise<void>;
   onScanNow: (
@@ -65,6 +74,8 @@ export const PlanTableList = React.memo(function PlanTableList({
   countries,
   importers,
   listings,
+  aiTargetCountries = [],
+  pendingAiTargetCodes = {},
   activeFilterCount,
   isLoading,
   isScanning,
@@ -74,6 +85,10 @@ export const PlanTableList = React.memo(function PlanTableList({
   apifyConfigured,
   searchApiConfigured,
   onOpenCountryDetail,
+  onOpenAddImporter,
+  onToggleAiTargetCountry,
+  onClearAiTargetCountries,
+  onCopyMultiTargetAiPrompt,
   onFetchSource,
   onUploadBlCsv,
   onScanNow,
@@ -83,6 +98,10 @@ export const PlanTableList = React.memo(function PlanTableList({
   const [searchQuery, setSearchQuery] = useState("");
   const [isSearchExpanded, setIsSearchExpanded] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [onlyAiTargets, setOnlyAiTargets] = useState(false);
+
+  const aiTargetSet = useMemo(() => new Set(aiTargetCountries), [aiTargetCountries]);
+  const effectiveOnlyAiTargets = onlyAiTargets && aiTargetCountries.length > 0;
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchBoxRef = useRef<HTMLDivElement>(null);
@@ -133,10 +152,13 @@ export const PlanTableList = React.memo(function PlanTableList({
 
   const countryRows = useMemo(() => {
     if (isNoneHs || isNoneCountries) return [];
-    const scoped =
+    let scoped =
       selectedCountries.length > 0
         ? countries.filter((c) => selectedCountries.includes(c.countryCode))
         : countries;
+    if (effectiveOnlyAiTargets) {
+      scoped = scoped.filter((c) => aiTargetSet.has(c.countryCode));
+    }
     const sorted = [...scoped].sort((a, b) => b.thExportYtdThb - a.thExportYtdThb);
 
     return sorted
@@ -176,7 +198,17 @@ export const PlanTableList = React.memo(function PlanTableList({
         } => row !== null
       )
       .slice(0, 80);
-  }, [countries, importersByCountry, listingsCountByCountry, q, selectedCountries, isNoneHs, isNoneCountries]);
+  }, [
+    countries,
+    importersByCountry,
+    listingsCountByCountry,
+    q,
+    selectedCountries,
+    isNoneHs,
+    isNoneCountries,
+    effectiveOnlyAiTargets,
+    aiTargetSet,
+  ]);
 
   const totalScopedCount =
     isNoneHs || isNoneCountries
@@ -209,6 +241,58 @@ export const PlanTableList = React.memo(function PlanTableList({
             <span className="text-[11px] font-normal text-slate-400 tabular-nums">
               {totalScopedCount}
             </span>
+            {aiTargetCountries.length > 0 ? (
+              <div className="inline-flex items-center gap-1 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setOnlyAiTargets((v) => !v)}
+                  title={`Manual AI Research Scope (${aiTargetCountries.join(", ")}) — Click to ${effectiveOnlyAiTargets ? "show all countries" : "filter only AI targets"}`}
+                  className={`inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    effectiveOnlyAiTargets
+                      ? "bg-[#C7F33C] border-[#C7F33C] text-black"
+                      : "bg-[#242D16] border-[#688523] text-[#C7F33C] hover:border-[#C7F33C]"
+                  }`}
+                >
+                  <Sparkles className="w-3 h-3 shrink-0" />
+                  <span className="tabular-nums">AI Scope ({aiTargetCountries.length})</span>
+                </button>
+                {onCopyMultiTargetAiPrompt && (
+                  <button
+                    type="button"
+                    onClick={onCopyMultiTargetAiPrompt}
+                    title={`Copy Manual $0 AI Prompt for ${aiTargetCountries.join(", ")} (Est. ${estimateManualAiMinutes(aiTargetCountries.length).label} — keep laptop open while running)`}
+                    className="inline-flex items-center gap-1 h-6 px-2.5 rounded-full bg-[#C7F33C] hover:bg-[#b5dc35] text-black text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Copy className="w-2.5 h-2.5 shrink-0" />
+                    <span>
+                      Copy AI Prompt ({estimateManualAiMinutes(aiTargetCountries.length).label})
+                    </span>
+                  </button>
+                )}
+                {onClearAiTargetCountries && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOnlyAiTargets(false);
+                      void onClearAiTargetCountries();
+                    }}
+                    title="Clear all AI target countries"
+                    aria-label="Clear all AI target countries"
+                    className="h-6 px-1.5 rounded-full border border-[#3A3B3C] bg-[#252728] text-[10px] font-semibold text-slate-400 hover:text-rose-300 hover:border-rose-500/40 transition-colors cursor-pointer shrink-0"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            ) : (
+              <span
+                title="Manual-Only Mode — Toggle ON target countries below, then click Copy AI Prompt (no background cron runs)"
+                className="hidden sm:inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full border border-[#3A3B3C] bg-[#1C1C1D] text-[11px] font-medium text-slate-400 whitespace-nowrap"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-slate-500 shrink-0" />
+                <span>Manual AI (0 targets)</span>
+              </span>
+            )}
             {isLoading && <Loader2 className="w-3.5 h-3.5 text-[#C7F33C] animate-spin shrink-0" />}
           </div>
 
@@ -323,6 +407,24 @@ export const PlanTableList = React.memo(function PlanTableList({
 
               {plusMenuOpen && (
                 <div className="absolute right-0 mt-2 w-72 rounded-xl border border-[#4E4F50] bg-[#252728] p-1.5 z-30 space-y-0.5">
+                  {onOpenAddImporter && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          onOpenAddImporter(activeCountryDrawerCode || country || undefined);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold text-[#C7F33C] bg-[#242D16]/70 hover:bg-[#2E3A1B] border border-[#688523]/60 cursor-pointer text-left mb-1"
+                      >
+                        <span className="flex items-center gap-1.5 truncate">
+                          <Plus className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">Add Company (Exhibition / Online)</span>
+                        </span>
+                        <span className="text-[10px] shrink-0">AI</span>
+                      </button>
+                    </>
+                  )}
                   <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                     Fetch Importers ({country || "Select Country"})
                   </div>
@@ -533,10 +635,13 @@ export const PlanTableList = React.memo(function PlanTableList({
         {/* ==================== UNIFIED SINGLE COUNTRY TABLE (CLICK ROW → 650px SLIDEOVER DRAWER) ==================== */}
         <div>
           <div className="sticky top-10 z-10 bg-[#252728]/95 border-b border-[#4E4F50] backdrop-blur-md px-3 py-1.5 select-none">
-            <div className="grid grid-cols-[minmax(0,1fr)_82px_68px_98px_72px_88px] gap-3 items-center w-full text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            <div className="grid grid-cols-[minmax(0,1fr)_86px_76px_64px_94px_68px_84px] gap-2.5 items-center w-full text-[11px] font-bold uppercase tracking-wider text-slate-400">
               <div className="flex items-center gap-2">
                 <span className="w-1.5 h-3.5 bg-[#C7F33C] rounded-full shrink-0" />
                 <span>COUNTRY ({countryRows.length})</span>
+              </div>
+              <div className="text-center" title="Toggle ON to include this country in automated AI Research">
+                AI TARGET
               </div>
               <div className="hidden sm:block text-right">IMPORTERS</div>
               <div className="hidden md:block text-right">MARKET</div>
@@ -558,6 +663,8 @@ export const PlanTableList = React.memo(function PlanTableList({
             <div>
               {countryRows.map(({ country: r, importerCount, marketCount, matchedCompany }) => {
                 const isOpen = activeCountryDrawerCode === r.countryCode;
+                const isAiTarget = aiTargetSet.has(r.countryCode);
+                const isTogglingAi = Boolean(pendingAiTargetCodes[r.countryCode]);
 
                 return (
                   <div
@@ -573,10 +680,14 @@ export const PlanTableList = React.memo(function PlanTableList({
                     }}
                     title={`${r.countryName} · Click to view Importers, Market Prices & Reverse Ex-Work`}
                     className={`group/row w-full text-left transition-colors duration-100 cursor-pointer select-none px-3 py-1.5 flex items-center min-h-[36px] border-b border-[#3A3B3C]/60 ${
-                      isOpen ? "bg-[#2C2E30] text-white" : "text-slate-100 hover:bg-[#3A3B3C]/45"
+                      isOpen
+                        ? "bg-[#2C2E30] text-white"
+                        : isAiTarget
+                          ? "bg-[#242D16]/25 text-slate-100 hover:bg-[#3A3B3C]/45"
+                          : "text-slate-100 hover:bg-[#3A3B3C]/45"
                     }`}
                   >
-                    <div className="grid grid-cols-[minmax(0,1fr)_82px_68px_98px_72px_88px] gap-3 items-center w-full">
+                    <div className="grid grid-cols-[minmax(0,1fr)_86px_76px_64px_94px_68px_84px] gap-2.5 items-center w-full">
                       <div className="min-w-0 pr-2 flex items-center gap-2">
                         <span className="text-[11px] font-mono text-slate-500 w-5 shrink-0">
                           {r.countryCode}
@@ -598,6 +709,44 @@ export const PlanTableList = React.memo(function PlanTableList({
                             {matchedCompany}
                           </span>
                         )}
+                      </div>
+
+                      <div
+                        className="flex items-center justify-center"
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          disabled={isTogglingAi || !onToggleAiTargetCountry}
+                          aria-pressed={isAiTarget}
+                          aria-label={`${isAiTarget ? "Disable" : "Enable"} AI Research for ${r.countryName}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onToggleAiTargetCountry?.(r.countryCode);
+                          }}
+                          title={
+                            isAiTarget
+                              ? `Manual AI Scope ON for ${r.countryName} — Click to remove from AI target list`
+                              : `Manual AI Scope OFF for ${r.countryName} — Click to include in Manual AI Research`
+                          }
+                          className={`inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full border text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                            isAiTarget
+                              ? "bg-[#242D16] border-[#688523] text-[#C7F33C] hover:border-[#C7F33C]"
+                              : "bg-[#252728] border-[#3A3B3C] text-slate-500 hover:text-slate-200 hover:border-slate-500"
+                          }`}
+                        >
+                          {isTogglingAi ? (
+                            <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+                          ) : (
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                isAiTarget ? "bg-[#C7F33C]" : "bg-slate-600"
+                              }`}
+                            />
+                          )}
+                          <span>{isAiTarget ? "ON" : "OFF"}</span>
+                        </button>
                       </div>
 
                       <div className="hidden sm:block text-right text-xs tabular-nums">

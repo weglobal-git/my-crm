@@ -94,7 +94,7 @@ interface AiReviewQueueDrawerProps {
 
 const SOURCE_CHANNEL_META: Record<string, { label: string; cls: string }> = {
   LOCAL_ANTIGRAVITY_CRON: {
-    label: "Local AI Cron ($0)",
+    label: "Local AI ($0)",
     cls: "bg-[#242D16] border-[#688523]/70 text-[#C7F33C]",
   },
   WEB_GEMINI_API: {
@@ -300,7 +300,7 @@ export function AiReviewQueueDrawer({
               AI Review Queue
             </h3>
             <p className="text-xs text-slate-400 truncate mt-0.5 font-normal tabular-nums">
-              Review evidence from Local AI Cron ($0) and Web AI before publishing to /plan
+              1st-party verified AI evidence auto-publishes; review 3rd-party or edge cases here
             </p>
           </div>
         </div>
@@ -389,7 +389,7 @@ export function AiReviewQueueDrawer({
                   : "No rejected items yet"}
             </p>
             <p className="text-[11px] text-slate-500">
-              Evidence from Local AI Cron ($0) and Web AI is held here for 1-click approval before appearing on /plan.
+              Verified 1st-party official website evidence auto-publishes to /plan. Only 3rd-party, stale, or lower-confidence AI findings pause here for review.
             </p>
           </div>
         ) : (
@@ -401,6 +401,13 @@ export function AiReviewQueueDrawer({
               const isApproving = actingKey === `artifact:${artifact.id}:approve`;
               const isRejecting = actingKey === `artifact:${artifact.id}:reject`;
               const isBusy = actingKey !== null;
+              const isAutoApproved = Boolean(
+                artifact.structuredFindingsJson &&
+                  typeof artifact.structuredFindingsJson === "object" &&
+                  !Array.isArray(artifact.structuredFindingsJson) &&
+                  (artifact.structuredFindingsJson as Record<string, unknown>)
+                    .autoApprovedFirstParty === true
+              );
 
               return (
                 <div
@@ -546,19 +553,43 @@ export function AiReviewQueueDrawer({
                       </button>
                     </div>
                   ) : (
-                    <div className="flex items-center justify-between pt-1.5 border-t border-[#4E4F50] text-[10px] text-slate-400">
-                      <span
-                        className={
-                          artifact.reviewStatus === "APPROVED"
-                            ? "text-emerald-400 font-semibold"
-                            : "text-rose-400 font-semibold"
-                        }
-                      >
-                        {artifact.reviewStatus === "APPROVED" ? "Approved" : "Rejected"}
-                        {artifact.rejectionReason ? ` · ${artifact.rejectionReason}` : ""}
-                      </span>
-                      {artifact.reviewedAt && (
-                        <span className="tabular-nums">{fmtShortDate(artifact.reviewedAt)}</span>
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#4E4F50] text-[10px] text-slate-400">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={
+                            artifact.reviewStatus === "APPROVED"
+                              ? "text-emerald-400 font-semibold"
+                              : "text-rose-400 font-semibold"
+                          }
+                        >
+                          {artifact.reviewStatus === "APPROVED"
+                            ? isAutoApproved
+                              ? "Auto-Published (1st-Party)"
+                              : "Approved"
+                            : "Rejected"}
+                          {artifact.rejectionReason ? ` · ${artifact.rejectionReason}` : ""}
+                        </span>
+                        {artifact.reviewedAt && (
+                          <span className="tabular-nums opacity-80">
+                            · {fmtShortDate(artifact.reviewedAt)}
+                          </span>
+                        )}
+                      </div>
+                      {artifact.reviewStatus === "APPROVED" && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleReviewAction("artifact", artifact.id, "reject")}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#252728] border border-[#4E4F50] hover:border-rose-500/50 text-[10px] font-semibold text-slate-300 hover:text-rose-300 disabled:opacity-40 cursor-pointer transition-colors"
+                          title="Retract this published evidence and mark as rejected"
+                        >
+                          {isRejecting ? (
+                            <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                          ) : (
+                            <X className="w-2.5 h-2.5" />
+                          )}
+                          <span>Retract</span>
+                        </button>
                       )}
                     </div>
                   )}

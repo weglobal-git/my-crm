@@ -9,11 +9,23 @@ import {
   inferMarketHsForProduct,
   matchesHsFilter,
 } from "@/lib/plan/constants";
+import { findNearestCountryPort } from "@/lib/plan/core/country-ports";
+import {
+  buildExportPitchPrompt,
+  buildFallbackExportPitch,
+  CAREBEAU_PORTFOLIO_URL,
+  DEFAULT_THB_PER_USD,
+  detectPortfolioPositioning,
+  formatThbToUsdRange,
+  pickBestPitchContact,
+  type ExportPitchContext,
+} from "@/lib/plan/core/pitch-builder";
 import {
   mergeEntityFields,
   type ExportEntityMutableState,
   type FieldProvenanceMap,
 } from "@/lib/plan/core/survivorship-merger";
+import { computeRobustMedian } from "@/lib/plan/pricing-waterfall";
 import {
   pickPrimarySourceType,
   resolveImporterEntityById,
@@ -98,21 +110,56 @@ export async function POST(
       ? (entity.topThaiSuppliersJson as string[])
       : [];
 
-    const matchingSkus = await prisma.product.findMany({
-      where: { status: "AVAILABLE", NOT: { category: "Service" } },
-      select: {
-        id: true,
-        name: true,
-        category: true,
-        hsCode: true,
-        variants: {
-          orderBy: [{ isDefault: "desc" }, { order: "asc" }],
-          take: 1,
-          select: { price: true },
+    const [matchingSkus, contacts, latestArtifact, marketListings] = await Promise.all([
+      prisma.product.findMany({
+        where: { status: "AVAILABLE", NOT: { category: "Service" } },
+        select: {
+          id: true,
+          name: true,
+          category: true,
+          hsCode: true,
+          variants: {
+            orderBy: [{ isDefault: "desc" }, { order: "asc" }],
+            take: 1,
+            select: { price: true },
+          },
         },
-      },
-      take: 220,
-    });
+        take: 220,
+      }),
+      prisma.exportEntityContact.findMany({
+        where: {
+          entityId: entity.id,
+          employmentStatus: { not: "DEPARTED" },
+        },
+        select: {
+          contactType: true,
+          fullName: true,
+          jobTitle: true,
+          department: true,
+          email: true,
+          whatsappDigits: true,
+        },
+        orderBy: [{ contactType: "asc" }, { confidence: "desc" }, { createdAt: "asc" }],
+        take: 25,
+      }),
+      prisma.exportResearchArtifact.findFirst({
+        where: {
+          entityId: entity.id,
+          reviewStatus: "APPROVED",
+        },
+        orderBy: { createdAt: "desc" },
+        select: { summaryTh: true },
+      }),
+      prisma.exportMarketListing.findMany({
+        where: {
+          countryCode: entity.countryCode,
+          priceLocal: { gt: 0 },
+        },
+        select: { priceLocal: true, currency: true, priceThb: true },
+        orderBy: { fetchedAt: "desc" },
+        take: 40,
+      }),
+    ]);
 
     const preferredProduct = preferredProductId
       ? matchingSkus.find((p) => p.id === preferredProductId) || null
@@ -134,10 +181,53 @@ export async function POST(
     const orderedSkus = [
       ...(preferredProduct ? [preferredProduct] : []),
       ...relatedMatching,
+      ...matchingSkus.filter(
+        (p) =>
+          p.id !== preferredProduct?.id && !relatedMatching.some((r) => r.id === p.id)
+      ),
     ].slice(0, 10);
-    const relevantSkuList = orderedSkus.map(
-      (p) => `${p.name}${p.variants[0]?.price ? ` (Ex-Work ฿${p.variants[0].price})` : ""}`
-    );
+
+    const skuPricesThb = orderedSkus
+      .map((p) => (p.variants[0]?.price ? Number(p.variants[0].price) : null))
+      .filter((v): v is number => v !== null && Number.isFinite(v) && v > 0);
+    const fobUsdRangeLabel = formatThbToUsdRange(skuPricesThb, DEFAULT_THB_PER_USD);
+    const sampleSkuLinesUsd = orderedSkus.map((p) => {
+      const thb = p.variants[0]?.price ? Number(p.variants[0].price) : null;
+      if (thb && Number.isFinite(thb) && thb > 0) {
+        const usd = (thb / DEFAULT_THB_PER_USD).toFixed(2);
+        return `${p.name} (~$${usd} FOB)`;
+      }
+      return p.name;
+    });
+
+    const bestContact = pickBestPitchContact(contacts);
+    const hasCoords =
+      typeof entity.latitude === "number" &&
+      typeof entity.longitude === "number" &&
+      Number.isFinite(entity.latitude) &&
+      Number.isFinite(entity.longitude);
+    const nearestPortHit = hasCoords
+      ? findNearestCountryPort(
+          entity.countryCode,
+          entity.latitude as number,
+          entity.longitude as number
+        )
+      : null;
+    const researchSummary = latestArtifact?.summaryTh || entity.qualificationSummaryTh || null;
+    const positioning = detectPortfolioPositioning({
+      carriedBrands: brands,
+      researchSummary,
+    });
+
+    const localPrices = marketListings
+      .map((l) => (l.priceLocal ? Number(l.priceLocal) : null))
+      .filter((v): v is number => v !== null && Number.isFinite(v) && v > 0);
+    const medianLocal = computeRobustMedian(localPrices);
+    const shelfCurrency = marketListings.find((l) => l.currency)?.currency || cfg.currency;
+    const medianShelfLocalLabel =
+      medianLocal && medianLocal > 0
+        ? `Median online shelf ~${Math.round(medianLocal).toLocaleString()} ${shelfCurrency}`
+        : null;
 
     const now = new Date();
     const shipmentCount = entity.totalBlShipments || entity.totalActiveFdaSkus || null;
@@ -145,29 +235,63 @@ export async function POST(
       entity.avgValuedShipmentUsd !== null ? Number(entity.avgValuedShipmentUsd) : null;
     const totalBlValueUsd = Number(entity.totalBlValueUsd);
 
+    const pitchCtx: ExportPitchContext = {
+      companyName: entity.canonicalName,
+      countryCode: entity.countryCode,
+      countryName: cfg.name,
+      currency: cfg.currency,
+      ftaDutyPct: cfg.ftaDutyPct,
+      regSummary: cfg.regSummary,
+      primarySource,
+      verificationStatus: entity.verificationStatus,
+      entityRole: entity.entityRole,
+      obmFit: entity.obmFit,
+      oemFit: entity.oemFit,
+      shipmentCount,
+      avgValuedUsd,
+      totalBlValueUsd: totalBlValueUsd > 0 ? totalBlValueUsd : null,
+      carriedBrands: brands,
+      topSuppliers: suppliers,
+      website: entity.website,
+      researchSummary,
+      bestContact,
+      nearestPortName: nearestPortHit?.port.name ?? null,
+      nearestPortDistanceKm: nearestPortHit?.distanceKm ?? null,
+      fobUsdRangeLabel,
+      medianShelfLocalLabel,
+      positioning,
+      preferredSkuName: preferredProduct?.name ?? null,
+      sampleSkuLinesUsd,
+    };
+
     let pitchPayload: {
       fitScore: number;
       profileSummary: string;
+      positioningAngle: string;
+      recommendedCategories: string[];
       recommendedCarebeauSkus: string[];
       pitchEmailSubject: string;
       pitchMessage: string;
+      whatsappOpener: string;
       nextSteps: string[];
+      targetContactName: string | null;
+      targetContactTitle: string | null;
+      nearestPortName: string | null;
+      portfolioUrl: string;
+      pitchVersion: string;
       productId: string | null;
       generatedAt: string;
     };
 
     if (!secrets.geminiApiKey) {
+      const fallback = buildFallbackExportPitch(pitchCtx, entity.baseFitScore || 78);
       pitchPayload = {
-        fitScore: entity.baseFitScore || 78,
-        profileSummary: `${entity.canonicalName} (${cfg.name}) — active via ${primarySource}.`,
-        recommendedCarebeauSkus: relevantSkuList.slice(0, 3),
-        pitchEmailSubject:
-          "Thailand ISO 22716 / Halal Hair & Body Care — Direct Factory Partnership (Carebeau)",
-        pitchMessage: `Dear ${entity.canonicalName} Team,\n\nWe are SB Interlab Co., Ltd. (Thailand), a 40-year ISO 22716 & Halal certified manufacturer behind Carebeau. We noticed your strong beauty portfolio in ${cfg.name} and would love to share our high-margin export catalog & sample kit.\n\nBest regards,\nSB Interlab Export Team`,
-        nextSteps: [
-          "Run Buyer Waterfall Enrich to find Import/Category Manager on LinkedIn",
-          "Send Export Catalog + ISO 22716 / CICOT Halal pack",
-        ],
+        ...fallback,
+        targetContactName: bestContact?.fullName ?? null,
+        targetContactTitle: bestContact?.jobTitle ?? null,
+        nearestPortName: nearestPortHit?.port.name ?? null,
+        portfolioUrl: CAREBEAU_PORTFOLIO_URL,
+        pitchVersion: "v2_hybrid_40countries",
         productId: preferredProductId,
         generatedAt: now.toISOString(),
       };
@@ -178,41 +302,38 @@ export async function POST(
         properties: {
           fitScore: { type: "INTEGER" },
           profileSummary: { type: "STRING" },
+          positioningAngle: { type: "STRING" },
+          recommendedCategories: { type: "ARRAY", items: { type: "STRING" } },
           recommendedCarebeauSkus: { type: "ARRAY", items: { type: "STRING" } },
           pitchEmailSubject: { type: "STRING" },
           pitchMessage: { type: "STRING" },
+          whatsappOpener: { type: "STRING" },
           nextSteps: { type: "ARRAY", items: { type: "STRING" } },
         },
         required: [
           "fitScore",
           "profileSummary",
+          "positioningAngle",
+          "recommendedCategories",
           "recommendedCarebeauSkus",
           "pitchEmailSubject",
           "pitchMessage",
+          "whatsappOpener",
           "nextSteps",
         ],
       };
 
-      const prompt = [
-        `Analyze this foreign cosmetic importer for SB Interlab Thailand (Carebeau / Fantasy / Homm — 40yr factory, ISO 22716, GMP, CICOT Halal, OBM 80% / OEM 20%).`,
-        `Company: ${entity.canonicalName}`,
-        `Country: ${cfg.name} (${entity.countryCode}), Source: ${primarySource}, Verification: ${entity.verificationStatus}, HS: ${entity.primaryHs6 || "330590/330499"}`,
-        `Shipments/SKUs: ${shipmentCount ?? "N/A"}, Avg Shipment USD: ${avgValuedUsd ?? "N/A"}, Total USD: ${totalBlValueUsd > 0 ? totalBlValueUsd : "N/A"}`,
-        `Brands/Products Imported: ${brands.join(", ") || "N/A"}`,
-        `Known Suppliers: ${suppliers.join(", ") || "N/A"}`,
-        `Address: ${entity.address || "N/A"}, Website: ${entity.website || "N/A"}, Phone: ${entity.phone || "N/A"}`,
-        `Regulatory Context: ${cfg.regSummary}`,
-        `Lead Hero SKU to Feature First: ${preferredProduct ? `${preferredProduct.name} (Ex-Work ฿${preferredProduct.variants[0]?.price ?? "?"})` : relevantSkuList[0] || "Carebeau Hero Line"}`,
-        `Available SB Interlab SKUs: ${relevantSkuList.join(" ; ") || "Carebeau Hair Treatment, Vitamin E Cream, Shower Cream"}`,
-        `Return profileSummary & nextSteps in concise Thai, and pitchEmailSubject & pitchMessage in sharp business English referencing their existing portfolio/brands and explicitly featuring the Lead Hero SKU first in recommendedCarebeauSkus and pitchMessage.`,
-      ].join("\n");
+      const prompt = buildExportPitchPrompt(pitchCtx);
 
       const aiRes = await adapter.generateStructured<{
         fitScore: number;
         profileSummary: string;
+        positioningAngle: string;
+        recommendedCategories: string[];
         recommendedCarebeauSkus: string[];
         pitchEmailSubject: string;
         pitchMessage: string;
+        whatsappOpener: string;
         nextSteps: string[];
       }>({
         providerKey: "GOOGLE_GEMINI",
@@ -221,12 +342,17 @@ export async function POST(
         prompt,
         schema,
         temperature: 0.3,
-        maxOutputTokens: 1100,
-        timeoutMs: 25_000,
+        maxOutputTokens: 1500,
+        timeoutMs: 28_000,
       });
 
       pitchPayload = {
         ...aiRes.data,
+        targetContactName: bestContact?.fullName ?? null,
+        targetContactTitle: bestContact?.jobTitle ?? null,
+        nearestPortName: nearestPortHit?.port.name ?? null,
+        portfolioUrl: CAREBEAU_PORTFOLIO_URL,
+        pitchVersion: "v2_hybrid_40countries",
         productId: preferredProductId,
         generatedAt: now.toISOString(),
       };

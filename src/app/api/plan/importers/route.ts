@@ -1,23 +1,39 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { requirePlanAdmin } from "@/lib/plan/auth";
-import {
-  discoverTradeDistributorsViaSerpApi,
-  fetchBillOfLadingApiImporters,
-  searchGooglePlacesDistributors,
-  syncApifyRegistryImporters,
-  syncFinlandPrhImporters,
-  syncFranceInseeImporters,
-  syncMalaysiaNpraImporters,
-  syncNorwayBrregImporters,
-  syncSingaporeHsaImporters,
-  syncThaiMocExporters,
-  syncUkCompaniesHouseImporters,
-} from "@/lib/plan/importer-connectors";
 import { importCustomsBlCsv, normalizeBlSourceProvider } from "@/lib/plan/core/bl-importer";
-import { qualifyImporterLead } from "@/lib/plan/importer-qualifier";
+import { runCountryEnrichmentPipeline } from "@/lib/plan/country-enrichment-runner";
 
 export const dynamic = "force-dynamic";
+
+const DEFAULT_COUNTRY_BY_ACTION: Record<string, string> = {
+  SG_HSA: "SG",
+  MY_NPRA: "MY",
+  UK_CH: "GB",
+  FR_INSEE: "FR",
+  NO_BRREG: "NO",
+  FI_PRH: "FI",
+  ID_BPOM: "ID",
+  NG_NAFDAC: "NG",
+  TH_MOC: "TH",
+};
+
+const SUPPORTED_PIPELINE_ACTIONS = new Set([
+  "AUTO_ENRICH",
+  "GOOGLE_PLACES",
+  "QUALIFY_TOP",
+  "SG_HSA",
+  "MY_NPRA",
+  "UK_CH",
+  "FR_INSEE",
+  "NO_BRREG",
+  "FI_PRH",
+  "ID_BPOM",
+  "NG_NAFDAC",
+  "TH_MOC",
+  "SERP_DISTRIBUTOR",
+  "BL_API",
+]);
 
 export async function POST(request: Request) {
   try {
@@ -25,6 +41,7 @@ export async function POST(request: Request) {
     const body = (await request.json()) as {
       action?: string;
       countryCode?: string;
+      govAction?: string | null;
       originCountry?: string;
       hsCode?: string;
       keyword?: string;
@@ -33,139 +50,64 @@ export async function POST(request: Request) {
       dryRun?: boolean;
     };
 
-    switch (body.action) {
-      case "SG_HSA": {
-        const res = await syncSingaporeHsaImporters();
-        return NextResponse.json({ success: true, action: "SG_HSA", ...res });
+    if (body.action === "BL_CSV") {
+      if (!body.csvText?.trim()) {
+        return NextResponse.json({ error: "csvText is required" }, { status: 400 });
       }
-      case "MY_NPRA": {
-        const res = await syncMalaysiaNpraImporters();
-        return NextResponse.json({ success: true, action: "MY_NPRA", ...res });
-      }
-      case "UK_CH": {
-        const res = await syncUkCompaniesHouseImporters();
-        return NextResponse.json({ success: true, action: "UK_CH", ...res });
-      }
-      case "FR_INSEE": {
-        const res = await syncFranceInseeImporters();
-        return NextResponse.json({ success: true, action: "FR_INSEE", ...res });
-      }
-      case "NO_BRREG": {
-        const res = await syncNorwayBrregImporters();
-        return NextResponse.json({ success: true, action: "NO_BRREG", ...res });
-      }
-      case "FI_PRH": {
-        const res = await syncFinlandPrhImporters();
-        return NextResponse.json({ success: true, action: "FI_PRH", ...res });
-      }
-      case "ID_BPOM": {
-        const res = await syncApifyRegistryImporters({ countryCode: "ID", keyword: body.keyword });
-        return NextResponse.json({ success: true, action: "ID_BPOM", ...res });
-      }
-      case "NG_NAFDAC": {
-        const res = await syncApifyRegistryImporters({ countryCode: "NG", keyword: body.keyword });
-        return NextResponse.json({ success: true, action: "NG_NAFDAC", ...res });
-      }
-      case "QUALIFY_TOP": {
-        const code = body.countryCode?.trim().toUpperCase();
-        const leads = await prisma.exportImporterLead.findMany({
-          where: {
-            ...(code ? { countryCode: code } : {}),
-            source: { not: "ECOM_SELLER" },
-          },
-          orderBy: [{ shipmentCount: "desc" }, { updatedAt: "desc" }],
-          take: 30,
-        });
-        const pending = leads
-          .filter((l) => {
-            const ai = l.aiAnalysisJson as Record<string, unknown> | null;
-            return !ai?.qualification;
-          })
-          .sort((a, b) => (b.website ? 1 : 0) - (a.website ? 1 : 0))
-          .slice(0, 5);
-        let qualifiedCount = 0;
-        for (const lead of pending) {
-          try {
-            await qualifyImporterLead(lead.id);
-            qualifiedCount++;
-          } catch {
-            // Skip single lead failure
-          }
-        }
-        return NextResponse.json({
-          success: true,
-          action: "QUALIFY_TOP",
-          imported: qualifiedCount,
-          qualifiedCount,
-        });
-      }
-      case "TH_MOC": {
-        const res = await syncThaiMocExporters(body.keyword || "cosmetic");
-        return NextResponse.json({ success: true, action: "TH_MOC", ...res });
-      }
-      case "SERP_DISTRIBUTOR": {
-        if (!body.countryCode) {
-          return NextResponse.json({ error: "Select a country first to discover distributors." }, { status: 400 });
-        }
-        const res = await discoverTradeDistributorsViaSerpApi({
-          countryCode: body.countryCode,
-          hsCode: body.hsCode,
-        });
-        return NextResponse.json({ success: true, action: "SERP_DISTRIBUTOR", ...res });
-      }
-      case "GOOGLE_PLACES": {
-        if (!body.countryCode) {
-          return NextResponse.json({ error: "Select a country first to search distributors." }, { status: 400 });
-        }
-        const res = await searchGooglePlacesDistributors({
-          countryCode: body.countryCode,
-          hsCode: body.hsCode,
-          keyword: body.keyword,
-        });
-        return NextResponse.json({ success: true, action: "GOOGLE_PLACES", ...res });
-      }
-      case "BL_API": {
-        if (!body.countryCode) {
-          return NextResponse.json({ error: "Select a country first to fetch B/L shipments." }, { status: 400 });
-        }
-        const res = await fetchBillOfLadingApiImporters({
-          countryCode: body.countryCode,
-          hsCode: body.hsCode || "3305",
-        });
-        return NextResponse.json({ success: true, action: "BL_API", ...res });
-      }
-      case "BL_CSV": {
-        if (!body.csvText?.trim()) {
-          return NextResponse.json({ error: "csvText is required" }, { status: 400 });
-        }
-        const provider = normalizeBlSourceProvider(body.provider);
-        const defaultCountry =
-          body.countryCode && body.countryCode.trim().toUpperCase() !== "AUTO"
-            ? body.countryCode.trim().toUpperCase()
-            : undefined;
-        const defaultHs =
-          body.hsCode && body.hsCode.trim().toUpperCase() !== "ALL"
-            ? body.hsCode.trim()
-            : undefined;
-        const res = await importCustomsBlCsv(prisma, {
-          csvText: body.csvText,
-          provider,
-          countryCode: defaultCountry,
-          originCountry: body.originCountry?.trim().toUpperCase() || undefined,
-          hsCode: defaultHs,
-          dryRun: body.dryRun === true,
-        });
-        return NextResponse.json({
-          success: true,
-          action: "BL_CSV",
-          imported: res.resolvedEntitiesCount,
-          rawRows: res.totalRows,
-          ...res,
-        });
-      }
-      default:
-        return NextResponse.json({ error: "Unsupported importer action" }, { status: 400 });
+      const provider = normalizeBlSourceProvider(body.provider);
+      const defaultCountry =
+        body.countryCode && body.countryCode.trim().toUpperCase() !== "AUTO"
+          ? body.countryCode.trim().toUpperCase()
+          : undefined;
+      const defaultHs =
+        body.hsCode && body.hsCode.trim().toUpperCase() !== "ALL"
+          ? body.hsCode.trim().toUpperCase()
+          : undefined;
+      const res = await importCustomsBlCsv(prisma, {
+        csvText: body.csvText,
+        provider,
+        countryCode: defaultCountry,
+        originCountry: body.originCountry?.trim().toUpperCase() || undefined,
+        hsCode: defaultHs,
+        dryRun: body.dryRun === true,
+      });
+      return NextResponse.json({
+        success: true,
+        action: "BL_CSV",
+        imported: res.resolvedEntitiesCount,
+        rawRows: res.totalRows,
+        ...res,
+      });
     }
+
+    if (!body.action || !SUPPORTED_PIPELINE_ACTIONS.has(body.action)) {
+      return NextResponse.json({ error: "Unsupported importer action" }, { status: 400 });
+    }
+
+    const resolvedCountry =
+      body.countryCode?.trim().toUpperCase() || DEFAULT_COUNTRY_BY_ACTION[body.action];
+    if (!resolvedCountry) {
+      return NextResponse.json(
+        { error: "Select a country first to run this action." },
+        { status: 400 }
+      );
+    }
+
+    const { report, imported, qualifiedCount } = await runCountryEnrichmentPipeline({
+      action: body.action,
+      countryCode: resolvedCountry,
+      hsCode: body.hsCode,
+      keyword: body.keyword,
+      govAction: body.govAction,
+    });
+
+    return NextResponse.json({
+      success: report.overallStatus !== "ERROR",
+      action: body.action,
+      imported,
+      qualifiedCount,
+      report,
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Importer fetch failed";
     const status = msg.includes("Forbidden")
