@@ -8,6 +8,7 @@ import { runHistoricalBackfillChunk } from "@/lib/plan/inbound-backfill-engine";
 import { runInboundGmailLeadScan } from "@/lib/plan/inbound-lead-scanner";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 /**
  * AI Inbox Watchdog Cron (invoked every 15 min via cron-job.org with Bearer CRON_SECRET
@@ -16,8 +17,11 @@ export const dynamic = "force-dynamic";
  * 2. Forward Delta Sync via Gmail historyId for unknown inbound emails & Webflow Forms
  * 3. Self-Retiring Historical Backfill: runs 1 safe chunk ONLY while backfillStatus === "RUNNING",
  *    and automatically retires permanently (0 Gmail/AI calls) once COMPLETED!
+ *
+ * Strictly budgeted to stay < 15s end-to-end so cron-job.org's free 30s timeout never trips.
  */
 export async function GET(request: Request) {
+  const startedAt = Date.now();
   const configuredSecret = process.env.CRON_SECRET;
   if (
     !isCalendarReminderCronAuthorized(
@@ -45,7 +49,7 @@ export async function GET(request: Request) {
 
     const inboundScan = await runInboundGmailLeadScan({
       trigger: "CRON",
-      maxAiPerRun: 5,
+      maxAiPerRun: 3,
       lookbackDays: 7,
     }).catch((err) => {
       console.warn(
@@ -55,20 +59,38 @@ export async function GET(request: Request) {
       return null;
     });
 
-    // Self-Retiring Historical Backfill: instant ~15ms no-op once COMPLETED / IDLE / PAUSED
-    const backfillChunk = await runHistoricalBackfillChunk({
-      trigger: "CRON",
-      maxThreadsPerChunk: 45,
-      maxAiPerChunk: 8,
-    }).catch((err) => {
-      console.warn(
-        "[EXPORT-GMAIL-WATCHDOG] Backfill chunk failed:",
-        err instanceof Error ? err.message : err
-      );
-      return null;
-    });
+    // Time-budget guard: only run Backfill chunk if elapsed < 12s (protects cron-job.org 30s limit)
+    const elapsedBeforeBackfillMs = Date.now() - startedAt;
+    const backfillChunk =
+      elapsedBeforeBackfillMs < 12_000
+        ? await runHistoricalBackfillChunk({
+            trigger: "CRON",
+            maxThreadsPerChunk: 30,
+            maxAiPerChunk: 4,
+          }).catch((err) => {
+            console.warn(
+              "[EXPORT-GMAIL-WATCHDOG] Backfill chunk failed:",
+              err instanceof Error ? err.message : err
+            );
+            return null;
+          })
+        : {
+            skippedReason: "CRON_TIME_BUDGET_GUARD",
+            threadsInPage: 0,
+            alreadyLoggedCount: 0,
+            skippedZeroToken: 0,
+            alreadyRepliedZeroToken: 0,
+            aiAnalyzedCount: 0,
+            deferredCount: 0,
+            missedLeadsFound: 0,
+            totalTokens: 0,
+            estimatedCostUsd: 0,
+            completedNow: false,
+            latencyMs: 0,
+          };
 
     console.info("[EXPORT-GMAIL-WATCHDOG] Completed", {
+      totalLatencyMs: Date.now() - startedAt,
       newReplies: result.newRepliesCount,
       skippedNoise: result.skippedNoiseCount,
       notifications: result.notificationsSentCount,
@@ -85,6 +107,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       success: true,
+      totalLatencyMs: Date.now() - startedAt,
       ...result,
       inboundScan,
       backfillChunk,
