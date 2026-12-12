@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
+import { invalidateCrmExportPlanTags } from "@/lib/cache/crm-cache";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import { computeRequestHash, DEFAULT_JOB_MUTEX_PROVIDER } from "@/lib/plan/core/api-cache-lease";
 import { resolveImporterEntityById } from "@/lib/plan/plan-snapshot";
@@ -101,6 +102,8 @@ export async function POST(
         },
       }),
     ]);
+
+    invalidateCrmExportPlanTags();
 
     return NextResponse.json({
       ok: true,

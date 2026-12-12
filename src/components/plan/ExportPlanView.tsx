@@ -40,7 +40,7 @@ interface ExportPlanViewProps {
   externalSelectedImporterId?: string | null;
   onExternalHoverImporter?: (id: string | null) => void;
   onExternalSelectImporter?: (id: string | null) => void;
-  onClearExternalCountryFilter?: () => void;
+  externalCountryInsightsRequest?: { code: string; seq: number } | null;
   onSnapshotChanged?: (next: ExportPlanSnapshot) => void;
   initialCountryDrawerCode?: string | null;
   initialImporterId?: string | null;
@@ -80,7 +80,7 @@ export function ExportPlanView({
   externalSelectedImporterId = null,
   onExternalHoverImporter,
   onExternalSelectImporter,
-  onClearExternalCountryFilter,
+  externalCountryInsightsRequest = null,
   onSnapshotChanged,
   initialCountryDrawerCode = null,
   initialImporterId = null,
@@ -202,9 +202,12 @@ export function ExportPlanView({
     [fetchSnapshot]
   );
 
-  const [prevExtSync, setPrevExtSync] = useState({ hs: externalHsCode, cc: externalCountryCode, imp: externalSelectedImporterId });
-  if (embedded && (externalHsCode !== prevExtSync.hs || externalCountryCode !== prevExtSync.cc || externalSelectedImporterId !== prevExtSync.imp)) {
-    setPrevExtSync({ hs: externalHsCode, cc: externalCountryCode, imp: externalSelectedImporterId });
+  const [prevExtSync, setPrevExtSync] = useState({ hs: externalHsCode, cc: externalCountryCode, imp: externalSelectedImporterId, insightsSeq: externalCountryInsightsRequest?.seq ?? 0, snap: initialSnapshot });
+  if (embedded && (externalHsCode !== prevExtSync.hs || externalCountryCode !== prevExtSync.cc || externalSelectedImporterId !== prevExtSync.imp || (externalCountryInsightsRequest?.seq ?? 0) !== prevExtSync.insightsSeq || initialSnapshot !== prevExtSync.snap)) {
+    const insightsChanged = (externalCountryInsightsRequest?.seq ?? 0) !== prevExtSync.insightsSeq;
+    const snapChanged = initialSnapshot !== prevExtSync.snap;
+    setPrevExtSync({ hs: externalHsCode, cc: externalCountryCode, imp: externalSelectedImporterId, insightsSeq: externalCountryInsightsRequest?.seq ?? 0, snap: initialSnapshot });
+    if (snapChanged) setSnapshot(initialSnapshot);
     setFilters((prev) => ({
       ...prev,
       ...(externalHsCode !== undefined ? { hsCodes: externalHsCode === "ALL" ? [] : [externalHsCode] } : {}),
@@ -213,6 +216,10 @@ export function ExportPlanView({
     if (externalSelectedImporterId && externalSelectedImporterId !== selectedImporterId) {
       setHasOpenedImporter(true);
       setSelectedImporterId(externalSelectedImporterId);
+    }
+    if (insightsChanged && externalCountryInsightsRequest?.code) {
+      setSelectedImporterId(null);
+      setSelectedCountryDrawerCode(externalCountryInsightsRequest.code);
     }
   }
 
@@ -873,21 +880,18 @@ export function ExportPlanView({
           activeImporterId={selectedImporterId}
           hoveredImporterId={externalHoveredImporterId}
           trackedEntityIds={trackedEntityIds}
-          isAdmin={isAdmin}
-          aiTargetCount={(snapshot.aiTargetCountries ?? []).length}
           copiedFindPrompt={copiedFindPrompt}
-          hasApiKeys={Boolean(snapshot.apiStatus.hasHunterKey || snapshot.apiStatus.hasApolloKey)}
           isLoading={isLoading}
+          isScanning={isScanning}
+          searchApiConfigured={snapshot.apiStatus.searchApi.configured}
           onSelectImporter={(imp) => { setHasOpenedImporter(true); setSelectedImporterId(imp.id); onExternalSelectImporter?.(imp.id); }}
           onOpenImporterById={(id) => { setHasOpenedImporter(true); setSelectedImporterId(id); onExternalSelectImporter?.(id); }}
           onHoverImporter={(id) => onExternalHoverImporter?.(id)}
           onTrackEntity={onTrackEntity}
-          onClearCountryFilter={() => { onClearExternalCountryFilter?.(); setFilters((prev) => ({ ...prev, countries: [] })); }}
           onOpenCountryInsights={(code) => { setSelectedImporterId(null); setSelectedCountryDrawerCode(code); }}
           onFindImportersAi={handleFindImportersAi}
+          onScanPlatform={handleScanPlatform}
           onOpenAddCompany={() => { setAddImporterCountryCode(selectedCountryDrawerCode || primaryCountry || null); setHasOpenedAddImporter(true); setIsAddImporterOpen(true); }}
-          onOpenBlCsv={() => { setHasOpenedFilterDrawer(true); setFilterDrawerSession((n) => n + 1); setIsFilterDrawerOpen(true); }}
-          onOpenApiKeys={() => { if (isAdmin) { setHasOpenedApiConfig(true); setIsApiConfigOpen(true); } }}
         />
       ) : (
         <div className="flex flex-col h-full bg-[#252728] overflow-hidden select-none p-2">

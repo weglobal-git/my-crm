@@ -5,37 +5,23 @@ import dynamic from "next/dynamic";
 import { Loader2 } from "lucide-react";
 import { WorkspaceLayout } from "@/components/layout/WorkspaceLayout";
 import { useDialog } from "@/providers/DialogProvider";
+import { usePermissions } from "@/providers/PermissionProvider";
 import type { ExportPlanSnapshot } from "@/lib/plan/plan-snapshot";
 import type { ExportTrackingSnapshot } from "@/lib/plan/core/tracking-types";
+import { PlanProgressTrackingView } from "./tracking/PlanProgressTrackingView";
 
-const PlanProgressTrackingView = dynamic(
-  () =>
-    import("./tracking/PlanProgressTrackingView").then(
-      (m) => m.PlanProgressTrackingView
-    ),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="flex-1 flex items-center justify-center gap-2 text-xs text-slate-400">
-        <Loader2 className="w-4 h-4 animate-spin text-[#C7F33C]" />
-        <span>Loading Progress Tracking...</span>
-      </div>
-    ),
-  }
-);
+const loadExportPlanView = () =>
+  import("./ExportPlanView").then((m) => m.ExportPlanView);
 
-const ExportPlanView = dynamic(
-  () => import("./ExportPlanView").then((m) => m.ExportPlanView),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="flex-1 flex items-center justify-center gap-2 text-xs text-slate-400">
-        <Loader2 className="w-4 h-4 animate-spin text-[#C7F33C]" />
-        <span>Loading Market Intelligence...</span>
-      </div>
-    ),
-  }
-);
+const ExportPlanView = dynamic(loadExportPlanView, {
+  ssr: false,
+  loading: () => (
+    <div className="flex-1 flex items-center justify-center gap-2 text-xs text-slate-400">
+      <Loader2 className="w-4 h-4 animate-spin text-[#C7F33C]" />
+      <span>Loading Market Intelligence...</span>
+    </div>
+  ),
+});
 
 const AddImporterModal = dynamic(
   () => import("./AddImporterModal").then((m) => m.AddImporterModal),
@@ -56,15 +42,29 @@ export function PlanWorkspaceShell({
   initialTracking,
 }: PlanWorkspaceShellProps) {
   const { toast } = useDialog();
+  const { isAdmin } = usePermissions();
   const [mode, setMode] = useState<PlanWorkspaceMode>(initialMode);
-  const [planSnapshot, setPlanSnapshot] = useState<ExportPlanSnapshot>(initialSnapshot);
+  const [planSnapshot, setPlanSnapshot] =
+    useState<ExportPlanSnapshot>(initialSnapshot);
   const [trackingSnapshot, setTrackingSnapshot] =
     useState<ExportTrackingSnapshot>(initialTracking);
 
-  const [marketsInitialCountry, setMarketsInitialCountry] = useState<string | null>(null);
-  const [marketsInitialImporterId, setMarketsInitialImporterId] = useState<string | null>(null);
-  const [hoveredMarketImporterId, setHoveredMarketImporterId] = useState<string | null>(null);
-  const [selectedMarketImporterId, setSelectedMarketImporterId] = useState<string | null>(null);
+  const [marketsInitialCountry, setMarketsInitialCountry] = useState<
+    string | null
+  >(null);
+  const [countryInsightsRequest, setCountryInsightsRequest] = useState<{
+    code: string;
+    seq: number;
+  } | null>(null);
+  const [marketsInitialImporterId, setMarketsInitialImporterId] = useState<
+    string | null
+  >(null);
+  const [hoveredMarketImporterId, setHoveredMarketImporterId] = useState<
+    string | null
+  >(null);
+  const [selectedMarketImporterId, setSelectedMarketImporterId] = useState<
+    string | null
+  >(null);
   const [selectedHsCode, setSelectedHsCode] = useState<string>(
     initialSnapshot.filters.hsCodes?.[0] || "ALL"
   );
@@ -74,7 +74,9 @@ export function PlanWorkspaceShell({
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [hasOpenedAddModal, setHasOpenedAddModal] = useState(false);
-  const [addModalCountryCode, setAddModalCountryCode] = useState<string | null>(null);
+  const [addModalCountryCode, setAddModalCountryCode] = useState<string | null>(
+    null
+  );
 
   const trackedEntityIds = useMemo(
     () =>
@@ -98,6 +100,10 @@ export function PlanWorkspaceShell({
       const qStr = qs.toString();
       window.history.pushState(null, "", `/radar${qStr ? `?${qStr}` : ""}`);
     }
+  }, []);
+
+  const preloadMarketsChunk = useCallback(() => {
+    void loadExportPlanView();
   }, []);
 
   const refreshTrackingSnapshot = useCallback(async () => {
@@ -130,7 +136,8 @@ export function PlanWorkspaceShell({
       if (!res.ok) {
         toast({
           title: "Track Failed",
-          description: data.error || "Unable to add company to Progress Tracking",
+          description:
+            data.error || "Unable to add company to Progress Tracking",
           type: "error",
         });
         return;
@@ -145,17 +152,31 @@ export function PlanWorkspaceShell({
     [toast, refreshTrackingSnapshot]
   );
 
-  const activeTrackedCount = trackingSnapshot.annualTotals.totalTracked;
+  const handleOpenCountryInsights = useCallback(
+    (countryCode: string) => {
+      setSelectedCountryCode(countryCode);
+      setMarketsInitialCountry(countryCode);
+      setMarketsInitialImporterId(null);
+      setCountryInsightsRequest((prev) => ({
+        code: countryCode,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+      if (mode !== "markets") {
+        switchMode("markets");
+      }
+    },
+    [mode, switchMode]
+  );
+
   const unreadReplies = trackingSnapshot.annualTotals.totalUnreadReplies;
 
   return (
     <WorkspaceLayout scrollMode="hidden">
       <div className="flex flex-col h-full bg-[#252728] overflow-hidden">
-        {/* Unified Workspace: Single-Row Top Tabs/Controls + Shared Map + Bottom Workspace */}
+        {/* Unified Workspace: Pipeline-Style Top Pill Bar + Shared Map + Bottom Workspace */}
         <PlanProgressTrackingView
           mode={mode}
-          activeTrackedCount={activeTrackedCount}
-          marketCount={planSnapshot.importers.length}
+          isAdmin={isAdmin}
           unreadRepliesCount={unreadReplies}
           onSwitchMode={(nextMode) => {
             if (nextMode === "markets") {
@@ -164,6 +185,7 @@ export function PlanWorkspaceShell({
             }
             switchMode(nextMode);
           }}
+          onHoverMarketsTab={preloadMarketsChunk}
           selectedHsCode={selectedHsCode}
           onChangeHsCode={setSelectedHsCode}
           selectedCountryCode={selectedCountryCode}
@@ -175,12 +197,14 @@ export function PlanWorkspaceShell({
           onSelectMarketPin={(id) => setSelectedMarketImporterId(id)}
           onHoverMarketPin={setHoveredMarketImporterId}
           onTrackingChanged={setTrackingSnapshot}
+          onRefreshPlanSnapshot={refreshPlanSnapshot}
           onSwitchToMarkets={(countryCode) => {
             setMarketsInitialImporterId(null);
             setMarketsInitialCountry(null);
             if (countryCode) setSelectedCountryCode(countryCode);
             switchMode("markets");
           }}
+          onOpenCountryInsights={handleOpenCountryInsights}
           onOpenAddCompany={(countryCode) => {
             setAddModalCountryCode(countryCode || null);
             setHasOpenedAddModal(true);
@@ -193,22 +217,24 @@ export function PlanWorkspaceShell({
             switchMode("markets");
           }}
           marketContent={
-            <ExportPlanView
-              initialSnapshot={planSnapshot}
-              embedded
-              externalHsCode={selectedHsCode}
-              externalCountryCode={selectedCountryCode}
-              externalHoveredImporterId={hoveredMarketImporterId}
-              externalSelectedImporterId={selectedMarketImporterId}
-              onExternalHoverImporter={setHoveredMarketImporterId}
-              onExternalSelectImporter={setSelectedMarketImporterId}
-              onClearExternalCountryFilter={() => setSelectedCountryCode(null)}
-              onSnapshotChanged={setPlanSnapshot}
-              initialCountryDrawerCode={marketsInitialCountry}
-              initialImporterId={marketsInitialImporterId}
-              trackedEntityIds={trackedEntityIds}
-              onTrackEntity={handleTrackEntity}
-            />
+            mode === "markets" ? (
+              <ExportPlanView
+                initialSnapshot={planSnapshot}
+                embedded
+                externalHsCode={selectedHsCode}
+                externalCountryCode={selectedCountryCode}
+                externalHoveredImporterId={hoveredMarketImporterId}
+                externalSelectedImporterId={selectedMarketImporterId}
+                onExternalHoverImporter={setHoveredMarketImporterId}
+                onExternalSelectImporter={setSelectedMarketImporterId}
+                externalCountryInsightsRequest={countryInsightsRequest}
+                onSnapshotChanged={setPlanSnapshot}
+                initialCountryDrawerCode={marketsInitialCountry}
+                initialImporterId={marketsInitialImporterId}
+                trackedEntityIds={trackedEntityIds}
+                onTrackEntity={handleTrackEntity}
+              />
+            ) : null
           }
         />
       </div>

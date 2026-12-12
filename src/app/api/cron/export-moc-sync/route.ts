@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { invalidateCrmExportMocTags } from "@/lib/cache/crm-cache";
 import { isCalendarReminderCronAuthorized } from "@/lib/calendar/calendar-reminder-policy";
 import { syncMocExportStats } from "@/lib/plan/moc-client";
 
@@ -12,6 +13,7 @@ export async function GET(request: Request) {
 
   try {
     const result = await syncMocExportStats();
+    invalidateCrmExportMocTags();
     console.info("[EXPORT-MOC-SYNC-CRON] Completed", result);
     return NextResponse.json({ success: true, ...result });
   } catch (err) {

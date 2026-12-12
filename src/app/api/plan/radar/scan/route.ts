@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { invalidateCrmExportPlanTags } from "@/lib/cache/crm-cache";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import { runSearchApiMarketScan } from "@/lib/plan/searchapi-client";
 import type { MarketPlatform } from "@/lib/plan/constants";
@@ -27,6 +28,7 @@ export async function POST(request: Request) {
       mode: body.mode || "category",
       query: body.query,
     });
+    invalidateCrmExportPlanTags();
 
     return NextResponse.json({ success: true, ...result });
   } catch (err) {

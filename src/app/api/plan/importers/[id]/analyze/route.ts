@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { aiGateway } from "@/lib/ai/gateway";
+import { invalidateCrmExportPlanTags } from "@/lib/cache/crm-cache";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import { getResolvedExportApiSecrets } from "@/lib/plan/config";
 import {
@@ -561,6 +562,10 @@ export async function POST(
         ? pitchPayload
         : ((mergeRes.merged.aiPitchesByProductJson?.[pitchKey] as Record<string, unknown> | undefined) ??
           null);
+
+    if (pitchWasWritten) {
+      invalidateCrmExportPlanTags();
+    }
 
     return NextResponse.json({
       success: true,

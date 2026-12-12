@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
+import "maplibre-gl/dist/maplibre-gl.css";
 import { resolveAccessContext } from "@/lib/access/access-context";
 import { canUserAccessPlan } from "@/lib/plan/auth";
-import { getExportPlanSnapshot } from "@/lib/plan/plan-snapshot";
+import { getCachedExportPlanSnapshot } from "@/lib/plan/plan-snapshot-cache";
 import { getExportTrackingSnapshot } from "@/lib/plan/tracking-snapshot";
 import type { MarketPlatform } from "@/lib/plan/constants";
 import {
@@ -47,7 +48,7 @@ export default async function ExportRadarPage({
   ) as MarketPlatform;
 
   const [initialSnapshot, initialTracking] = await Promise.all([
-    getExportPlanSnapshot({
+    getCachedExportPlanSnapshot({
       year: yearStr ? parseInt(yearStr, 10) : undefined,
       month: monthStr ? parseInt(monthStr, 10) : undefined,
       hsCode,

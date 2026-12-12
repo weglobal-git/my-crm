@@ -1,9 +1,12 @@
 import "server-only";
 
 import prisma from "@/lib/prisma";
-import { resolveCountryFromDeal } from "@/lib/dashboard/sales-overview";
-import { EXPORT_HS_OPTIONS, getCountryDisplayName } from "./constants";
 import { pickPrimarySourceType } from "./plan-snapshot";
+import {
+  getCachedCrmExportedCountries,
+  getCachedExportTrackingOwners,
+  getCachedMocRankingsByHs,
+} from "./plan-snapshot-cache";
 import {
   getDefaultTargetYear,
   isContactedStage,
@@ -17,8 +20,6 @@ import {
   type TrackingCardDto,
   type TrackingCountrySummaryDto,
   type TrackingCountryTargetDto,
-  type TrackingCrmCountryDto,
-  type TrackingMocCountryRankDto,
 } from "./core/tracking-types";
 import { getGmailConnectionStatus } from "./gmail-client";
 
@@ -47,10 +48,10 @@ export async function getExportTrackingSnapshot(options?: {
     archivedCount,
     rawTags,
     rawTargets,
-    rawOwners,
+    owners,
     gmailStatus,
-    crmWonDeals,
-    latestMocPeriod,
+    crmExportedCountries,
+    mocRankingsByHs,
   ] = await Promise.all([
       prisma.exportEntity.findMany({
         where: {
@@ -147,103 +148,11 @@ export async function getExportTrackingSnapshot(options?: {
         where: { year: targetYear },
         orderBy: { revenueTargetThb: "desc" },
       }),
-      prisma.user.findMany({
-        where: {
-          isAiSystemUser: false,
-          OR: [
-            { role: "ADMIN" },
-            { role: "MANAGEMENT" },
-            { departments: { some: { name: { contains: "Export", mode: "insensitive" } } } },
-          ],
-        },
-        select: { id: true, name: true, email: true, image: true },
-        orderBy: { name: "asc" },
-      }),
+      getCachedExportTrackingOwners(),
       getGmailConnectionStatus(),
-      prisma.opportunity.findMany({
-        where: {
-          type: "SALES_DEAL",
-          status: "WON",
-          value: { gt: 0 },
-        },
-        select: {
-          id: true,
-          companyId: true,
-          company: {
-            select: {
-              name: true,
-              displayName: true,
-              country: true,
-              addresses: { select: { country: true }, take: 1 },
-            },
-          },
-        },
-      }),
-      prisma.exportMocStat.findFirst({
-        orderBy: [{ year: "desc" }, { month: "desc" }],
-        select: { year: true, month: true },
-      }),
+      getCachedCrmExportedCountries(),
+      getCachedMocRankingsByHs(),
     ]);
-
-  // Fetch per-HS6 Thailand export rankings for the latest MOC period (0ms client switching)
-  const hs6Codes = EXPORT_HS_OPTIONS.filter((h) => h.code !== "ALL").map(
-    (h) => h.code
-  );
-  const mocRows = latestMocPeriod
-    ? await prisma.exportMocStat.findMany({
-        where: {
-          year: latestMocPeriod.year,
-          month: latestMocPeriod.month,
-          hsCode: { in: hs6Codes },
-        },
-        select: {
-          hsCode: true,
-          countryCode: true,
-          countryNameEn: true,
-          accValueThb: true,
-        },
-      })
-    : [];
-
-  const mocByHsMap = new Map<
-    string,
-    Map<string, { countryName: string; thExportYtdThb: number }>
-  >();
-  mocByHsMap.set("ALL", new Map());
-  for (const code of hs6Codes) mocByHsMap.set(code, new Map());
-
-  for (const row of mocRows) {
-    const cc = row.countryCode.toUpperCase();
-    if (cc === "TH" || cc === "XX" || cc === "ZZ") continue;
-    const val = Number(row.accValueThb || 0);
-    if (val <= 0) continue;
-    const displayName = getCountryDisplayName(cc) || row.countryNameEn || cc;
-
-    const addToBucket = (bucketKey: string) => {
-      const bucket = mocByHsMap.get(bucketKey);
-      if (!bucket) return;
-      const existing = bucket.get(cc);
-      if (existing) {
-        existing.thExportYtdThb += val;
-      } else {
-        bucket.set(cc, { countryName: displayName, thExportYtdThb: val });
-      }
-    };
-
-    addToBucket("ALL");
-    addToBucket(row.hsCode);
-  }
-
-  const mocRankingsByHs: Record<string, TrackingMocCountryRankDto[]> = {};
-  for (const [hsKey, countryMap] of mocByHsMap.entries()) {
-    mocRankingsByHs[hsKey] = Array.from(countryMap.entries())
-      .map(([countryCode, info]) => ({
-        countryCode,
-        countryName: info.countryName,
-        thExportYtdThb: info.thExportYtdThb,
-      }))
-      .sort((a, b) => b.thExportYtdThb - a.thExportYtdThb);
-  }
 
   // Aggregate exact human interaction count & latest human contact timestamp per card (ignores STAGE_CHANGE / SYSTEM)
   const trackedIds = trackedEntities.map((e) => e.id);
@@ -440,48 +349,6 @@ export async function getExportTrackingSnapshot(options?: {
     totalRevenueTargetThb += t.revenueTargetThb;
   }
 
-  // Aggregate WON CRM sales countries with actual revenue (value > 0), using Dashboard's exact country resolver
-  const crmCountryMap = new Map<
-    string,
-    { countryCode: string; countryName: string; dealCount: number; accounts: Set<string> }
-  >();
-  for (const deal of crmWonDeals) {
-    const resolved = resolveCountryFromDeal({
-      id: deal.id,
-      topic: "",
-      status: "WON",
-      value: null,
-      currency: null,
-      goodsLoadingDate: null,
-      companyId: deal.companyId,
-      company: deal.company,
-    });
-    if (resolved.code === "TH") continue;
-    const entry = crmCountryMap.get(resolved.code) || {
-      countryCode: resolved.code,
-      countryName: resolved.name,
-      dealCount: 0,
-      accounts: new Set<string>(),
-    };
-    entry.dealCount += 1;
-    if (deal.companyId) {
-      entry.accounts.add(deal.companyId);
-    } else if (deal.company?.name) {
-      entry.accounts.add(deal.company.name);
-    }
-    crmCountryMap.set(resolved.code, entry);
-  }
-  const crmExportedCountries: TrackingCrmCountryDto[] = Array.from(
-    crmCountryMap.values()
-  )
-    .map((entry) => ({
-      countryCode: entry.countryCode,
-      countryName: entry.countryName,
-      dealCount: entry.dealCount,
-      accountCount: entry.accounts.size,
-    }))
-    .sort((a, b) => b.dealCount - a.dealCount || a.countryName.localeCompare(b.countryName));
-
   return {
     targetYear,
     cards,
@@ -492,12 +359,7 @@ export async function getExportTrackingSnapshot(options?: {
       color: t.color,
       usageCount: t._count.entities,
     })),
-    owners: rawOwners.map((u) => ({
-      id: u.id,
-      name: u.name || u.email || "Staff",
-      email: u.email,
-      image: u.image,
-    })),
+    owners,
     countrySummaries,
     crmExportedCountries,
     mocRankingsByHs,

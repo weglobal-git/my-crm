@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requirePlanAdmin } from "@/lib/plan/auth";
-import { getExportPlanSnapshot } from "@/lib/plan/plan-snapshot";
+import { getCachedExportPlanSnapshot } from "@/lib/plan/plan-snapshot-cache";
 import type { MarketPlatform } from "@/lib/plan/constants";
 
 export const dynamic = "force-dynamic";
@@ -16,7 +16,7 @@ export async function GET(request: Request) {
     const platform = (searchParams.get("platform") || "ALL") as MarketPlatform;
     const productId = searchParams.get("productId") || null;
 
-    const snapshot = await getExportPlanSnapshot({
+    const snapshot = await getCachedExportPlanSnapshot({
       year: yearParam ? parseInt(yearParam, 10) : undefined,
       month: monthParam ? parseInt(monthParam, 10) : undefined,
       hsCode,

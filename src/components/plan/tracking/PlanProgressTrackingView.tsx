@@ -23,12 +23,22 @@ const loadTrackingEntityDrawer = () =>
   import("./TrackingEntityDrawer").then((m) => m.TrackingEntityDrawer);
 const TrackingEntityDrawer = dynamic(loadTrackingEntityDrawer, { ssr: false });
 
+const RadarManageDrawer = dynamic(
+  () => import("./RadarManageDrawer").then((m) => m.RadarManageDrawer),
+  { ssr: false }
+);
+
+const ApiConfigModal = dynamic(
+  () => import("../ApiConfigModal").then((m) => m.ApiConfigModal),
+  { ssr: false }
+);
+
 interface PlanProgressTrackingViewProps {
   mode: "tracking" | "markets";
-  activeTrackedCount: number;
-  marketCount: number;
+  isAdmin: boolean;
   unreadRepliesCount: number;
   onSwitchMode: (next: "tracking" | "markets") => void;
+  onHoverMarketsTab?: () => void;
   selectedHsCode: string;
   onChangeHsCode: (hsCode: string) => void;
   selectedCountryCode: string | null;
@@ -41,17 +51,19 @@ interface PlanProgressTrackingViewProps {
   onSelectMarketPin?: (importerId: string) => void;
   onHoverMarketPin?: (importerId: string | null) => void;
   onTrackingChanged?: (next: ExportTrackingSnapshot) => void;
+  onRefreshPlanSnapshot: () => Promise<void>;
   onSwitchToMarkets: (countryCode?: string | null) => void;
+  onOpenCountryInsights: (countryCode: string) => void;
   onOpenAddCompany: (countryCode?: string | null) => void;
   onOpenFullImporterProfile: (entityId: string) => void;
 }
 
 export function PlanProgressTrackingView({
   mode,
-  activeTrackedCount,
-  marketCount,
+  isAdmin,
   unreadRepliesCount,
   onSwitchMode,
+  onHoverMarketsTab,
   selectedHsCode,
   onChangeHsCode,
   selectedCountryCode,
@@ -64,7 +76,9 @@ export function PlanProgressTrackingView({
   onSelectMarketPin,
   onHoverMarketPin,
   onTrackingChanged,
+  onRefreshPlanSnapshot,
   onSwitchToMarkets,
+  onOpenCountryInsights,
   onOpenAddCompany,
   onOpenFullImporterProfile,
 }: PlanProgressTrackingViewProps) {
@@ -77,8 +91,22 @@ export function PlanProgressTrackingView({
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
   const [drawerInitialTab, setDrawerInitialTab] = useState<"activity" | "gmail" | "intel" | null>(null);
   const [hasOpenedDrawer, setHasOpenedDrawer] = useState(false);
+  const [isManageDrawerOpen, setIsManageDrawerOpen] = useState(false);
+  const [hasOpenedManageDrawer, setHasOpenedManageDrawer] = useState(false);
+  const [isApiConfigOpen, setIsApiConfigOpen] = useState(false);
+  const [hasOpenedApiConfig, setHasOpenedApiConfig] = useState(false);
   const [isSyncingGmail, setIsSyncingGmail] = useState(false);
+  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
   const lastAutoSyncAttemptRef = useRef<number>(0);
+  const syncFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (syncFeedbackTimerRef.current) {
+        clearTimeout(syncFeedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleOpenCard = useCallback((card: TrackingCardDto) => {
     setDrawerInitialTab("activity");
@@ -347,15 +375,18 @@ export function PlanProgressTrackingView({
         });
         return;
       }
-      toast({
-        title:
-          data.newRepliesCount > 0
-            ? `${data.newRepliesCount} New Customer ${data.newRepliesCount === 1 ? "Reply" : "Replies"}!`
-            : "Gmail Synced — No New Replies",
-        description: `Checked ${data.checkedThreads} threads & ${data.checkedInboxMessages} inbox emails.`,
-        type: data.newRepliesCount > 0 ? "success" : "info",
-      });
       await fetchTracking();
+      const label =
+        data.newRepliesCount > 0
+          ? `+${data.newRepliesCount} ${data.newRepliesCount === 1 ? "Reply" : "Replies"}`
+          : "Synced";
+      setSyncFeedback(label);
+      if (syncFeedbackTimerRef.current) {
+        clearTimeout(syncFeedbackTimerRef.current);
+      }
+      syncFeedbackTimerRef.current = setTimeout(() => {
+        setSyncFeedback(null);
+      }, 3500);
     } finally {
       setIsSyncingGmail(false);
     }
@@ -500,19 +531,15 @@ export function PlanProgressTrackingView({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden gap-1.5">
-      {/* 1. Unified Single-Row Header + Fixed Shared Map Area */}
+      {/* 1. Pipeline-Style Floating Pill Top Bar + Fixed Shared Map Area */}
       <TrackingWorldMap
         mode={mode}
-        activeTrackedCount={activeTrackedCount}
-        marketCount={marketCount}
         unreadRepliesCount={unreadRepliesCount}
         onSwitchMode={onSwitchMode}
-        gmailStatus={tracking.gmailStatus}
+        onHoverMarketsTab={onHoverMarketsTab}
+        gmailConnected={tracking.gmailStatus.connected}
         onlyUnreadReplies={onlyUnreadReplies}
-        isSyncingGmail={isSyncingGmail}
         onToggleUnreadReplies={() => setOnlyUnreadReplies((v) => !v)}
-        onSyncGmailReplies={handleSyncGmailReplies}
-        onDisconnectGmail={handleDisconnectGmail}
         targetYear={targetYear}
         onChangeTargetYear={handleChangeTargetYear}
         selectedHsCode={selectedHsCode}
@@ -525,6 +552,11 @@ export function PlanProgressTrackingView({
         onSelectCountry={onSelectCountryCode}
         onSaveCountryTarget={handleSaveCountryTarget}
         onOpenPickCompanies={(code) => onSwitchToMarkets(code)}
+        onOpenCountryInsights={onOpenCountryInsights}
+        onOpenManage={() => {
+          setHasOpenedManageDrawer(true);
+          setIsManageDrawerOpen(true);
+        }}
         onOpenAddCompany={() => onOpenAddCompany(selectedCountryCode)}
         locationPins={locationPins}
         totalPinsPoolCount={totalPinsPoolCount}
@@ -577,6 +609,43 @@ export function PlanProgressTrackingView({
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {marketContent}
         </div>
+      )}
+
+      {/* Unified Manage & Integrations Floating Drawer (Gmail, B/L CSV, MOC, API Keys) */}
+      {hasOpenedManageDrawer && (
+        <RadarManageDrawer
+          isOpen={isManageDrawerOpen}
+          onClose={() => setIsManageDrawerOpen(false)}
+          isAdmin={isAdmin}
+          gmailStatus={tracking.gmailStatus}
+          isSyncingGmail={isSyncingGmail}
+          syncFeedback={syncFeedback}
+          onSyncGmailReplies={handleSyncGmailReplies}
+          onDisconnectGmail={handleDisconnectGmail}
+          selectedCountryCode={selectedCountryCode}
+          selectedHsCode={selectedHsCode}
+          countries={planSnapshot.countries}
+          apiStatus={planSnapshot.apiStatus}
+          onOpenApiKeys={() => {
+            if (isAdmin) {
+              setHasOpenedApiConfig(true);
+              setIsApiConfigOpen(true);
+            }
+          }}
+          onDataUpdated={async () => {
+            await Promise.all([onRefreshPlanSnapshot(), fetchTracking()]);
+          }}
+        />
+      )}
+
+      {/* Admin API Keys & Usage Slide-Over (Lazy-mounted on first click) */}
+      {hasOpenedApiConfig && isAdmin && (
+        <ApiConfigModal
+          isOpen={isApiConfigOpen}
+          onClose={() => setIsApiConfigOpen(false)}
+          initialApiStatus={planSnapshot.apiStatus}
+          onConfigUpdated={onRefreshPlanSnapshot}
+        />
       )}
     </div>
   );

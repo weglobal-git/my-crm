@@ -626,6 +626,8 @@ function InternalMapCanvas({
         style: LIGHT_MAP_STYLE_URL,
         center: initialCenter,
         zoom: mode === "single" ? 13 : 5,
+        minZoom: 1.2,
+        renderWorldCopies: false,
         attributionControl: false,
         dragRotate: false,
         pitchWithRotate: false,
@@ -1215,14 +1217,14 @@ export function ExportLocationMap(props: ExportLocationMapProps) {
         typeof document !== "undefined" &&
         createPortal(
           <div
-            className="fixed inset-0 z-[150] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 md:p-8"
+            className="fixed inset-0 z-[150] bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-3"
             onClick={() => setIsExpanded(false)}
           >
             <div
-              className="w-full max-w-6xl h-[82vh] bg-[#252728] border border-[#4E4F50] rounded-2xl overflow-hidden flex flex-col"
+              className="w-[96vw] h-[94vh] bg-[#252728] border border-[#4E4F50] rounded-2xl overflow-hidden flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="flex items-center justify-between px-4 py-3 border-b border-[#1C1C1D] bg-[#252728] shrink-0">
+              <div className="flex items-center justify-between px-4 py-2 border-b border-[#1C1C1D] bg-[#252728] shrink-0">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <h3 className="text-sm font-bold text-slate-100 truncate">
                     {props.countryName

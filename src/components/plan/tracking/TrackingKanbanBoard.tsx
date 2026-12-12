@@ -121,6 +121,7 @@ export const TrackingKanbanBoard = React.memo(function TrackingKanbanBoard({
           </div>
         ) : (
           <DndContext
+            id="radar-tracking-kanban"
             sensors={sensors}
             collisionDetection={closestCorners}
             onDragStart={handleDragStart}

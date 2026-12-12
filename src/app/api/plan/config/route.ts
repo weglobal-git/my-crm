@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { invalidateCrmExportPlanTags } from "@/lib/cache/crm-cache";
 import { requirePlanStrictAdmin } from "@/lib/plan/auth";
 import {
   getExportMonthlyUsageBreakdown,
@@ -74,6 +75,7 @@ async function handleSaveConfig(request: Request) {
       clearApolloKey,
     });
     const monthlyUsage = await getExportMonthlyUsageBreakdown();
+    invalidateCrmExportPlanTags();
 
     return NextResponse.json({
       success: true,

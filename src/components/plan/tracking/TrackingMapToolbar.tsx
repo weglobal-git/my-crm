@@ -4,20 +4,17 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
+  ExternalLink,
   Globe,
-  Loader2,
-  Mail,
   MailCheck,
   MapPin,
   Palette,
   Pencil,
   Plus,
-  RefreshCw,
-  Unplug,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import type {
-  GmailConnectionStatusDto,
   TrackingCountrySummaryDto,
   TrackingCrmCountryDto,
 } from "@/lib/plan/core/tracking-types";
@@ -37,16 +34,12 @@ export const OUR_SALES_COLOR_PRESETS = [
 
 interface TrackingMapToolbarProps {
   mode: "tracking" | "markets";
-  activeTrackedCount: number;
-  marketCount: number;
   unreadRepliesCount: number;
   onSwitchMode: (next: "tracking" | "markets") => void;
-  gmailStatus: GmailConnectionStatusDto;
+  onHoverMarketsTab?: () => void;
+  gmailConnected: boolean;
   onlyUnreadReplies: boolean;
-  isSyncingGmail: boolean;
   onToggleUnreadReplies: () => void;
-  onSyncGmailReplies: () => Promise<void>;
-  onDisconnectGmail: () => Promise<void>;
   mapViewMode: MapViewMode;
   onChangeMapViewMode: (mode: MapViewMode) => void;
   mappedPinCount: number;
@@ -67,26 +60,25 @@ interface TrackingMapToolbarProps {
   onToggleEditGoal: () => void;
   onToggleCollapsed: () => void;
   onOpenPickCompanies: (countryCode: string) => void;
+  onOpenCountryInsights?: (countryCode: string) => void;
+  onOpenManage: () => void;
   onOpenAddCompany: () => void;
   onClearSelectedCountry: () => void;
 }
 
 /**
- * Unified single-row compact top bar for /plan:
- * Mode Tabs | Map Toggle & HS Filter | Selected Country | Our Sales | Replies & Gmail Sync | Collapse
+ * Pipeline-style floating pill toolbar for /radar:
+ * - Left: clean PROGRESS TRACKING / MARKET INTELLIGENCE pills (zero numbers)
+ * - Right: h-8 rounded-full border-[#3A3B3C] control pills + Manage + signature lime (+) CTA
  */
 export const TrackingMapToolbar = React.memo(function TrackingMapToolbar({
   mode,
-  activeTrackedCount,
-  marketCount,
   unreadRepliesCount,
   onSwitchMode,
-  gmailStatus,
+  onHoverMarketsTab,
+  gmailConnected,
   onlyUnreadReplies,
-  isSyncingGmail,
   onToggleUnreadReplies,
-  onSyncGmailReplies,
-  onDisconnectGmail,
   mapViewMode,
   onChangeMapViewMode,
   mappedPinCount,
@@ -106,11 +98,12 @@ export const TrackingMapToolbar = React.memo(function TrackingMapToolbar({
   onToggleEditGoal,
   onToggleCollapsed,
   onOpenPickCompanies,
+  onOpenCountryInsights,
+  onOpenManage,
   onOpenAddCompany,
   onClearSelectedCountry,
 }: TrackingMapToolbarProps) {
   const [isColorMenuOpen, setIsColorMenuOpen] = useState(false);
-  const [showGmailHint, setShowGmailHint] = useState(false);
   const colorMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -128,112 +121,44 @@ export const TrackingMapToolbar = React.memo(function TrackingMapToolbar({
   }, [isColorMenuOpen]);
 
   return (
-    <div className="flex items-center justify-between gap-2 border-b border-[#3A3B3C]/70 min-h-[34px] text-xs px-2">
-      {/* Left: Mode Tabs + Map Mode + HS Category + Selected Country */}
-      <div className="flex items-center gap-3 min-w-0 overflow-x-auto hide-scrollbar">
-        <div className="flex items-center gap-4 shrink-0">
-          <button
-            type="button"
-            onClick={() => onSwitchMode("tracking")}
-            className={`relative py-1.5 text-xs font-bold tracking-wide transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
-              mode === "tracking"
-                ? "text-slate-100"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <span>Progress Tracking</span>
-            <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
-              {activeTrackedCount}
-            </span>
-            {unreadRepliesCount > 0 && (
-              <span className="w-1.5 h-1.5 rounded-full bg-[#C7F33C]" />
-            )}
-            {mode === "tracking" && (
-              <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#C7F33C] rounded-full" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onSwitchMode("markets")}
-            className={`relative py-1.5 text-xs font-bold tracking-wide transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
-              mode === "markets"
-                ? "text-slate-100"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <span>Market Intelligence</span>
-            <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
-              {marketCount}
-            </span>
-            {mode === "markets" && (
-              <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#C7F33C] rounded-full" />
-            )}
-          </button>
-        </div>
-
-        <span aria-hidden="true" className="h-3.5 w-px bg-[#3A3B3C] shrink-0" />
-
-        {/* Compact Icon Map Toggle */}
-        <div
-          className="inline-flex items-center bg-[#1C1C1D] p-0.5 rounded-md text-[11px] shrink-0"
-          role="tablist"
-          aria-label="Map display mode"
+    <div className="flex items-center justify-between gap-3 flex-wrap pt-0.5 pb-1.5 text-xs">
+      {/* Left: Clean /pipeline-style Mode Pill Tabs (zero numbers) */}
+      <div className="flex items-center gap-1.5 bg-[#252728] p-1 rounded-full shrink-0">
+        <button
+          type="button"
+          onClick={() => onSwitchMode("tracking")}
+          className={`px-4 py-1.5 text-xs font-semibold uppercase tracking-wide flex items-center gap-1.5 rounded-full transition-colors cursor-pointer ${
+            mode === "tracking"
+              ? "bg-[#3A3B3C] text-slate-100"
+              : "text-slate-400 hover:text-slate-200"
+          }`}
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mapViewMode === "world"}
-            onClick={() => onChangeMapViewMode("world")}
-            title="World Trade Map"
-            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
-              mapViewMode === "world"
-                ? "bg-[#3A3B3C] text-[#C7F33C]"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Globe className="w-3 h-3" />
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mapViewMode === "pins"}
-            onClick={() => onChangeMapViewMode("pins")}
-            title={`OpenFreeMap Locations (${mappedPinCount})`}
-            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-semibold transition-colors cursor-pointer ${
-              mapViewMode === "pins"
-                ? "bg-[#3A3B3C] text-[#C7F33C]"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <MapPin className="w-3 h-3" />
-            {mappedPinCount > 0 && (
-              <span className="text-[10px] tabular-nums">{mappedPinCount}</span>
-            )}
-          </button>
-        </div>
+          <span>Progress Tracking</span>
+          {unreadRepliesCount > 0 && (
+            <span className="w-1.5 h-1.5 rounded-full bg-[#C7F33C]" />
+          )}
+        </button>
 
-        {/* Compact HS Category Select */}
-        <select
-          aria-label="Filter Thailand export ranking by product category"
-          value={selectedHsCode}
-          onChange={(e) => onChangeHsCode(e.target.value)}
-          className="h-6 bg-transparent text-[11px] font-medium text-slate-300 hover:text-[#C7F33C] focus:text-[#C7F33C] outline-none cursor-pointer max-w-[165px] shrink-0"
+        <button
+          type="button"
+          onClick={() => onSwitchMode("markets")}
+          onMouseEnter={onHoverMarketsTab}
+          onFocus={onHoverMarketsTab}
+          className={`px-4 py-1.5 text-xs font-semibold uppercase tracking-wide flex items-center gap-1.5 rounded-full transition-colors cursor-pointer ${
+            mode === "markets"
+              ? "bg-[#3A3B3C] text-slate-100"
+              : "text-slate-400 hover:text-slate-200"
+          }`}
         >
-          {EXPORT_HS_OPTIONS.map((opt) => (
-            <option
-              key={opt.code}
-              value={opt.code}
-              className="bg-[#252728] text-slate-100"
-            >
-              {opt.code === "ALL" ? "All Categories (9 HS)" : opt.label}
-            </option>
-          ))}
-        </select>
+          <span>Market Intelligence</span>
+        </button>
+      </div>
 
-        {/* Inline Selected Country Context */}
+      {/* Right: /pipeline-style Rounded Pill Controls + Signature Lime (+) */}
+      <div className="flex items-center gap-1.5 ml-auto flex-wrap shrink-0">
+        {/* Selected Country Context Pill */}
         {selectedCountryCode && (
-          <div className="flex items-center gap-1.5 text-[11px] shrink-0">
+          <div className="h-8 px-3 rounded-full bg-[#252728] border border-amber-400/50 flex items-center gap-1.5 text-[11px] shrink-0">
             <span className="font-bold text-amber-300">
               {selectedCountryName || getCountryDisplayName(selectedCountryCode)}
               {selectedRank !== null ? ` #${selectedRank}` : ""}
@@ -255,37 +180,70 @@ export const TrackingMapToolbar = React.memo(function TrackingMapToolbar({
               <Plus className="w-3 h-3" />
               <span>Pick</span>
             </button>
+            {onOpenCountryInsights && (
+              <button
+                type="button"
+                onClick={() => onOpenCountryInsights(selectedCountryCode)}
+                className="p-0.5 text-slate-400 hover:text-[#C7F33C] cursor-pointer"
+                title={`Open ${selectedCountryCode} Country Insights`}
+                aria-label={`Open ${selectedCountryCode} Country Insights`}
+              >
+                <ExternalLink className="w-3 h-3" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onToggleEditGoal}
-              className={`inline-flex items-center gap-0.5 font-semibold cursor-pointer ${
-                isEditingGoal ? "text-[#C7F33C]" : "text-slate-400 hover:text-slate-100"
+              className={`p-0.5 cursor-pointer ${
+                isEditingGoal
+                  ? "text-[#C7F33C]"
+                  : "text-slate-400 hover:text-slate-100"
               }`}
               title={`Edit ${selectedCountryCode} goal`}
+              aria-label={`Edit ${selectedCountryCode} goal`}
             >
-              <Pencil className="w-2.5 h-2.5" />
+              <Pencil className="w-3 h-3" />
             </button>
             <button
               type="button"
               onClick={onClearSelectedCountry}
-              className="text-slate-400 hover:text-slate-200 cursor-pointer"
+              className="p-0.5 text-slate-400 hover:text-slate-100 cursor-pointer"
               title="Clear country filter"
+              aria-label="Clear country filter"
             >
               <X className="w-3 h-3" />
             </button>
           </div>
         )}
-      </div>
 
-      {/* Right: Our Sales + Replies + Gmail Sync + Map Collapse */}
-      <div className="flex items-center gap-2.5 pb-0.5 shrink-0">
-        <div className="flex items-center gap-1.5">
+        {/* HS Category Filter Pill */}
+        <div className="h-8 px-3 rounded-full bg-[#252728] border border-[#3A3B3C] hover:border-[#4E4F50] flex items-center shrink-0 transition-colors">
+          <select
+            aria-label="Filter Thailand export ranking by product category"
+            value={selectedHsCode}
+            onChange={(e) => onChangeHsCode(e.target.value)}
+            className="bg-transparent text-[11.5px] font-medium text-slate-200 hover:text-[#C7F33C] focus:text-[#C7F33C] outline-none cursor-pointer max-w-[165px]"
+          >
+            {EXPORT_HS_OPTIONS.map((opt) => (
+              <option
+                key={opt.code}
+                value={opt.code}
+                className="bg-[#252728] text-slate-100"
+              >
+                {opt.code === "ALL" ? "All Categories (9 HS)" : opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Our Sales Border Toggle + Color Swatch Pill */}
+        <div className="h-8 px-2.5 rounded-full bg-[#252728] border border-[#3A3B3C] hover:border-[#4E4F50] flex items-center gap-2 shrink-0 transition-colors">
           <button
             type="button"
             role="switch"
             aria-checked={showOurExports}
             onClick={onToggleOurExports}
-            className="inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer group"
+            className="inline-flex items-center gap-1.5 text-[11.5px] font-medium cursor-pointer group"
             title="Highlight borders of countries with WON sales (linked with Dashboard)"
           >
             <span
@@ -308,7 +266,9 @@ export const TrackingMapToolbar = React.memo(function TrackingMapToolbar({
             >
               <span
                 className={
-                  showOurExports ? "" : "text-slate-400 group-hover:text-slate-200"
+                  showOurExports
+                    ? ""
+                    : "text-slate-300 group-hover:text-slate-100"
                 }
               >
                 Sales ({ourExportsCount})
@@ -316,7 +276,7 @@ export const TrackingMapToolbar = React.memo(function TrackingMapToolbar({
             </span>
           </button>
 
-          <div ref={colorMenuRef} className="relative">
+          <div ref={colorMenuRef} className="relative flex items-center">
             <button
               type="button"
               onClick={() => setIsColorMenuOpen((v) => !v)}
@@ -331,7 +291,7 @@ export const TrackingMapToolbar = React.memo(function TrackingMapToolbar({
             </button>
 
             {isColorMenuOpen && (
-              <div className="absolute right-0 top-6 z-30 rounded-xl border border-[#4E4F50] bg-[#1C1C1D] p-2.5 w-44 space-y-2">
+              <div className="absolute right-0 top-7 z-30 rounded-xl border border-[#4E4F50] bg-[#1C1C1D] p-2.5 w-44 space-y-2">
                 <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                   <Palette className="w-3 h-3" />
                   <span>Border Color</span>
@@ -376,95 +336,66 @@ export const TrackingMapToolbar = React.memo(function TrackingMapToolbar({
           </div>
         </div>
 
-        <span aria-hidden="true" className="h-3.5 w-px bg-[#3A3B3C]" />
-
-        {/* Unread Replies Filter */}
+        {/* Unread Replies Filter Pill */}
         <button
           type="button"
           onClick={onToggleUnreadReplies}
           title="Filter cards with unread customer replies"
-          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-semibold transition-colors cursor-pointer ${
+          className={`h-8 px-2.5 rounded-full border inline-flex items-center gap-1.5 text-xs font-semibold tabular-nums transition-colors cursor-pointer shrink-0 ${
             onlyUnreadReplies
-              ? "bg-[#C7F33C] text-black"
+              ? "bg-[#C7F33C] border-[#C7F33C] text-black"
               : unreadRepliesCount > 0
-                ? "text-[#C7F33C] hover:bg-[#3A3B3C]"
-                : "text-slate-400 hover:text-slate-200 hover:bg-[#3A3B3C]"
+                ? "bg-[#252728] border-[#C7F33C]/60 text-[#C7F33C] hover:bg-[#C7F33C]/10"
+                : "bg-[#252728] border-[#3A3B3C] text-slate-400 hover:border-[#4E4F50] hover:text-slate-200"
           }`}
         >
-          <MailCheck className="w-3 h-3" />
-          <span className="tabular-nums">{unreadRepliesCount}</span>
+          <MailCheck className="w-3.5 h-3.5 shrink-0" />
+          <span>{unreadRepliesCount}</span>
         </button>
 
-        {/* Gmail Sync / Connect */}
-        {gmailStatus.connected ? (
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => void onSyncGmailReplies()}
-              disabled={isSyncingGmail}
-              title={
-                gmailStatus.emailAddress
-                  ? `Connected: ${gmailStatus.emailAddress} — click to sync replies`
-                  : "Sync Gmail replies"
-              }
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#3A3B3C] hover:bg-[#4E4F50] text-[#C7F33C] text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
-            >
-              {isSyncingGmail ? (
-                <Loader2 className="w-3 h-3 animate-spin" />
-              ) : (
-                <RefreshCw className="w-3 h-3" />
-              )}
-              <span>{isSyncingGmail ? "Syncing" : "Sync"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void onDisconnectGmail()}
-              className="p-0.5 rounded text-slate-500 hover:text-rose-400 cursor-pointer"
-              title={
-                gmailStatus.emailAddress
-                  ? `Disconnect ${gmailStatus.emailAddress}`
-                  : "Disconnect Gmail"
-              }
-              aria-label="Disconnect Gmail"
-            >
-              <Unplug className="w-3 h-3" />
-            </button>
-          </div>
-        ) : (
-          <div className="relative flex items-center gap-1.5">
-            <a
-              href="/api/plan/gmail/auth"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#3A3B3C] hover:bg-[#4E4F50] text-[#C7F33C] text-[11px] font-semibold transition-colors"
-            >
-              <Mail className="w-3 h-3" />
-              <span>Gmail</span>
-            </a>
-            <button
-              type="button"
-              onClick={() => setShowGmailHint((v) => !v)}
-              className="text-[10.5px] text-slate-500 hover:text-slate-200 cursor-pointer"
-            >
-              ?
-            </button>
-            {showGmailHint && (
-              <div className="absolute right-0 top-7 z-30 w-72 rounded-xl border border-[#4E4F50] bg-[#1C1C1D] p-3 text-[11px] text-slate-300 space-y-1.5">
-                <div className="font-bold text-slate-100">Gmail Redirect URI</div>
-                <code className="block break-all rounded bg-[#252728] px-2 py-1 text-[10px] text-[#C7F33C] select-all">
-                  {gmailStatus.redirectUriHint}
-                </code>
-                <p className="text-[10px] text-slate-400">
-                  Add this URI in Google Cloud Console with Gmail API enabled.
-                </p>
-              </div>
-            )}
-          </div>
-        )}
+        {/* Map View Mode Switcher Pill (matching /pipeline view switcher) */}
+        <div
+          className="h-8 p-0.5 rounded-full bg-[#252728] border border-[#3A3B3C] flex items-center gap-0.5 shrink-0"
+          role="tablist"
+          aria-label="Map display mode"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mapViewMode === "world"}
+            onClick={() => onChangeMapViewMode("world")}
+            title="World Trade Map"
+            aria-label="World Trade Map"
+            className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+              mapViewMode === "world"
+                ? "bg-[#3A3B3C] text-[#C7F33C]"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5 shrink-0" />
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mapViewMode === "pins"}
+            onClick={() => onChangeMapViewMode("pins")}
+            title={`OpenFreeMap Locations (${mappedPinCount})`}
+            aria-label="OpenFreeMap Locations"
+            className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+              mapViewMode === "pins"
+                ? "bg-[#3A3B3C] text-[#C7F33C]"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <MapPin className="w-3.5 h-3.5 shrink-0" />
+          </button>
+        </div>
 
-        {/* Map Collapse Icon */}
+        {/* Map Collapse Circular Pill */}
         <button
           type="button"
           onClick={onToggleCollapsed}
-          className="p-0.5 text-slate-400 hover:text-slate-100 cursor-pointer"
+          className="w-8 h-8 rounded-full bg-[#252728] border border-[#3A3B3C] hover:border-[#4E4F50] flex items-center justify-center text-slate-400 hover:text-slate-100 transition-colors cursor-pointer shrink-0"
           title={isCollapsed ? "Show Map" : "Hide Map"}
           aria-label={isCollapsed ? "Show Map" : "Hide Map"}
         >
@@ -475,15 +406,36 @@ export const TrackingMapToolbar = React.memo(function TrackingMapToolbar({
           )}
         </button>
 
-        {/* Add New Company (+) */}
+        {/* Manage & Integrations Circular Pill (matching /pipeline Manage & Filters) */}
+        <button
+          type="button"
+          onClick={onOpenManage}
+          className="relative w-8 h-8 rounded-full bg-[#252728] border border-[#3A3B3C] hover:border-[#4E4F50] flex items-center justify-center text-slate-300 hover:text-white transition-colors cursor-pointer shrink-0"
+          title={
+            gmailConnected
+              ? "Manage & Integrations (Gmail connected, B/L CSV, MOC, API Keys)"
+              : "Manage & Integrations (Connect Gmail, B/L CSV, MOC, API Keys)"
+          }
+          aria-label="Manage and Integrations"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          {!gmailConnected && (
+            <span
+              className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-amber-400"
+              aria-hidden="true"
+            />
+          )}
+        </button>
+
+        {/* Signature Lime (+) Circular CTA (matching /pipeline CreateDealButton) */}
         <button
           type="button"
           onClick={onOpenAddCompany}
-          className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[#C7F33C] hover:bg-[#b5dc35] text-black transition-colors cursor-pointer shrink-0"
+          className="w-8 h-8 rounded-full bg-[#C7F33C] hover:bg-[#b5dc35] text-black flex items-center justify-center transition-colors cursor-pointer shrink-0"
           title="Add new company"
           aria-label="Add new company"
         >
-          <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+          <Plus className="w-4 h-4 stroke-[2.5]" />
         </button>
       </div>
     </div>

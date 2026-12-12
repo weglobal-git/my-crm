@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { invalidateCrmExportMocTags } from "@/lib/cache/crm-cache";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import { parseTradeOrbitCsvToMocRecords, syncMocExportStats } from "@/lib/plan/moc-client";
 
@@ -47,6 +48,7 @@ export async function POST(request: Request) {
           )
         );
       }
+      invalidateCrmExportMocTags();
       return NextResponse.json({ success: true, mode: "csv", rowsUpserted: records.length });
     }
 
@@ -55,6 +57,7 @@ export async function POST(request: Request) {
       month: body.month,
       hsCodes: body.hsCodes,
     });
+    invalidateCrmExportMocTags();
     return NextResponse.json({ success: true, mode: "api", ...result });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "MOC sync failed";

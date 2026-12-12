@@ -347,9 +347,134 @@ export function ensureFullCompanySignature(
 
   const stubSignoffPattern =
     lang === "TH"
-      ? /\n+(?:ขอแสดงความนับถือ|ด้วยความนับถือ|ขอบคุณครับ|ขอบคุณมากครับ)[\s\S]{0,120}$/
+      ? /\n+(?:ขอแสดงความนับถือ|ด้วยความนับถือ|ด้วยความเคารพ|ขอบคุณครับ|ขอบคุณมากครับ)[\s\S]{0,120}$/
       : /\n+(?:best regards|kind regards|warm regards|regards|sincerely|cheers|thanks)[,.]?(?:\s*\n+[^\n]{1,60}){0,3}\s*$/i;
 
   const withoutStub = trimmedBody.replace(stubSignoffPattern, "").trimEnd();
   return `${withoutStub}\n\n${trimmedSig}`;
+}
+
+/**
+ * Builds length-bounded Gmail search query strings scoped strictly to tracked
+ * corporate domains and uncovered contact emails (e.g. generic @gmail.com contacts).
+ * Keeps every query well under Gmail's query-length limit even at 100+ tracked companies.
+ */
+export function buildChunkedGmailSearchQueries(params: {
+  prefix: string;
+  operator: "from" | "to";
+  domains: Iterable<string>;
+  emails: Iterable<string>;
+  maxQueryChars?: number;
+  maxTermsPerChunk?: number;
+}): string[] {
+  const {
+    prefix,
+    operator,
+    domains,
+    emails,
+    maxQueryChars = 420,
+    maxTermsPerChunk = 20,
+  } = params;
+
+  const domainSet = new Set<string>();
+  const terms: string[] = [];
+
+  for (const rawDomain of domains) {
+    const clean = rawDomain.trim().toLowerCase();
+    if (!clean || domainSet.has(clean)) continue;
+    domainSet.add(clean);
+    terms.push(`${operator}:@${clean}`);
+  }
+
+  const seenEmails = new Set<string>();
+  for (const rawEmail of emails) {
+    const clean = rawEmail.trim().toLowerCase();
+    if (!clean || !clean.includes("@") || seenEmails.has(clean)) continue;
+    seenEmails.add(clean);
+    const domainPart = clean.split("@")[1] || "";
+    // Skip individual email if its entire corporate domain is already included
+    if (domainPart && domainSet.has(domainPart)) continue;
+    terms.push(`${operator}:${clean}`);
+  }
+
+  if (terms.length === 0) return [];
+
+  const queries: string[] = [];
+  let current: string[] = [];
+  let currentLen = prefix.length + 4;
+
+  for (const term of terms) {
+    const addition = current.length === 0 ? term.length : term.length + 4; // " OR "
+    if (
+      current.length > 0 &&
+      (current.length >= maxTermsPerChunk || currentLen + addition > maxQueryChars)
+    ) {
+      queries.push(`${prefix} (${current.join(" OR ")})`);
+      current = [term];
+      currentLen = prefix.length + 4 + term.length;
+    } else {
+      current.push(term);
+      currentLen += addition;
+    }
+  }
+
+  if (current.length > 0) {
+    queries.push(`${prefix} (${current.join(" OR ")})`);
+  }
+
+  return queries;
+}
+
+/**
+ * Runs an async worker over items with bounded concurrency (parallel batches)
+ * to eliminate serial HTTP waterfall latency while respecting Gmail API rate limits.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (cursor < items.length) {
+        const idx = cursor++;
+        results[idx] = await worker(items[idx]);
+      }
+    })
+  );
+
+  return results;
+}
+
+/**
+ * Auto Ping-Pong stage transition when a genuine customer reply arrives:
+ * - Sent Email (PITCH_SENT) / legacy HOMEWORK / null -> REPLIED ("Action needed")
+ * - Negotiate / Visit / Dropped stay untouched (never pulled backward).
+ */
+export function resolveStageAfterInboundReply(
+  currentStage: string | null | undefined
+): string {
+  if (!currentStage || currentStage === "PITCH_SENT" || currentStage === "HOMEWORK") {
+    return "REPLIED";
+  }
+  return currentStage;
+}
+
+/**
+ * Auto Ping-Pong stage transition when WE send an email/reply to the prospect:
+ * - Replied / legacy HOMEWORK / null -> PITCH_SENT ("Awaiting their reply")
+ * - Negotiate / Visit / Dropped stay untouched (never pulled backward).
+ */
+export function resolveStageAfterOutboundEmail(
+  currentStage: string | null | undefined
+): string {
+  if (!currentStage || currentStage === "REPLIED" || currentStage === "HOMEWORK") {
+    return "PITCH_SENT";
+  }
+  return currentStage;
 }

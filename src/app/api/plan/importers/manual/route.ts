@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
+import { invalidateCrmExportPlanTags } from "@/lib/cache/crm-cache";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import {
   findDuplicateImporterInCountry,
@@ -96,6 +97,7 @@ export async function POST(request: Request) {
       return NextResponse.json(result, { status: 409 });
     }
 
+    invalidateCrmExportPlanTags();
     return NextResponse.json(result, {
       status: result.outcome === "CREATED" ? 201 : 200,
     });

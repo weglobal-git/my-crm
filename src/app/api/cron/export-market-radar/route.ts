@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { invalidateCrmExportPlanTags } from "@/lib/cache/crm-cache";
 import { isCalendarReminderCronAuthorized } from "@/lib/calendar/calendar-reminder-policy";
 import { getResolvedExportApiSecrets } from "@/lib/plan/config";
 import { runSearchApiMarketScan } from "@/lib/plan/searchapi-client";
@@ -49,6 +50,8 @@ export async function GET(request: Request) {
       });
     }
   }
+
+  invalidateCrmExportPlanTags();
 
   return NextResponse.json({ success: true, scanned: results.length, results });
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useRef, useState } from "react";
+import { Maximize2 } from "lucide-react";
 import {
   WORLD_MAP_FEATURES,
   WORLD_MAP_VIEWBOX,
@@ -41,6 +42,7 @@ export interface TrackingWorldSvgCanvasProps {
   hoveredCountryCode: string | null;
   onHoverCountry: (code: string | null) => void;
   onSelectCountry: (code: string | null) => void;
+  onRequestExpand?: () => void;
 }
 
 const COUNTRY_INFO_MAP = new Map(
@@ -63,6 +65,7 @@ export const TrackingWorldSvgCanvas = React.memo(function TrackingWorldSvgCanvas
   hoveredCountryCode,
   onHoverCountry,
   onSelectCountry,
+  onRequestExpand,
 }: TrackingWorldSvgCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
@@ -154,6 +157,18 @@ export const TrackingWorldSvgCanvas = React.memo(function TrackingWorldSvgCanvas
       onMouseLeave={handleMouseLeaveMap}
       className="relative w-full h-full overflow-hidden select-none flex items-center justify-center"
     >
+      {onRequestExpand && (
+        <button
+          type="button"
+          onClick={onRequestExpand}
+          title="Expand world map"
+          aria-label="Expand world map"
+          className="absolute top-2.5 right-2.5 z-10 w-7 h-7 rounded-lg bg-[#252728] border border-[#3A3B3C] hover:border-[#C7F33C] text-slate-300 hover:text-[#C7F33C] flex items-center justify-center transition-colors cursor-pointer"
+        >
+          <Maximize2 className="w-3.5 h-3.5" />
+        </button>
+      )}
+
       <svg
         viewBox={WORLD_MAP_VIEWBOX}
         className="w-full h-full"

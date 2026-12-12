@@ -1,17 +1,17 @@
 "use client";
 
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
-import { MapPin } from "lucide-react";
+import { Globe, MapPin, X } from "lucide-react";
 import { WORLD_MAP_FEATURES } from "@/lib/data/world-map-paths";
 import type { ExportCountryRadarRow } from "@/lib/plan/plan-snapshot";
 import type {
-  GmailConnectionStatusDto,
   TrackingCountrySummaryDto,
   TrackingCrmCountryDto,
   TrackingMocCountryRankDto,
 } from "@/lib/plan/core/tracking-types";
-import { getCountryDisplayName } from "@/lib/plan/constants";
+import { EXPORT_HS_OPTIONS, getCountryDisplayName } from "@/lib/plan/constants";
 import { getCountrySeaPorts } from "@/lib/plan/core/country-ports";
 import type { ExportMapPin } from "../ExportLocationMap";
 import { TrackingMapGoalPopover } from "./TrackingMapGoalPopover";
@@ -41,16 +41,12 @@ const ExportLocationMap = dynamic(
 
 interface TrackingWorldMapProps {
   mode: "tracking" | "markets";
-  activeTrackedCount: number;
-  marketCount: number;
   unreadRepliesCount: number;
   onSwitchMode: (next: "tracking" | "markets") => void;
-  gmailStatus: GmailConnectionStatusDto;
+  onHoverMarketsTab?: () => void;
+  gmailConnected: boolean;
   onlyUnreadReplies: boolean;
-  isSyncingGmail: boolean;
   onToggleUnreadReplies: () => void;
-  onSyncGmailReplies: () => Promise<void>;
-  onDisconnectGmail: () => Promise<void>;
   targetYear: number;
   onChangeTargetYear: (year: number) => void;
   selectedHsCode: string;
@@ -69,6 +65,8 @@ interface TrackingWorldMapProps {
     revenueTargetThb: number;
   }) => Promise<void>;
   onOpenPickCompanies: (countryCode: string) => void;
+  onOpenCountryInsights?: (countryCode: string) => void;
+  onOpenManage: () => void;
   onOpenAddCompany: () => void;
   locationPins: ExportMapPin[];
   totalPinsPoolCount: number;
@@ -95,16 +93,12 @@ function computeRankShadeAlpha(rank: number, totalVisible: number): number {
  */
 export const TrackingWorldMap = React.memo(function TrackingWorldMap({
   mode,
-  activeTrackedCount,
-  marketCount,
   unreadRepliesCount,
   onSwitchMode,
-  gmailStatus,
+  onHoverMarketsTab,
+  gmailConnected,
   onlyUnreadReplies,
-  isSyncingGmail,
   onToggleUnreadReplies,
-  onSyncGmailReplies,
-  onDisconnectGmail,
   targetYear,
   onChangeTargetYear,
   selectedHsCode,
@@ -117,6 +111,8 @@ export const TrackingWorldMap = React.memo(function TrackingWorldMap({
   onSelectCountry,
   onSaveCountryTarget,
   onOpenPickCompanies,
+  onOpenCountryInsights,
+  onOpenManage,
   onOpenAddCompany,
   locationPins,
   totalPinsPoolCount,
@@ -131,15 +127,38 @@ export const TrackingWorldMap = React.memo(function TrackingWorldMap({
   );
   const [topLimit, setTopLimit] = useState<MapTopLimit>(30);
   const [showOurExports, setShowOurExports] = useState(false);
-  const [ourSalesColor, setOurSalesColor] = useState<string>(() => {
-    if (typeof window === "undefined") return DEFAULT_OUR_SALES_COLOR;
+  const [ourSalesColor, setOurSalesColor] = useState<string>(
+    DEFAULT_OUR_SALES_COLOR
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
     const saved = window.localStorage.getItem(BORDER_COLOR_STORAGE_KEY);
-    return saved && /^#[0-9a-fA-F]{6}$/.test(saved)
-      ? saved
-      : DEFAULT_OUR_SALES_COLOR;
-  });
+    if (
+      saved &&
+      /^#[0-9a-fA-F]{6}$/.test(saved) &&
+      saved !== DEFAULT_OUR_SALES_COLOR
+    ) {
+      queueMicrotask(() => setOurSalesColor(saved));
+    }
+  }, []);
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isEditingGoal, setIsEditingGoal] = useState(false);
+  const [isWorldExpanded, setIsWorldExpanded] = useState(false);
+
+  useEffect(() => {
+    if (!isWorldExpanded) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setIsWorldExpanded(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown, { capture: true });
+    return () =>
+      window.removeEventListener("keydown", handleKeyDown, { capture: true });
+  }, [isWorldExpanded]);
 
   const handleChangeOurSalesColor = useCallback((hex: string) => {
     setOurSalesColor(hex);
@@ -286,19 +305,15 @@ export const TrackingWorldMap = React.memo(function TrackingWorldMap({
       aria-label="Export target world map"
       className="w-full shrink-0 space-y-1.5"
     >
-      {/* 1. Unified Single-Row Compact Top Bar */}
+      {/* 1. Pipeline-Style Floating Pill Top Bar */}
       <TrackingMapToolbar
         mode={mode}
-        activeTrackedCount={activeTrackedCount}
-        marketCount={marketCount}
         unreadRepliesCount={unreadRepliesCount}
         onSwitchMode={onSwitchMode}
-        gmailStatus={gmailStatus}
+        onHoverMarketsTab={onHoverMarketsTab}
+        gmailConnected={gmailConnected}
         onlyUnreadReplies={onlyUnreadReplies}
-        isSyncingGmail={isSyncingGmail}
         onToggleUnreadReplies={onToggleUnreadReplies}
-        onSyncGmailReplies={onSyncGmailReplies}
-        onDisconnectGmail={onDisconnectGmail}
         mapViewMode={mapViewMode}
         onChangeMapViewMode={setMapViewMode}
         mappedPinCount={locationPins.length}
@@ -319,6 +334,8 @@ export const TrackingWorldMap = React.memo(function TrackingWorldMap({
         onToggleEditGoal={() => setIsEditingGoal((prev) => !prev)}
         onToggleCollapsed={() => setIsCollapsed((prev) => !prev)}
         onOpenPickCompanies={onOpenPickCompanies}
+        onOpenCountryInsights={onOpenCountryInsights}
+        onOpenManage={onOpenManage}
         onOpenAddCompany={onOpenAddCompany}
         onClearSelectedCountry={() => onSelectCountry(null)}
       />
@@ -385,6 +402,7 @@ export const TrackingWorldMap = React.memo(function TrackingWorldMap({
                 hoveredCountryCode={hoveredCountryCode}
                 onHoverCountry={setHoveredCountryCode}
                 onSelectCountry={onSelectCountry}
+                onRequestExpand={() => setIsWorldExpanded(true)}
               />
             )}
           </div>
@@ -406,6 +424,143 @@ export const TrackingWorldMap = React.memo(function TrackingWorldMap({
           </div>
         </div>
       )}
+
+      {/* Near-Fullscreen World Trade Map Modal (96vw x 94vh) */}
+      {isWorldExpanded &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[150] bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-3"
+            onClick={() => setIsWorldExpanded(false)}
+          >
+            <div
+              className="w-[96vw] h-[94vh] bg-[#252728] border border-[#4E4F50] rounded-2xl overflow-hidden flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-3 px-4 py-2 border-b border-[#1C1C1D] bg-[#252728] shrink-0 flex-wrap">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Globe className="w-4 h-4 text-[#C7F33C] shrink-0" />
+                  <h3 className="text-sm font-bold text-slate-100 truncate">
+                    {selectedCountryDisplayName
+                      ? `${selectedCountryDisplayName} — Thailand Export World Map`
+                      : "Thailand Export World Map"}
+                  </h3>
+                  {selectedCodeUpper && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectCountry(null)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 text-[11px] font-semibold hover:bg-amber-500/25 cursor-pointer"
+                    >
+                      <span>{selectedCodeUpper}</span>
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="h-7 px-2.5 rounded-full bg-[#1C1C1D] border border-[#3A3B3C] flex items-center">
+                    <select
+                      aria-label="Filter Thailand export ranking by product category"
+                      value={selectedHsCode}
+                      onChange={(e) => onChangeHsCode(e.target.value)}
+                      className="bg-transparent text-[11px] font-medium text-slate-200 outline-none cursor-pointer max-w-[180px]"
+                    >
+                      {EXPORT_HS_OPTIONS.map((opt) => (
+                        <option
+                          key={opt.code}
+                          value={opt.code}
+                          className="bg-[#252728] text-slate-100"
+                        >
+                          {opt.code === "ALL"
+                            ? "All Categories (9 HS)"
+                            : opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={showOurExports}
+                    onClick={() => setShowOurExports((prev) => !prev)}
+                    className="h-7 px-2.5 rounded-full bg-[#1C1C1D] border border-[#3A3B3C] inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer"
+                  >
+                    <span
+                      className="relative inline-flex h-3 w-5 items-center rounded-full transition-colors"
+                      style={{
+                        backgroundColor: showOurExports
+                          ? ourSalesColor
+                          : "#3A3B3C",
+                      }}
+                    >
+                      <span
+                        className={`inline-block h-2 w-2 transform rounded-full transition-transform ${
+                          showOurExports
+                            ? "translate-x-2.5 bg-[#1C1C1D]"
+                            : "translate-x-0.5 bg-slate-400"
+                        }`}
+                      />
+                    </span>
+                    <span
+                      style={{
+                        color: showOurExports ? ourSalesColor : undefined,
+                      }}
+                      className={showOurExports ? "" : "text-slate-300"}
+                    >
+                      Sales ({crmExportMap.size})
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsWorldExpanded(false)}
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-[#3A3B3C] border border-[#4E4F50] text-xs font-semibold text-slate-200 hover:text-white hover:border-slate-400 transition-colors cursor-pointer shrink-0"
+                    aria-label="Close expanded world map"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Close</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 overflow-hidden">
+                <div className="lg:col-span-9 h-full min-h-0 relative overflow-hidden">
+                  <TrackingWorldSvgCanvas
+                    visibleTopMap={visibleTopMap}
+                    allRankedMap={allRankedMap}
+                    companyCountMap={companyCountMap}
+                    crmExportMap={crmExportMap}
+                    ourExportFeatures={ourExportFeatures}
+                    countrySummaries={countrySummaries}
+                    showOurExports={showOurExports}
+                    ourSalesColor={ourSalesColor}
+                    selectedCodeUpper={selectedCodeUpper}
+                    hoveredCountryCode={hoveredCountryCode}
+                    onHoverCountry={setHoveredCountryCode}
+                    onSelectCountry={onSelectCountry}
+                  />
+                </div>
+                <div className="lg:col-span-3 h-full min-h-0 overflow-hidden border-l border-[#3A3B3C]/50 pl-4">
+                  <TrackingMapCountryList
+                    topLimit={topLimit}
+                    onChangeTopLimit={setTopLimit}
+                    rankedCountries={rankedCountries}
+                    crmExportMap={crmExportMap}
+                    showOurExports={showOurExports}
+                    ourSalesColor={ourSalesColor}
+                    selectedCountryCode={selectedCodeUpper}
+                    hoveredCountryCode={hoveredCountryCode}
+                    onSelectCountry={onSelectCountry}
+                    onHoverCountry={setHoveredCountryCode}
+                    heightClassName="h-full"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </section>
   );
 });

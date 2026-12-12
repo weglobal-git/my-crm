@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
+import { invalidateCrmExportPlanTags } from "@/lib/cache/crm-cache";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import { getResolvedExportApiSecrets, incrementSearchApiUsage } from "@/lib/plan/config";
 import { getCountryConfig } from "@/lib/plan/constants";
@@ -589,6 +590,8 @@ export async function POST(
     const activeBuyersCount = await prisma.exportEntityContact.count({
       where: { entityId: entity.id, contactType: "PERSON", employmentStatus: "ACTIVE" },
     });
+
+    invalidateCrmExportPlanTags();
 
     return NextResponse.json({
       success: true,

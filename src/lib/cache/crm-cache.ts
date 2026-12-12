@@ -23,6 +23,8 @@ export const CRM_CACHE_TAGS = {
   contactFacets: "crm:contact-facets",
   leaderboard: "crm:leaderboard",
   dashboardSales: "crm:dashboard-sales",
+  exportPlanData: "crm:export-plan",
+  exportMocStats: "crm:export-moc",
 } as const;
 
 /**
@@ -124,4 +126,15 @@ export function invalidateCrmLeaderboardTags(): void {
 
 export function invalidateCrmDashboardSalesTags(): void {
   invalidateCrmTags(CRM_CACHE_TAGS.dashboardSales);
+}
+
+export function invalidateCrmExportPlanTags(): void {
+  invalidateCrmTags(CRM_CACHE_TAGS.exportPlanData);
+}
+
+export function invalidateCrmExportMocTags(): void {
+  invalidateCrmTags([
+    CRM_CACHE_TAGS.exportMocStats,
+    CRM_CACHE_TAGS.exportPlanData,
+  ]);
 }

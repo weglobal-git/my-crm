@@ -24,6 +24,7 @@ interface TrackingMapCountryListProps {
   hoveredCountryCode: string | null;
   onSelectCountry: (countryCode: string | null) => void;
   onHoverCountry: (countryCode: string | null) => void;
+  heightClassName?: string;
 }
 
 const TOP_LIMIT_OPTIONS: Array<{ value: MapTopLimit; label: string }> = [
@@ -58,9 +59,10 @@ export const TrackingMapCountryList = React.memo(function TrackingMapCountryList
   hoveredCountryCode,
   onSelectCountry,
   onHoverCountry,
+  heightClassName = "h-[48vh] min-h-[380px] max-h-[520px]",
 }: TrackingMapCountryListProps) {
   return (
-    <div className="flex flex-col min-w-0 h-[48vh] min-h-[380px] max-h-[520px]">
+    <div className={`flex flex-col min-w-0 ${heightClassName}`}>
       {/* Inline Top-N Filter Strip (Zero border / bg boxes) */}
       <div className="flex items-center justify-between gap-2 pb-1.5 mb-1 border-b border-[#3A3B3C]/60 shrink-0">
         <div className="flex items-center gap-2 text-[11px]">
@@ -105,7 +107,7 @@ export const TrackingMapCountryList = React.memo(function TrackingMapCountryList
                 onClick={() => onSelectCountry(isSelected ? null : row.code)}
                 onMouseEnter={() => onHoverCountry(row.code)}
                 onMouseLeave={() => onHoverCountry(null)}
-                className={`w-full flex items-center justify-between gap-2 py-1 px-1.5 rounded-md text-left transition-colors cursor-pointer ${
+                className={`w-full flex items-center justify-between gap-2 py-1 px-1.5 rounded-md text-left transition-colors cursor-pointer [content-visibility:auto] [contain-intrinsic-size:auto_28px] ${
                   isSelected
                     ? "text-amber-300 font-semibold"
                     : isHovered

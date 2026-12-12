@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { invalidateCrmExportPlanTags } from "@/lib/cache/crm-cache";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import { importCustomsBlCsv, normalizeBlSourceProvider } from "@/lib/plan/core/bl-importer";
 import { runCountryEnrichmentPipeline } from "@/lib/plan/country-enrichment-runner";
@@ -71,6 +72,9 @@ export async function POST(request: Request) {
         hsCode: defaultHs,
         dryRun: body.dryRun === true,
       });
+      if (!body.dryRun) {
+        invalidateCrmExportPlanTags();
+      }
       return NextResponse.json({
         success: true,
         action: "BL_CSV",
@@ -101,6 +105,7 @@ export async function POST(request: Request) {
       govAction: body.govAction,
     });
 
+    invalidateCrmExportPlanTags();
     return NextResponse.json({
       success: report.overallStatus !== "ERROR",
       action: body.action,

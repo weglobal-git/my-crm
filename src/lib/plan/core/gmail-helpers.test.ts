@@ -1,14 +1,18 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildChunkedGmailSearchQueries,
   buildReferencesChain,
   ensureFullCompanySignature,
   formatQuotedReplyBlock,
   groupMessagesByThread,
   isAutomatedNoiseEmail,
   isSelfEmailAddress,
+  mapWithConcurrency,
   parseEmailAddressList,
   resolveReplyDraftContext,
+  resolveStageAfterInboundReply,
+  resolveStageAfterOutboundEmail,
 } from "./gmail-helpers";
 import type { GmailHistoryMessageDto } from "./tracking-types";
 
@@ -200,5 +204,58 @@ describe("gmail-helpers", () => {
     });
     assert.ok(quoted.includes("admin@lifestrong.com.ph wrote:"));
     assert.ok(quoted.includes("> Line 1\n>\n> Line 2"));
+  });
+
+  it("builds chunked Gmail search queries deduplicating emails covered by corporate domains", () => {
+    const queries = buildChunkedGmailSearchQueries({
+      prefix: "in:inbox newer_than:14d -from:me",
+      operator: "from",
+      domains: ["lifestrong.com.ph", "commalax.ph"],
+      emails: [
+        "admin@lifestrong.com.ph",
+        "buyer@gmail.com",
+        "sales@commalax.ph",
+      ],
+      maxTermsPerChunk: 2,
+    });
+
+    assert.equal(queries.length, 2);
+    assert.equal(
+      queries[0],
+      "in:inbox newer_than:14d -from:me (from:@lifestrong.com.ph OR from:@commalax.ph)"
+    );
+    assert.equal(
+      queries[1],
+      "in:inbox newer_than:14d -from:me (from:buyer@gmail.com)"
+    );
+  });
+
+  it("executes mapWithConcurrency preserving order", async () => {
+    const out = await mapWithConcurrency([1, 2, 3, 4, 5], 2, async (n) => n * 10);
+    assert.deepEqual(out, [10, 20, 30, 40, 50]);
+  });
+
+  it("strips duplicate Thai sign-off including ด้วยความเคารพ before appending full Thai signature", () => {
+    const fullSigTh =
+      "ขอแสดงความนับถือ\nจักรพันธ์ (บอย) จินดารักษ์\nSB Interlab Co., Ltd. | Thailand\nwww.carebeau-enjoy.com";
+    const aiBodyTh =
+      "สวัสดีครับทีมงาน Lifestrong\n\nยินดีส่งตัวอย่างสินค้าให้ทดลองครับ\n\nด้วยความเคารพ,\nจักรกพันธ์";
+    const fixed = ensureFullCompanySignature(aiBodyTh, fullSigTh, "TH");
+    assert.ok(!fixed.includes("ด้วยความเคารพ"));
+    assert.ok(fixed.includes("SB Interlab Co., Ltd."));
+    assert.equal(fixed.match(/ขอแสดงความนับถือ/g)?.length, 1);
+  });
+
+  it("auto ping-pongs Sent Email <-> Replied without pulling Negotiate or Visit backward", () => {
+    assert.equal(resolveStageAfterInboundReply("PITCH_SENT"), "REPLIED");
+    assert.equal(resolveStageAfterInboundReply("HOMEWORK"), "REPLIED");
+    assert.equal(resolveStageAfterInboundReply("NEGOTIATE"), "NEGOTIATE");
+    assert.equal(resolveStageAfterInboundReply("VISIT"), "VISIT");
+
+    assert.equal(resolveStageAfterOutboundEmail("REPLIED"), "PITCH_SENT");
+    assert.equal(resolveStageAfterOutboundEmail("PITCH_SENT"), "PITCH_SENT");
+    assert.equal(resolveStageAfterOutboundEmail("NEGOTIATE"), "NEGOTIATE");
+    assert.equal(resolveStageAfterOutboundEmail("VISIT"), "VISIT");
+    assert.equal(resolveStageAfterOutboundEmail("DROPPED"), "DROPPED");
   });
 });

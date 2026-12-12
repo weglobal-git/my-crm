@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
+import { invalidateCrmExportPlanTags } from "@/lib/cache/crm-cache";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import {
   API_CACHE_TTL_MS,
@@ -443,6 +444,7 @@ export async function POST(
     if (affectedEntityIds.size > 0) {
       await recomputeExportEntityRollups(prisma, Array.from(affectedEntityIds));
     }
+    invalidateCrmExportPlanTags();
 
     return NextResponse.json({
       success: true,

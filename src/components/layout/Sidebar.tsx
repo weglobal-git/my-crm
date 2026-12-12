@@ -191,11 +191,11 @@ export function Sidebar() {
       searchable.push(productItem);
     }
 
-    // Export Plan menu visible for ADMIN or departments granted `export_plan` menu permission (e.g. Export/Sale)
+    // Radar menu visible for ADMIN or departments granted `export_plan` menu permission (e.g. Export/Sale)
     if ((isAdmin || canSee("export_plan")) && !direct.some((item) => item.key === "export_plan")) {
       const planItem: FlattenedMenuItem = {
         key: "export_plan",
-        label: "Export Plan",
+        label: "Radar",
         href: "/radar",
         iconName: "Globe",
         parentLabel: "Sales & Operations",

@@ -179,23 +179,51 @@ export const MarketCompanyTable = React.memo(function MarketCompanyTable({
           </div>
         </div>
 
-        {/* Quiet Inline Search */}
-        <div className="flex items-center gap-1 px-1 py-0.5 w-36 shrink-0">
-          <Search className="w-3 h-3 text-slate-500 shrink-0" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter..."
-            className="w-full bg-transparent text-[11px] text-slate-200 placeholder-slate-500 outline-none"
-          />
-          {searchQuery && (
+        {/* Quiet Inline Search + Country-Scoped Find Importers Button (Red Circle) */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 px-1 py-0.5 w-32 sm:w-36 shrink-0">
+            <Search className="w-3 h-3 text-slate-500 shrink-0" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter..."
+              className="w-full bg-transparent text-[11px] text-slate-200 placeholder-slate-500 outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="text-slate-500 hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+
+          {selectedCountryCode && onFindImportersAi && (
             <button
               type="button"
-              onClick={() => setSearchQuery("")}
-              className="text-slate-500 hover:text-slate-200 cursor-pointer"
+              onClick={onFindImportersAi}
+              className={`inline-flex items-center gap-1 h-6 px-2.5 rounded-full text-[11px] font-semibold transition-colors cursor-pointer shrink-0 ${
+                copiedFindPrompt
+                  ? "bg-[#C7F33C] text-black"
+                  : "bg-[#C7F33C]/12 text-[#C7F33C] hover:bg-[#C7F33C] hover:text-black"
+              }`}
+              title={`Copy AI importer discovery prompt for ${
+                selectedCountryName || getCountryDisplayName(selectedCountryCode)
+              }`}
             >
-              <X className="w-3 h-3" />
+              {copiedFindPrompt ? (
+                <Check className="w-3 h-3 shrink-0" />
+              ) : (
+                <Sparkles className="w-3 h-3 shrink-0" />
+              )}
+              <span>
+                {copiedFindPrompt
+                  ? "Copied"
+                  : `Find ${selectedCountryCode} Importers`}
+              </span>
             </button>
           )}
         </div>
@@ -268,7 +296,7 @@ export const MarketCompanyTable = React.memo(function MarketCompanyTable({
                 onClick={() => onSelectImporter(imp)}
                 onMouseEnter={() => onHoverImporter(imp.id)}
                 onMouseLeave={() => onHoverImporter(null)}
-                className={`group flex items-center justify-between gap-3 h-9 px-2 rounded-lg transition-colors cursor-pointer ${
+                className={`group flex items-center justify-between gap-3 h-9 px-2 rounded-lg transition-colors cursor-pointer [content-visibility:auto] [contain-intrinsic-size:auto_36px] ${
                   isSelected
                     ? "bg-[#C7F33C]/[0.10]"
                     : isHovered

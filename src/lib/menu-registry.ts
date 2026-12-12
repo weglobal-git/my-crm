@@ -32,7 +32,7 @@ export const MENU_REGISTRY: MenuDefinition[] = [
   { key: "contact",     label: "Account",      level: 2, parentKey: "sales_ops", iconName: "Users",           href: "/contact",    sortOrder: 2 },
   { key: "product",     label: "Product",      level: 2, parentKey: "marketing", iconName: "Package",         href: "/product",    sortOrder: 4 },
   { key: "calendar",    label: "Calendar",     level: 2, parentKey: "sales_ops", iconName: "Calendar",       href: "/calendar",   sortOrder: 5 },
-  { key: "export_plan", label: "Export Plan",  level: 2, parentKey: "sales_ops", iconName: "Globe",          href: "/radar",      sortOrder: 6 },
+  { key: "export_plan", label: "Radar",        level: 2, parentKey: "sales_ops", iconName: "Globe",          href: "/radar",      sortOrder: 6 },
 
   // User Setting Sub-Menus
   { key: "setting.profile", label: "User Profile", level: 2, parentKey: "setting", iconName: "UserCircle", href: "/profile", sortOrder: 1 },

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
+import { invalidateCrmExportPlanTags } from "@/lib/cache/crm-cache";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import {
   getAiTargetCountries,
@@ -51,10 +52,12 @@ export async function PATCH(request: Request) {
         parsed.data.enabled,
         actor.userId
       );
+      invalidateCrmExportPlanTags();
       return NextResponse.json({ ok: true, ...updated });
     }
 
     const updated = await setAiTargetCountries(prisma, parsed.data.countries, actor.userId);
+    invalidateCrmExportPlanTags();
     return NextResponse.json({ ok: true, ...updated });
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to update AI target countries";

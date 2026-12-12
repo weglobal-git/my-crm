@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
+import { invalidateCrmExportPlanTags } from "@/lib/cache/crm-cache";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import { getCountryDisplayName, normalizeCountryCode } from "@/lib/plan/constants";
 import {
@@ -193,6 +194,8 @@ export async function POST(
           : "Linked to CRM Company record",
       },
     });
+
+    invalidateCrmExportPlanTags();
 
     return NextResponse.json({
       success: true,

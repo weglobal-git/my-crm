@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { aiGateway } from "@/lib/ai/gateway";
+import { invalidateCrmExportPlanTags } from "@/lib/cache/crm-cache";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import { getResolvedExportApiSecrets } from "@/lib/plan/config";
 import { normalizeCountryCode } from "@/lib/plan/constants";
@@ -373,6 +374,7 @@ export async function POST(
 
     // Recompute baseFitScore & rollups transactionally so SALON_EQUIPMENT / HIGH fit changes apply immediately
     await recomputeExportEntityRollups(prisma, [entity.id]);
+    invalidateCrmExportPlanTags();
 
     return NextResponse.json({
       success: true,

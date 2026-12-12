@@ -1,19 +1,41 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
-import { Package, Search, Sparkles, X } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronDown,
+  Flag,
+  Globe,
+  Loader2,
+  Package,
+  Search,
+  ShoppingBag,
+  Sparkles,
+  Store,
+  X,
+} from "lucide-react";
 import type { ExportPlanSnapshot } from "@/lib/plan/plan-snapshot";
-import { getCountryDisplayName } from "@/lib/plan/constants";
+import {
+  getCountryConfig,
+  getCountryDisplayName,
+  type MarketPlatform,
+} from "@/lib/plan/constants";
 import { extractThaiBrandsFromText } from "@/lib/plan/core/brand-normalizer";
 
 type MarketListingRow = ExportPlanSnapshot["listings"][number];
 type ProductTab = "THAI" | "ALL";
+type ScanPlatformOption = Exclude<MarketPlatform, "ALL">;
 
 interface MarketThaiProductsTableProps {
   listings: MarketListingRow[];
   selectedCountryCode: string | null;
   selectedCountryName: string | null;
   isLoading: boolean;
+  isScanning?: boolean;
+  searchApiConfigured?: boolean;
+  onScanPlatform?: (
+    platform: ScanPlatformOption,
+    options?: { countryCode?: string; mode?: "category" | "thai_footprint" }
+  ) => Promise<void>;
   onOpenLinkedImporter?: (entityId: string) => void;
   onOpenCountryInsights?: (countryCode: string) => void;
 }
@@ -73,11 +95,50 @@ export const MarketThaiProductsTable = React.memo(
     selectedCountryCode,
     selectedCountryName,
     isLoading,
+    isScanning = false,
+    searchApiConfigured = false,
+    onScanPlatform,
     onOpenLinkedImporter,
     onOpenCountryInsights,
   }: MarketThaiProductsTableProps) {
     const [tab, setTab] = useState<ProductTab>("THAI");
     const [searchQuery, setSearchQuery] = useState("");
+    const [isScanMenuOpen, setIsScanMenuOpen] = useState(false);
+    const scanMenuRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+      if (!isScanMenuOpen) return;
+      const onDocClick = (e: MouseEvent) => {
+        if (
+          scanMenuRef.current &&
+          !scanMenuRef.current.contains(e.target as Node)
+        ) {
+          setIsScanMenuOpen(false);
+        }
+      };
+      document.addEventListener("mousedown", onDocClick);
+      return () => document.removeEventListener("mousedown", onDocClick);
+    }, [isScanMenuOpen]);
+
+    const countryCfg = useMemo(
+      () => (selectedCountryCode ? getCountryConfig(selectedCountryCode) : null),
+      [selectedCountryCode]
+    );
+    const defaultScanPlatform: ScanPlatformOption = countryCfg?.amazonDomain
+      ? "amazon"
+      : "local_retail";
+
+    const triggerScan = (
+      platform: ScanPlatformOption,
+      mode: "category" | "thai_footprint"
+    ) => {
+      if (!selectedCountryCode || !onScanPlatform || isScanning) return;
+      setIsScanMenuOpen(false);
+      void onScanPlatform(platform, {
+        countryCode: selectedCountryCode,
+        mode,
+      });
+    };
 
     const countryScoped = useMemo(() => {
       if (!selectedCountryCode) return listings;
@@ -160,23 +221,169 @@ export const MarketThaiProductsTable = React.memo(
             </button>
           </div>
 
-          <div className="flex items-center gap-1 px-1 py-0.5 w-36 shrink-0">
-            <Search className="w-3 h-3 text-slate-500 shrink-0" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter brand..."
-              className="w-full bg-transparent text-[11px] text-slate-200 placeholder-slate-500 outline-none"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                className="text-slate-500 hover:text-slate-200 cursor-pointer"
-              >
-                <X className="w-3 h-3" />
-              </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1 px-1 py-0.5 w-32 sm:w-36 shrink-0">
+              <Search className="w-3 h-3 text-slate-500 shrink-0" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter brand..."
+                className="w-full bg-transparent text-[11px] text-slate-200 placeholder-slate-500 outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="text-slate-500 hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+
+            {/* Country-Scoped Online Platform Product Scanner (Green Circle) */}
+            {selectedCountryCode && onScanPlatform && (
+              <div ref={scanMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  disabled={isScanning}
+                  onClick={() => setIsScanMenuOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1 h-6 px-2.5 rounded-full text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                    isScanning
+                      ? "bg-[#C7F33C]/20 text-[#C7F33C]"
+                      : "bg-[#C7F33C]/12 text-[#C7F33C] hover:bg-[#C7F33C] hover:text-black"
+                  }`}
+                  title={`Scan online retail platforms in ${
+                    selectedCountryName ||
+                    getCountryDisplayName(selectedCountryCode)
+                  }`}
+                >
+                  {isScanning ? (
+                    <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                  ) : (
+                    <Sparkles className="w-3 h-3 shrink-0" />
+                  )}
+                  <span>
+                    {isScanning
+                      ? "Scanning..."
+                      : `Scan ${selectedCountryCode} Products`}
+                  </span>
+                  {!isScanning && (
+                    <ChevronDown className="w-3 h-3 shrink-0 opacity-80" />
+                  )}
+                </button>
+
+                {isScanMenuOpen && (
+                  <div className="absolute right-0 top-7 z-30 w-64 rounded-xl border border-[#4E4F50] bg-[#1C1C1D] p-1.5 space-y-0.5 text-[11px]">
+                    <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      Scan Online Channels ({selectedCountryCode})
+                    </div>
+
+                    {!searchApiConfigured ? (
+                      <div className="px-2 py-2 text-[11px] text-slate-400 leading-relaxed">
+                        SearchAPI / SerpApi key is not configured. Open{" "}
+                        <span className="text-slate-200 font-semibold">
+                          Manage
+                        </span>{" "}
+                        in the top bar to configure API keys.
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            triggerScan(defaultScanPlatform, "thai_footprint")
+                          }
+                          className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left text-slate-200 hover:bg-[#3A3B3C] hover:text-[#C7F33C] transition-colors cursor-pointer"
+                        >
+                          <Flag className="w-3.5 h-3.5 text-[#C7F33C] shrink-0" />
+                          <div className="min-w-0">
+                            <div className="font-semibold leading-tight">
+                              Thai Brands Footprint
+                            </div>
+                            <div className="text-[10px] text-slate-400 truncate">
+                              Shopee, Watsons, Lazada &amp; local retail
+                            </div>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            triggerScan(defaultScanPlatform, "category")
+                          }
+                          className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left text-slate-200 hover:bg-[#3A3B3C] hover:text-[#C7F33C] transition-colors cursor-pointer"
+                        >
+                          <ShoppingBag className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="font-semibold leading-tight">
+                              Category Best-Sellers
+                            </div>
+                            <div className="text-[10px] text-slate-400 truncate">
+                              Local shelf prices &amp; top-selling SKUs
+                            </div>
+                          </div>
+                        </button>
+
+                        {countryCfg?.lazadaDomain && (
+                          <button
+                            type="button"
+                            onClick={() => triggerScan("lazada", "category")}
+                            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left text-slate-200 hover:bg-[#3A3B3C] hover:text-[#C7F33C] transition-colors cursor-pointer"
+                          >
+                            <Store className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            <div className="min-w-0">
+                              <div className="font-semibold leading-tight">
+                                Lazada ({countryCfg.lazadaDomain})
+                              </div>
+                              <div className="text-[10px] text-slate-400 truncate">
+                                Direct Lazada marketplace listings
+                              </div>
+                            </div>
+                          </button>
+                        )}
+
+                        {countryCfg?.amazonDomain && (
+                          <button
+                            type="button"
+                            onClick={() => triggerScan("amazon", "category")}
+                            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left text-slate-200 hover:bg-[#3A3B3C] hover:text-[#C7F33C] transition-colors cursor-pointer"
+                          >
+                            <Store className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                            <div className="min-w-0">
+                              <div className="font-semibold leading-tight">
+                                Amazon ({countryCfg.amazonDomain})
+                              </div>
+                              <div className="text-[10px] text-slate-400 truncate">
+                                Direct Amazon category listings
+                              </div>
+                            </div>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            triggerScan("google_shopping", "category")
+                          }
+                          className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-left text-slate-200 hover:bg-[#3A3B3C] hover:text-[#C7F33C] transition-colors cursor-pointer"
+                        >
+                          <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="font-semibold leading-tight">
+                              Google Shopping
+                            </div>
+                            <div className="text-[10px] text-slate-400 truncate">
+                              Broad online retail price benchmark
+                            </div>
+                          </div>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -214,7 +421,26 @@ export const MarketThaiProductsTable = React.memo(
                 </button>
               ) : (
                 selectedCountryCode &&
-                onOpenCountryInsights && (
+                (onScanPlatform && searchApiConfigured ? (
+                  <button
+                    type="button"
+                    disabled={isScanning}
+                    onClick={() =>
+                      triggerScan(
+                        defaultScanPlatform,
+                        tab === "THAI" ? "thai_footprint" : "category"
+                      )
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#C7F33C] hover:underline cursor-pointer disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>
+                      {tab === "THAI"
+                        ? "Scan Thai Brands Now"
+                        : "Scan Online Products Now"}
+                    </span>
+                  </button>
+                ) : onOpenCountryInsights ? (
                   <button
                     type="button"
                     onClick={() => onOpenCountryInsights(selectedCountryCode)}
@@ -223,7 +449,7 @@ export const MarketThaiProductsTable = React.memo(
                     <Sparkles className="w-3 h-3" />
                     <span>Scan Market Prices</span>
                   </button>
-                )
+                ) : null)
               )}
             </div>
           ) : (
@@ -248,7 +474,7 @@ export const MarketThaiProductsTable = React.memo(
                       onOpenLinkedImporter(primaryImporter.id);
                     }
                   }}
-                  className="group flex items-center justify-between gap-3 h-9 px-2 rounded-lg hover:bg-[#3A3B3C]/35 transition-colors cursor-pointer"
+                  className="group flex items-center justify-between gap-3 h-9 px-2 rounded-lg hover:bg-[#3A3B3C]/35 transition-colors cursor-pointer [content-visibility:auto] [contain-intrinsic-size:auto_36px]"
                 >
                   {/* Left: Rank/Country + Tiny Thumb + Brand + Title */}
                   <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -266,6 +492,7 @@ export const MarketThaiProductsTable = React.memo(
                         src={item.thumbnailUrl}
                         alt=""
                         loading="lazy"
+                        decoding="async"
                         className="w-5 h-5 rounded object-cover bg-[#3A3B3C] shrink-0"
                       />
                     ) : (
