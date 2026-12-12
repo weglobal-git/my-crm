@@ -4,12 +4,26 @@
  * Pure, server-only-free helper shared by `/api/plan/importers/[id]/analyze` and tests.
  * Enforces:
  * - Real executive greeting (`Hi Beatriz,`) when a named PERSON contact exists
- * - 40+ country export social proof + Carebeau 6-category portfolio link
+ * - One-stop Thai skincare & hair care factory positioning (40 years, 40+ countries)
+ * - Market-fit customization & Carebeau 6-category portfolio link
  * - Anti-cannibalization category matching (avoids pitching directly competing SKUs)
- * - USD-only pricing (NEVER Thai Baht `฿` in foreign outreach) + FTA duty + nearest sea port
- * - Plain-text B2B deliverability discipline (95–135 words, 5-second Micro-Yes CTA)
- * - Companion Day-2 WhatsApp Opener (35–55 words)
+ * - ZERO price numbers or price lists in Day-0 email / Day-2 WhatsApp
+ * - Humanized plain-text cadence (no em dashes, no AI clichés, sample-offer CTA)
  */
+
+import {
+  B2B_HUMANIZER_PROMPT_RULES,
+  humanizeGeneratedPitch,
+  humanizeOutreachText,
+} from "./pitch-humanizer";
+import {
+  assembleEmailFromBlocks,
+  DEFAULT_PITCH_BLOCKS,
+  getDefaultActiveBlockIds,
+  resolvePitchBlockTokens,
+  type PitchParagraphBlock,
+} from "./pitch-blocks";
+import type { SbPartnerDossier } from "./ai-auto-screen";
 
 export const CAREBEAU_PORTFOLIO_URL = "https://www.carebeau-enjoy.com/menu-categories/all-product";
 export const DEFAULT_THB_PER_USD = 34.5;
@@ -27,8 +41,8 @@ export const CAREBEAU_PORTFOLIO_CATEGORIES: CarebeauCategoryDef[] = [
     id: "HAIR_CARE",
     label: "Hair Care",
     highlights: "Keratin Hair Treatment, Hair Mask, Shampoo & Silky Hair Serum",
-    overlapBrandPatterns: [/\blolane\b/i, /\bkhaokho\b/i, /\bsunsilk\b/i, /\blolane\s+natura\b/i],
-    overlapKeywords: [/\bhair\s*(treatment|mask|shampoo|serum|keratin)\b/i],
+    overlapBrandPatterns: [/\blolane\b/i, /\bkhaokho\b/i, /\bsunsilk\b/i, /\blolane\s+natura\b/i, /\bhairfix\b/i, /\bsilk\s*secrets\b/i],
+    overlapKeywords: [/\bhair\s*(treatment|mask|shampoo|serum|keratin|spa)\b/i],
   },
   {
     id: "BODY_CARE",
@@ -48,7 +62,7 @@ export const CAREBEAU_PORTFOLIO_CATEGORIES: CarebeauCategoryDef[] = [
     id: "HAIR_STYLE",
     label: "Hair Style",
     highlights: "Hair Color Shampoo, Styling Gel & Salon Hair Care",
-    overlapBrandPatterns: [/\bberina\b/i, /\bcruset\b/i, /\bdcash\b/i],
+    overlapBrandPatterns: [/\bberina\b/i, /\bcruset\b/i, /\bdcash\b/i, /\bhairfix\b/i],
     overlapKeywords: [/\bhair\s*(color|dye|bleach|styling)\b/i],
   },
   {
@@ -185,9 +199,10 @@ export interface PortfolioPositioning {
 export function detectPortfolioPositioning(args: {
   carriedBrands: string[];
   researchSummary?: string | null;
+  conflictNotes?: string | null;
 }): PortfolioPositioning {
   const brandCorpus = args.carriedBrands.join(" , ");
-  const summaryCorpus = args.researchSummary || "";
+  const summaryCorpus = [args.researchSummary || "", args.conflictNotes || ""].join(" ");
 
   const overlapping: CarebeauCategoryDef[] = [];
   const nonOverlapping: CarebeauCategoryDef[] = [];
@@ -195,7 +210,7 @@ export function detectPortfolioPositioning(args: {
   for (const cat of CAREBEAU_PORTFOLIO_CATEGORIES) {
     const matchedBrand =
       cat.overlapBrandPatterns.some((rx) => rx.test(brandCorpus) || rx.test(summaryCorpus)) ||
-      cat.overlapKeywords.some((rx) => rx.test(brandCorpus));
+      cat.overlapKeywords.some((rx) => rx.test(brandCorpus) || rx.test(args.conflictNotes || ""));
     if (matchedBrand) {
       overlapping.push(cat);
     } else {
@@ -245,6 +260,87 @@ export function formatThbToUsdRange(
   return `~$${low.toFixed(2)}–$${high.toFixed(2)}/unit FOB Thailand`;
 }
 
+export interface PitchVariationAngle {
+  id: string;
+  label: string;
+  directive: string;
+}
+
+export const PITCH_VARIATION_ANGLES: readonly PitchVariationAngle[] = [
+  {
+    id: "MARGIN_DIRECT",
+    label: "Direct Factory Cost & Margin",
+    directive:
+      "Sound practical and straightforward. Emphasize buying straight from the factory (no middlemen) so they get better pricing and healthier retail margins.",
+  },
+  {
+    id: "PORTFOLIO_GROWTH",
+    label: "Friendly Category Fit",
+    directive:
+      "Sound warm and conversational. Focus on how Carebeau's Thai body and spa lines sit naturally alongside the brands they already sell in local retail.",
+  },
+  {
+    id: "LOW_RISK_TRIAL",
+    label: "Easy Trial & Samples First",
+    directive:
+      "Sound relaxed and low-pressure. Emphasize easy starting MOQs, ready-to-sell lines, and trying samples first before committing to big orders.",
+  },
+  {
+    id: "EXECUTIVE_CONCISE",
+    label: "Short & Direct Manager Note",
+    directive:
+      "Write like a busy sales manager typing a quick, crisp Gmail note. Keep every paragraph to 1-2 short, plain sentences with zero filler words.",
+  },
+];
+
+export function shortenCompanyNameForProse(companyName: string): string {
+  const cleaned = companyName
+    .trim()
+    .replace(
+      /,?\s+(?:co\.?,?\s*ltd\.?|inc\.?|incorporated|corp\.?|corporation|llc|l\.l\.c\.|ltd\.?|limited|pte\.?\s*ltd\.?|sdn\.?\s*bhd\.?|gmbh|jsc|plc)\.?$/i,
+      ""
+    )
+    .replace(/,\s*$/, "")
+    .trim();
+  return cleaned.length >= 2 ? cleaned : companyName.trim();
+}
+
+export function pickNextPitchVariationAngle(
+  previousAngleId?: string | null,
+  randomValue = Math.random()
+): PitchVariationAngle {
+  const candidates = PITCH_VARIATION_ANGLES.filter((a) => a.id !== previousAngleId);
+  const pool = candidates.length > 0 ? candidates : PITCH_VARIATION_ANGLES;
+  const idx = Math.floor(Math.max(0, Math.min(0.999999, randomValue)) * pool.length);
+  return pool[idx] ?? PITCH_VARIATION_ANGLES[0];
+}
+
+export function extractSenderDisplayName(
+  blocks?: readonly PitchParagraphBlock[] | null
+): string {
+  const list = blocks && blocks.length > 0 ? blocks : DEFAULT_PITCH_BLOCKS;
+  const introBlock =
+    list.find((b) => b.id === "sb_credibility") ??
+    list.find((b) => /\b(?:i am|i'm|my name is|this is)\s+[A-Z]/i.test(b.body));
+  if (introBlock) {
+    const match = introBlock.body.match(
+      /\b(?:I am|I'm|My name is|This is)\s+([A-Z][a-zA-Z.'-]*(?:\s+\([A-Za-z]+\))?(?:\s+[A-Z][a-zA-Z.'-]*)?)/
+    );
+    const candidate = match?.[1]?.trim();
+    if (candidate && candidate.length >= 2 && candidate.length <= 40) {
+      return candidate;
+    }
+  }
+  return "Jakkaphan";
+}
+
+export interface PreviousPitchSummary {
+  subject?: string | null;
+  aiOpener?: string | null;
+  blockParagraphs?: Record<string, string> | null;
+  variationAngleId?: string | null;
+}
+
 export interface ExportPitchContext {
   companyName: string;
   countryCode: string;
@@ -272,58 +368,182 @@ export interface ExportPitchContext {
   positioning: PortfolioPositioning;
   preferredSkuName: string | null;
   sampleSkuLinesUsd: string[];
+  partnerDossier?: SbPartnerDossier | null;
+  hasDirectBuyerEmail?: boolean;
+  selectedBlocks?: readonly PitchParagraphBlock[];
+  variationAngle?: PitchVariationAngle | null;
+  variationNonce?: string | null;
+  previousPitch?: PreviousPitchSummary | null;
+}
+
+export function buildCuratedProductCategoriesPhrase(
+  positioning: PortfolioPositioning,
+  partnerDossier?: SbPartnerDossier | null
+): string {
+  const recLabels = new Set(positioning.recommendedCategories.map((c) => c.label));
+  const picks: string[] = [];
+  if (recLabels.has("Health & Spa")) {
+    picks.push("body scrubs", "massage oils", "spa care products");
+  }
+  if (recLabels.has("Body Care")) {
+    picks.push("shower creams", "body lotions");
+  }
+  if (recLabels.has("Hair Care")) {
+    picks.push("keratin hair treatments", "shampoos");
+  }
+  if (recLabels.has("Hair Style")) {
+    picks.push("hair styling & color lines");
+  }
+  if (recLabels.has("Facial Care")) {
+    picks.push("herbal beauty soaps", "facial cleansers");
+  }
+  if (recLabels.has("Oral Care")) {
+    picks.push("herbal toothpastes");
+  }
+  if (picks.length < 3 && partnerDossier?.recommendedHeroSkus?.length) {
+    for (const sku of partnerDossier.recommendedHeroSkus) {
+      if (!/oem|custom/i.test(sku)) picks.push(sku.toLowerCase());
+    }
+  }
+  const unique = Array.from(new Set(picks)).slice(0, 5);
+  if (unique.length === 0) {
+    return "body scrubs, massage oils, shower creams, body lotions, and spa care products";
+  }
+  if (unique.length === 1) return unique[0];
+  return `${unique.slice(0, -1).join(", ")}, and ${unique[unique.length - 1]}`;
+}
+
+export function buildDutyAdvantagePhrase(ftaDutyPct: number, regSummary: string): string {
+  if (ftaDutyPct === 0) {
+    return "Form D under ASEAN ATIGA to help keep import duty low";
+  }
+  return `full export paperwork for ${regSummary} (ISO 22716 GMP and CICOT Halal)`;
 }
 
 export function buildExportPitchPrompt(ctx: ExportPitchContext): string {
+  const shortCompany = shortenCompanyNameForProse(ctx.companyName);
   const greetingRule = ctx.bestContact
-    ? `Address the email directly to "${ctx.bestContact.firstName}" (e.g., "Hi ${ctx.bestContact.firstName},") — their verified role is ${ctx.bestContact.fullName}${ctx.bestContact.jobTitle ? ` (${ctx.bestContact.jobTitle})` : ""}.`
-    : `No named individual executive is verified yet, so greet concisely as "Hi ${ctx.companyName} Team,".`;
+    ? ctx.hasDirectBuyerEmail === false
+      ? `Greeting is "Hi ${ctx.bestContact.firstName} and the ${shortCompany} team," (sending via general inbox or leadership; politely ask to be pointed to the person handling new brands / sourcing).`
+      : `Greeting is "Hi ${ctx.bestContact.firstName}," (direct buyer email).`
+    : `Greeting is "Hi ${shortCompany} team,".`;
 
-  const ftaNote =
-    ctx.ftaDutyPct === 0
-      ? "0% import duty via ASEAN ATIGA Form D"
-      : `${ctx.ftaDutyPct}% standard import duty`;
+  const dutyPhrase = buildDutyAdvantagePhrase(ctx.ftaDutyPct, ctx.regSummary);
+  const productCategories = buildCuratedProductCategoriesPhrase(
+    ctx.positioning,
+    ctx.partnerDossier
+  );
 
   const portNote = ctx.nearestPortName
     ? `${ctx.nearestPortName}${ctx.nearestPortDistanceKm !== null ? ` (~${Math.round(ctx.nearestPortDistanceKm)} km from importer)` : ""}`
     : `${ctx.countryName} main sea port`;
 
-  const partnershipModel =
-    ctx.oemFit === true && ctx.obmFit === false
-      ? "Lead with OEM / Private Label manufacturing made in Thailand (plus optional OBM Carebeau lines)"
-      : ctx.oemFit === true
-        ? "Highlight BOTH Carebeau OBM distribution AND Private Label OEM house-brand manufacturing"
-        : "Lead with Carebeau OBM distribution across non-competing categories (briefly noting OEM Private Label capability)";
+  const dossier = ctx.partnerDossier ?? null;
+  const dossierLines = dossier
+    ? [
+        `- Deep Research Retail Accounts: ${dossier.keyRetailAccounts.length > 0 ? dossier.keyRetailAccounts.join(", ") : "N/A"}`,
+        `- Deep Research Rival Conflict (${dossier.conflictRisk || "N/A"}): ${dossier.conflictNotes || "None noted"}`,
+        `- Deep Research Recommended Focus SKUs: ${dossier.recommendedHeroSkus.length > 0 ? dossier.recommendedHeroSkus.join(", ") : "N/A"}`,
+        `- Deep Research Entry Angle: ${dossier.pitchAngle || "N/A"}`,
+      ]
+    : [];
+
+  const blocksForPrompt = (
+    ctx.selectedBlocks && ctx.selectedBlocks.length > 0
+      ? ctx.selectedBlocks
+      : DEFAULT_PITCH_BLOCKS.filter((b) =>
+          getDefaultActiveBlockIds(DEFAULT_PITCH_BLOCKS, ctx.hasDirectBuyerEmail !== false).includes(b.id)
+        )
+  ).filter((b) => b.category !== "SIGNATURE");
+
+  const includeOemMode = blocksForPrompt.some(
+    (b) => b.id === "sb_oem_option" || /\b(oem|private\s+label)\b/i.test(`${b.title} ${b.body}`)
+  );
+
+  const tokenCtx = {
+    companyName: shortCompany,
+    contactName: ctx.bestContact?.firstName || `${shortCompany} team`,
+    country: ctx.countryName,
+    dutyAdvantage: dutyPhrase,
+    retailers: dossier?.keyRetailAccounts.slice(0, 2).join(" and ") || "",
+    productCategories,
+  };
+
+  const senderName = extractSenderDisplayName(ctx.selectedBlocks);
+  const variationAngle =
+    ctx.variationAngle ?? pickNextPitchVariationAngle(ctx.previousPitch?.variationAngleId);
+  const variationNonce = ctx.variationNonce || `${variationAngle.id}_${Date.now().toString(36)}`;
+
+  const blockBlueprints = blocksForPrompt.map(
+    (b) =>
+      `  - blockId="${b.id}" (${b.category} · ${b.title}) KEY POINTS: ${resolvePitchBlockTokens(b.body, tokenCtx)}`
+  );
+
+  const prevLines: string[] = [];
+  if (ctx.previousPitch) {
+    if (ctx.previousPitch.subject) {
+      prevLines.push(`  - Previous subject (DO NOT reuse): ${ctx.previousPitch.subject}`);
+    }
+    if (ctx.previousPitch.aiOpener) {
+      prevLines.push(`  - Previous opener (DO NOT reuse): ${ctx.previousPitch.aiOpener}`);
+    }
+    const prevBlocks = ctx.previousPitch.blockParagraphs ?? {};
+    for (const b of blocksForPrompt) {
+      const prevText = prevBlocks[b.id]?.trim();
+      if (prevText) {
+        const leadWords = prevText.split(/\s+/).slice(0, 14).join(" ");
+        prevLines.push(`  - Previous ${b.id} opening (use a DIFFERENT opening & structure): "${leadWords}..."`);
+      }
+    }
+  }
+
+  const modeRule = includeOemMode
+    ? `OEM BLOCK IS ENABLED: You may mention OEM / Private Label inside the OEM block while keeping Carebeau distribution clear and separate.`
+    : `STRICT OBM-ONLY MODE (CRITICAL): Our goal is selling our ready-to-sell brand Carebeau directly from our factory (no trading middlemen). Do NOT mention OEM, Private Label, or contract manufacturing anywhere in pitchEmailSubject, aiOpener, blockParagraphs, or whatsappOpener.`;
+
+  const subjectExamples = includeOemMode
+    ? `"Thai body & spa brand + private label for ${shortCompany}" or "Direct from Thailand: Carebeau & OEM for ${shortCompany}"`
+    : `"Carebeau from Thailand for ${shortCompany}", "Direct Thai body & spa brand for ${shortCompany}", or "Quick intro: Carebeau (Thailand) x ${shortCompany}"`;
 
   return [
-    `You are an elite B2B Cosmetic Export Commercial Director for SB Interlab Co., Ltd. (Thailand).`,
-    `Company credentials: 40-year direct manufacturer in Thailand, exporting to 40+ countries worldwide (brands: Carebeau, Carebeau Fantasy, Homm, Beauty Nature, Deya, Skin Love). Certified ISO 22716 GMP & CICOT Halal. Full portfolio overview: ${CAREBEAU_PORTFOLIO_URL} (6 categories: Hair Care, Body Care, Health & Spa, Hair Style, Facial Care, Oral Care).`,
+    `You are ${senderName}, Overseas Sales Manager at SB Interlab in Thailand, typing a real, plain-English Gmail message to a buyer or distributor.`,
+    `Goal: Make it feel 100% written by a real human sales manager (NOT a marketing bot). Keep it warm, direct, and easy to skim in 20 seconds (40% practical buyer value: factory pricing, no middlemen, flexible starting MOQ, Form D ATIGA | 20% why we're reaching out to ${shortCompany} | 20% 40+ years, 300+ products, 40+ countries | 20% easy reply / samples / WhatsApp).`,
+    `ACTIVE STYLE (${variationAngle.label} · seed=${variationNonce}): ${variationAngle.directive}`,
     ``,
-    `TARGET IMPORTER PROFILE:`,
-    `- Company: ${ctx.companyName} (${ctx.countryName} / ${ctx.countryCode})`,
+    `TARGET COMPANY PROFILE:`,
+    `- Company: ${ctx.companyName} (use "${shortCompany}" naturally in prose) | Market: ${ctx.countryName} (${ctx.countryCode})`,
     `- Role: ${ctx.entityRole} | Source: ${ctx.primarySource} | Verification: ${ctx.verificationStatus}`,
-    `- Decision Maker: ${ctx.bestContact ? `${ctx.bestContact.fullName} (${ctx.bestContact.jobTitle || "Leadership"})` : "Not yet identified"}`,
+    `- Contact: ${ctx.bestContact ? `${ctx.bestContact.fullName} (${ctx.bestContact.jobTitle || "Leadership"})` : "Not yet identified"}`,
     `- Known Carried Brands: ${ctx.carriedBrands.length > 0 ? ctx.carriedBrands.join(", ") : "None listed"}`,
     `- Known Thai Suppliers: ${ctx.topSuppliers.length > 0 ? ctx.topSuppliers.join(", ") : "None listed"}`,
     `- Trade Signals: Shipments/FDA SKUs=${ctx.shipmentCount ?? "N/A"}, Avg Shipment USD=${ctx.avgValuedUsd ?? "N/A"}, Total B/L USD=${ctx.totalBlValueUsd && ctx.totalBlValueUsd > 0 ? ctx.totalBlValueUsd : "N/A"}`,
     `- Verified Research Context: ${ctx.researchSummary || "N/A"}`,
+    ...dossierLines,
     `- Nearest Sea Port: ${portNote}`,
-    `- Import Duty & Regulation: ${ftaNote} | ${ctx.regSummary}`,
-    `- Market Shelf Benchmark: ${ctx.medianShelfLocalLabel || "N/A"}`,
-    `- Reference FOB Range (USD): ${ctx.fobUsdRangeLabel || "~$1.10–$2.40/unit FOB Thailand"}`,
-    `- Reference SB Interlab Catalog SKUs (USD): ${ctx.sampleSkuLinesUsd.slice(0, 8).join(" ; ") || "Carebeau Keratin Hair Treatment, Vitamin E Body Cream, Goat Milk Shower Cream"}`,
+    `- Duty & Reg Advantage: ${dutyPhrase} | ${ctx.regSummary}`,
+    `- Focus Product Lines (4-5 items): ${productCategories}`,
+    `- Reference SB Interlab Catalog SKUs (pick ONLY non-competing Carebeau OBM SKUs for recommendedCarebeauSkus; DO NOT quote prices): ${ctx.sampleSkuLinesUsd.slice(0, 8).join(" ; ") || "Carebeau Body Massage Oil, Carebeau Spa Salt Scrub, Carebeau Goat Milk Shower Cream"}`,
     ...(ctx.preferredSkuName ? [`- Optional Selected SKU Context: ${ctx.preferredSkuName}`] : []),
     ``,
-    `STRATEGIC POSITIONING RULES (MANDATORY):`,
+    `WRITING RULES (MANDATORY):`,
     `1. ${greetingRule}`,
-    `2. ANTI-CANNIBALIZATION: ${ctx.positioning.avoidCannibalizingNote}`,
-    `3. PARTNERSHIP ANGLE: ${partnershipModel}.`,
-    `4. SOCIAL PROOF & PORTFOLIO: Explicitly state that SB Interlab exports to 40+ countries worldwide and is actively selecting distribution/OEM partners in ${ctx.countryName}. Present 1–2 non-competing Carebeau portfolio categories rather than hard-pushing a single SKU, and include ONE clean link to ${CAREBEAU_PORTFOLIO_URL} so they can browse our full 6-category range.`,
-    `5. CURRENCY RULE (CRITICAL): NEVER mention Thai Baht ("฿" or "THB") anywhere in pitchEmailSubject, pitchMessage, or whatsappOpener. Quote prices ONLY in USD (or local ${ctx.currency} shelf context).`,
-    `6. PLAIN-TEXT DELIVERABILITY FORMAT: Write pitchMessage as a sharp, natural, 1-to-1 executive plain-text email (95–135 words max). Avoid cheesy factory clichés ("manufacturing excellence", "exceptional margins", "perfect fit to complement"). Include 3 concise dash bullets covering: (a) USD FOB range + ${ftaNote} + shipping to ${portNote}, (b) Ready regulatory/export dossier (${ctx.regSummary}, ISO 22716 GMP, CICOT Halal), (c) Mixed-SKU low-risk trial across categories (OBM & OEM).`,
-    `7. MICRO-YES CTA: End pitchMessage with an effortless 5-second reply CTA (e.g., 'Reply "CATALOG" and I will send our 1-page ${ctx.countryName} Export Partner Kit & USD FOB price list — no call needed.').`,
-    `8. WHATSAPP OPENER: Write whatsappOpener as a friendly 2–3 line Day-2 WhatsApp follow-up (35–55 words max) addressed to ${ctx.bestContact ? ctx.bestContact.firstName : ctx.companyName} referencing the email, our 40+ country export portfolio, and offering to drop the 1-page USD Export Partner Kit directly on WhatsApp.`,
-    `9. LANGUAGE: Return ALL fields (profileSummary, positioningAngle, recommendedCategories, recommendedCarebeauSkus, pitchEmailSubject, pitchMessage, whatsappOpener, nextSteps) in crisp, executive ENGLISH.`,
+    `2. ${modeRule}`,
+    `3. STRICT SENDER NAME & FACT LOCK: Always introduce yourself as "${senderName}" (NEVER swap in another name or nickname). Keep every fact and number from the user's blocks intact.`,
+    `4. HUMAN SUBJECT LINE: Short, natural subject naming ${shortCompany} (e.g., ${subjectExamples}). No hype or corporate fluff.`,
+    `5. NO FALSE OVERLAP CLAIMS: ${ctx.positioning.avoidCannibalizingNote} Focus on ${productCategories} as a good addition alongside their current lineup. NEVER claim "without any product overlap".`,
+    `6. AI OPENER (aiOpener): 1-2 short, natural sentences (18-32 words) starting with "I saw..." / "I noticed..." / "Since ${shortCompany}..." about their real retail presence in ${ctx.countryName} and why Carebeau could fit nicely. Do NOT start with a gerund ("Expanding...") and do NOT introduce ${senderName}/SB Interlab here.`,
+    `7. NATURAL HUMAN PARAGRAPHS (blockParagraphs): Rewrite each block below in plain, conversational human English (1-2 short sentences per block, using contractions like I'm/we're/that's, starting with I/We/Because/If/Happy to — NEVER gerund openers or stiff corporate jargon). Keep 100% of the facts and exact sender name "${senderName}". ZERO unit price numbers and ZERO URLs inside body blocks (www.carebeau-enjoy.com stays in signature only):`,
+    ...blockBlueprints,
+    ...(prevLines.length > 0
+      ? [
+          `8. ANTI-REPEAT GUARD (MANDATORY): Write fresh sentences with different openings from the previous draft below:`,
+          ...prevLines,
+        ]
+      : []),
+    `9. WHATSAPP OPENER: Friendly, casual 2-line Day-2 WhatsApp message (25-45 words) from ${senderName} at SB Interlab Thailand to ${ctx.bestContact ? ctx.bestContact.firstName : shortCompany}, checking in on the email and offering a short list of Carebeau items, rough pricing, MOQs, or samples. Respect Rule 2 and ZERO numeric prices.`,
+    `10. BILINGUAL OUTPUT (MANDATORY - EN + TH): Return ALL English fields (recommendedCategories, recommendedCarebeauSkus, pitchEmailSubject, aiOpener, blockParagraphs, whatsappOpener) in plain, human Gmail ENGLISH, AND ALSO return natural conversational THAI (like a real Thai Export Manager talking to a colleague) in pitchEmailSubjectTh, aiOpenerTh, blockParagraphsTh (same blockIds), and whatsappOpenerTh.`,
+    ``,
+    B2B_HUMANIZER_PROMPT_RULES,
   ].join("\n");
 }
 
@@ -334,72 +554,173 @@ export interface GeneratedExportPitch {
   recommendedCategories: string[];
   recommendedCarebeauSkus: string[];
   pitchEmailSubject: string;
+  pitchEmailSubjectTh: string;
+  aiOpener: string;
+  aiOpenerTh: string;
+  blockParagraphs?: Record<string, string>;
+  blockParagraphsTh?: Record<string, string>;
   pitchMessage: string;
+  pitchMessageTh: string;
   whatsappOpener: string;
+  whatsappOpenerTh: string;
   nextSteps: string[];
+}
+
+export function formatPitchGreeting(
+  firstName: string | null,
+  companyName: string,
+  hasDirectBuyerEmail: boolean,
+  language: "EN" | "TH" = "EN"
+): string {
+  if (language === "TH") {
+    if (firstName) {
+      return !hasDirectBuyerEmail
+        ? `สวัสดีคุณ ${firstName} และทีมงาน ${companyName} ครับ`
+        : `สวัสดีคุณ ${firstName} ครับ`;
+    }
+    return `สวัสดีทีมงาน ${companyName} ครับ`;
+  }
+  if (firstName) {
+    return !hasDirectBuyerEmail
+      ? `Hi ${firstName} and the ${companyName} team,`
+      : `Hi ${firstName},`;
+  }
+  return `Hi ${companyName} team,`;
+}
+
+export function buildPitchGreeting(
+  ctx: ExportPitchContext,
+  language: "EN" | "TH" = "EN"
+): string {
+  return formatPitchGreeting(
+    ctx.bestContact?.firstName ?? null,
+    ctx.companyName,
+    ctx.hasDirectBuyerEmail !== false,
+    language
+  );
+}
+
+export function buildDefaultPitchSubject(
+  companyName: string,
+  language: "EN" | "TH" = "EN"
+): string {
+  if (language === "TH") {
+    return `โอกาสจัดจำหน่ายแบรนด์ความงามจากโรงงานไทยโดยตรงสำหรับ ${companyName}`;
+  }
+  return `Factory-Direct Thai Beauty Brand Opportunity for ${companyName}`;
+}
+
+export function buildDutyAdvantagePhraseTh(ftaDutyPct: number, regSummary: string): string {
+  if (ftaDutyPct === 0) {
+    return "สิทธิ Form D ภายใต้ ASEAN ATIGA ช่วยลดต้นทุนภาษีนำเข้าได้";
+  }
+  return `เอกสารส่งออกครบตามข้อกำหนด ${regSummary} (ISO 22716 GMP และ CICOT Halal)`;
 }
 
 export function buildFallbackExportPitch(
   ctx: ExportPitchContext,
-  baseFitScore = 78
+  baseFitScore = 78,
+  customBlocks?: readonly PitchParagraphBlock[]
 ): GeneratedExportPitch {
   const topCats = ctx.positioning.recommendedCategories.slice(0, 2);
-  const catNames = topCats.map((c) => c.label);
-  const catPhrase =
-    topCats.length >= 2
-      ? `${topCats[0].label} (${topCats[0].highlights.split(",")[0].trim()}) and ${topCats[1].label}`
-      : `${topCats[0]?.label || "Hair Care & Body Care"}`;
-  const greeting = ctx.bestContact
-    ? `Hi ${ctx.bestContact.firstName},`
-    : `Hi ${ctx.companyName} Team,`;
-  const firstRef =
-    ctx.carriedBrands.length > 0
-      ? `Noticed your strong distribution footprint in ${ctx.countryName} with brands like ${ctx.carriedBrands.slice(0, 2).join(" & ")}.`
-      : `Noticed ${ctx.companyName}'s strong beauty and personal care presence in ${ctx.countryName}.`;
-  const ftaBullet =
-    ctx.ftaDutyPct === 0
-      ? `0% import duty via ATIGA Form D into ${ctx.nearestPortName || ctx.countryName}`
-      : `Direct container & LCL consolidation into ${ctx.nearestPortName || ctx.countryName}`;
-  const fobText = ctx.fobUsdRangeLabel || "~$1.15–$2.30/unit FOB Thailand";
+  const shortCompany = shortenCompanyNameForProse(ctx.companyName);
+  const greeting = buildPitchGreeting(ctx, "EN");
+  const greetingTh = buildPitchGreeting(ctx, "TH");
+  const retailers = ctx.partnerDossier?.keyRetailAccounts.slice(0, 2).join(" and ") || "";
+  const productCategories = buildCuratedProductCategoriesPhrase(
+    ctx.positioning,
+    ctx.partnerDossier
+  );
+  const dutyAdvantage = buildDutyAdvantagePhrase(ctx.ftaDutyPct, ctx.regSummary);
+  const dutyAdvantageTh = buildDutyAdvantagePhraseTh(ctx.ftaDutyPct, ctx.regSummary);
 
-  const pitchEmailSubject = `Expanding our 40-country Thai personal care range in ${ctx.countryName} (${catNames.join(" / ") || "OBM & OEM"})`;
-  const pitchMessage = [
+  const aiOpener = humanizeOutreachText(
+    retailers
+      ? `I saw ${shortCompany} works with ${retailers} in ${ctx.countryName}, so I wanted to reach out about adding our Thai body and spa care line alongside your current brands.`
+      : `I saw ${shortCompany} distributes personal care brands in ${ctx.countryName}, so I wanted to reach out about adding our Thai body and spa care line to your range.`
+  );
+  const aiOpenerTh = retailers
+    ? `เห็นว่าทาง ${shortCompany} ทำตลาดใน ${retailers} ที่ ${ctx.countryName} อยู่แล้ว เลยอยากทักมาแนะนำแบรนด์ดูแลผิวกายและสปาจากโรงงานไทย เผื่อเป็นอีกตัวเลือกเสริมพอร์ตครับ`
+    : `เห็นว่าทาง ${shortCompany} จัดจำหน่ายสินค้าความงามใน ${ctx.countryName} อยู่แล้ว เลยอยากทักมาแนะนำแบรนด์ดูแลผิวกายและสปาจากโรงงานไทย เผื่อเป็นอีกตัวเลือกเสริมพอร์ตครับ`;
+
+  const blocks = customBlocks && customBlocks.length > 0 ? customBlocks : DEFAULT_PITCH_BLOCKS;
+  const hasDirectEmail = ctx.hasDirectBuyerEmail !== false;
+  const activeBlockIds = getDefaultActiveBlockIds(blocks, hasDirectEmail);
+
+  const pitchEmailSubject = buildDefaultPitchSubject(shortCompany, "EN");
+  const pitchEmailSubjectTh = buildDefaultPitchSubject(shortCompany, "TH");
+  const pitchMessage = assembleEmailFromBlocks({
     greeting,
-    ``,
-    `${firstRef} We are SB Interlab (Thailand) — a 40-year direct cosmetic manufacturer exporting Carebeau to 40+ countries worldwide, now selecting expansion partners in ${ctx.countryName}.`,
-    ``,
-    `To avoid overlapping with your existing flagship lines, we'd love to share our non-competing ${catPhrase} portfolio (plus Private Label OEM options). Full 6-category range: ${CAREBEAU_PORTFOLIO_URL}`,
-    ``,
-    `- Pricing & logistics: ${fobText} with ${ftaBullet}`,
-    `- Compliance ready: ISO 22716 GMP, CICOT Halal & export registration dossier aligned with ${ctx.regSummary}`,
-    `- Low-risk launch: Mixed-SKU trial orders across Hair, Body, Facial & Spa lines`,
-    ``,
-    `Reply "CATALOG" and I'll send our 1-page ${ctx.countryName} Export Partner Kit & USD FOB overview — no call needed.`,
-    ``,
-    `Best regards,`,
-    `Export Team | SB Interlab Co., Ltd. (Thailand)`,
-  ].join("\n");
+    aiOpener,
+    includeAiOpener: true,
+    blocks,
+    activeBlockIds,
+    language: "EN",
+    tokenContext: {
+      companyName: shortCompany,
+      contactName: ctx.bestContact?.firstName || `${shortCompany} team`,
+      country: ctx.countryName,
+      dutyAdvantage,
+      retailers,
+      productCategories,
+    },
+  });
+  const pitchMessageTh = assembleEmailFromBlocks({
+    greeting: greetingTh,
+    aiOpener: aiOpenerTh,
+    includeAiOpener: true,
+    blocks,
+    activeBlockIds,
+    language: "TH",
+    tokenContext: {
+      companyName: shortCompany,
+      contactName: ctx.bestContact?.firstName || `ทีมงาน ${shortCompany}`,
+      country: ctx.countryName,
+      dutyAdvantage: dutyAdvantageTh,
+      retailers,
+      productCategories,
+    },
+  });
 
+  const senderName = extractSenderDisplayName(blocks);
   const whatsappOpener = [
-    `${greeting} I just sent a brief email regarding SB Interlab (Thailand) — we export Carebeau personal care to 40+ countries and are expanding in ${ctx.countryName} across ${catNames.join(" & ") || "Hair & Body Care"} (OBM/OEM, non-competing with your current lines).`,
-    `Happy to share our 1-page USD FOB Export Partner Kit right here on WhatsApp if that's easier?`,
+    `${greeting} I'm ${senderName} from SB Interlab in Thailand, just checking in on my email about distributing Carebeau with ${shortCompany}.`,
+    `Happy to send over a short Carebeau product list, rough factory prices, MOQ details, or samples whenever you have a minute.`,
+  ].join("\n");
+  const whatsappOpenerTh = [
+    `${greetingTh} ผม${senderName === "Jakkaphan" ? "จักรพันธ์" : senderName} จาก SB Interlab ที่ไทยครับ ทักมาตามอีเมลที่ส่งไปเรื่องแบรนด์ Carebeau สำหรับ ${shortCompany}`,
+    `ถ้าสะดวกผมส่งรายการสินค้า ราคาโรงงานเบื้องต้น MOQ หรือตัวอย่างสินค้าให้ลองดูได้เลยนะครับ`,
   ].join("\n");
 
-  return {
+  const preferredHeroSkus =
+    ctx.partnerDossier && ctx.partnerDossier.recommendedHeroSkus.length > 0
+      ? ctx.partnerDossier.recommendedHeroSkus
+          .filter((s) => !/\b(oem|odm|custom)\b/i.test(s))
+          .slice(0, 3)
+      : ctx.sampleSkuLinesUsd
+          .slice(0, 3)
+          .map((s) => s.replace(/\s*\([^)]*\$\d[^)]*\)/g, "").trim());
+
+  return humanizeGeneratedPitch({
     fitScore: Math.max(40, Math.min(98, baseFitScore)),
-    profileSummary: `${ctx.companyName} (${ctx.countryName}) — ${ctx.entityRole.replace(/_/g, " ").toLowerCase()} active via ${ctx.primarySource}${ctx.carriedBrands.length > 0 ? `, carrying ${ctx.carriedBrands.slice(0, 3).join(", ")}` : ""}.`,
+    profileSummary: `${ctx.companyName} (${ctx.countryName}) - ${ctx.entityRole.replace(/_/g, " ").toLowerCase()} active via ${ctx.primarySource}${ctx.carriedBrands.length > 0 ? `, carrying ${ctx.carriedBrands.slice(0, 3).join(", ")}` : ""}.`,
     positioningAngle: ctx.positioning.avoidCannibalizingNote,
-    recommendedCategories: topCats.map((c) => `${c.label} — ${c.highlights}`),
-    recommendedCarebeauSkus: ctx.sampleSkuLinesUsd.slice(0, 3),
+    recommendedCategories: topCats.map((c) => `${c.label}: ${c.highlights}`),
+    recommendedCarebeauSkus: preferredHeroSkus,
     pitchEmailSubject,
+    pitchEmailSubjectTh,
+    aiOpener,
+    aiOpenerTh,
     pitchMessage,
+    pitchMessageTh,
     whatsappOpener,
+    whatsappOpenerTh,
     nextSteps: [
       ctx.bestContact?.email
-        ? `Send plain-text email to ${ctx.bestContact.fullName} (${ctx.bestContact.email})`
-        : "Enrich decision-maker email via Hunter / Apollo before sending Day-0 email",
-      `Send Day-2 WhatsApp follow-up and prepare 1-page ${ctx.countryName} USD Export Partner Kit`,
-      `Save to CRM Pipeline to track 14-day outreach cadence`,
+        ? `Send commercial email to ${ctx.bestContact.fullName} (${ctx.bestContact.email}) with tailored 4-6 SKU selection`
+        : "Route via general inbox to Business Development / Brand Sourcing Manager",
+      `Prepare 1-2 page Product Opportunity Sheet (photos, sizes, MOQ, EXW) for ${ctx.companyName}`,
+      `Follow up via WhatsApp / Viber after 2 business days and track replies on /plan`,
     ],
-  };
+  });
 }

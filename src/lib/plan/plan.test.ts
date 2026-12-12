@@ -6,7 +6,6 @@ import { decryptPlanSecret, encryptPlanSecret, maskSecretKey } from "./config";
 import {
   buildExportPitchPrompt,
   buildFallbackExportPitch,
-  CAREBEAU_PORTFOLIO_URL,
   detectPortfolioPositioning,
   extractCleanFirstName,
   formatThbToUsdRange,
@@ -15,7 +14,7 @@ import {
 import { computeComtradeMarketShare, getUnM49Code } from "./comtrade-client";
 import { heuristicQualifyImporter } from "./importer-qualifier";
 import { classifyGooglePlaceNoiseReason } from "./country-enrichment-runner";
-import { isPlanAdminRole } from "./auth";
+import { hasPlanWorkspaceAccess, isPlanAdminRole } from "./auth";
 import { inferMarketHsForProduct, matchesHsFilter, normalizeCountryCode, normalizeHs6 } from "./constants";
 import { cleanTradeOrbitHsCode, parseTradeOrbitCsvToMocRecords } from "./moc-client";
 import {
@@ -49,12 +48,18 @@ import {
   resolveListingBrandAndNormalized,
 } from "./searchapi-client";
 
-test("plan auth: strictly allows only ADMIN role", () => {
+test("plan auth: allows ADMIN and departments granted export_plan menu permission", () => {
   assert.equal(isPlanAdminRole("ADMIN"), true);
   assert.equal(isPlanAdminRole("MANAGEMENT"), false);
   assert.equal(isPlanAdminRole("GENERAL"), false);
   assert.equal(isPlanAdminRole(null), false);
   assert.equal(isPlanAdminRole(undefined), false);
+
+  assert.equal(hasPlanWorkspaceAccess({ role: "ADMIN", hasExportPlanPermission: false }), true);
+  assert.equal(hasPlanWorkspaceAccess({ role: "MANAGEMENT", hasExportPlanPermission: true }), true);
+  assert.equal(hasPlanWorkspaceAccess({ role: "GENERAL", hasExportPlanPermission: true }), true);
+  assert.equal(hasPlanWorkspaceAccess({ role: "GENERAL", hasExportPlanPermission: false }), false);
+  assert.equal(hasPlanWorkspaceAccess({ role: null, hasExportPlanPermission: true }), false);
 });
 
 test("plan constants: normalizes Thai, formal MOC, and ISO-2 country labels", () => {
@@ -753,18 +758,56 @@ test("Hybrid Importer-First Pitch Builder: personalizes executive greeting, avoi
   const prompt = buildExportPitchPrompt(ctx);
   assert.ok(prompt.includes("Hi Beatriz,"));
   assert.ok(prompt.includes("40+ countries"));
-  assert.ok(prompt.includes(CAREBEAU_PORTFOLIO_URL));
+  assert.ok(prompt.includes("300+ products"));
+  assert.ok(prompt.includes("www.carebeau-enjoy.com"));
   assert.ok(prompt.includes("Port of Manila"));
-  assert.ok(prompt.includes("NEVER mention Thai Baht"));
+  assert.ok(prompt.includes("ZERO UNIT PRICE NUMBERS"));
+  assert.ok(prompt.includes("STRICT OBM-ONLY MODE"));
+  assert.ok(prompt.includes("BILINGUAL OUTPUT"));
+  assert.ok(prompt.includes("STRICT SENDER NAME & FACT LOCK"));
+  assert.ok(prompt.includes('Always introduce yourself as "Jakkaphan"'));
+  assert.ok(prompt.includes("factory-direct pricing"));
+
+  const promptWithRepeat = buildExportPitchPrompt({
+    ...ctx,
+    previousPitch: {
+      subject: "Old Subject",
+      aiOpener: "Old opener text",
+      variationAngleId: "MARGIN_DIRECT",
+    },
+  });
+  assert.ok(promptWithRepeat.includes("ANTI-REPEAT GUARD"));
+  assert.ok(promptWithRepeat.includes("Old Subject"));
+  assert.ok(prompt.includes("MOQ"));
+  assert.ok(prompt.includes("samples"));
 
   const fallback = buildFallbackExportPitch(ctx, 85);
+  assert.ok(fallback.pitchEmailSubject.includes("Vanity Connections"));
+  assert.equal(/private label/i.test(fallback.pitchEmailSubject), false);
   assert.ok(fallback.pitchMessage.startsWith("Hi Beatriz,"));
-  assert.ok(fallback.pitchMessage.includes("40+ countries"));
-  assert.ok(fallback.pitchMessage.includes(CAREBEAU_PORTFOLIO_URL));
-  assert.ok(fallback.pitchMessage.includes("ATIGA Form D"));
+  assert.ok(fallback.pitchMessage.includes("over 40 countries"));
+  assert.ok(fallback.pitchMessage.includes("more than 300 products"));
+  assert.ok(fallback.pitchMessage.includes("no trading middlemen"));
+  assert.ok(fallback.pitchMessage.includes("www.carebeau-enjoy.com"));
+  assert.ok(fallback.pitchMessage.includes("Form D under ASEAN ATIGA"));
+  assert.ok(fallback.pitchMessage.includes("Jakkaphan (Boy) Jindarug"));
+  assert.ok(fallback.aiOpener.length > 20);
+  assert.ok(/factory-direct pricing/i.test(fallback.pitchMessage));
+  assert.equal(/\b(OEM|Private Label)\b/i.test(fallback.pitchMessage), false);
+  assert.ok(/MOQ details/i.test(fallback.pitchMessage));
+  assert.ok(/samples/i.test(fallback.pitchMessage));
   assert.equal(fallback.pitchMessage.includes("฿"), false);
   assert.equal(fallback.whatsappOpener.includes("฿"), false);
+  assert.equal(/\$\d/.test(fallback.pitchMessage), false, "No unit price numbers in Day-0 email");
+  assert.equal(/\$\d/.test(fallback.whatsappOpener), false, "No unit price numbers in WhatsApp");
+  assert.equal(/[—–]/.test(fallback.pitchMessage), false, "No em/en dashes in humanized email");
+  assert.equal(/without any product overlap/i.test(fallback.pitchMessage), false);
   assert.ok(fallback.whatsappOpener.startsWith("Hi Beatriz,"));
+  assert.ok(fallback.pitchEmailSubjectTh.includes("Vanity Connections"));
+  assert.ok(fallback.aiOpenerTh.includes("Vanity Connections"));
+  assert.ok(fallback.pitchMessageTh.startsWith("สวัสดีคุณ Beatriz ครับ"));
+  assert.ok(fallback.pitchMessageTh.includes("ไม่ผ่านตัวกลาง"));
+  assert.ok(fallback.whatsappOpenerTh.startsWith("สวัสดีคุณ Beatriz ครับ"));
 });
 
 test("B2B Qualifier & Noise Filter: no-website retail shops downgrade to UNCLEAR/LOW while real wholesalers/corps stay MEDIUM", () => {

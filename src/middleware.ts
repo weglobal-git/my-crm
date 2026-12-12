@@ -6,13 +6,13 @@ export default withAuth(
     const { token } = req.nextauth;
     const path = req.nextUrl.pathname;
     
-    // Protect /system and /plan - only ADMIN
-    if ((path.startsWith("/system") || path.startsWith("/plan")) && token?.role !== "ADMIN") {
+    // Protect /system - only ADMIN
+    if (path.startsWith("/system") && token?.role !== "ADMIN") {
        return NextResponse.redirect(new URL("/", req.url));
     }
     
-    // Protect CRM pages - require ADMIN OR a valid department
-    const isCrmPage = path.startsWith("/pipeline") || path.startsWith("/quotations") || path.startsWith("/contact") || path.startsWith("/customers") || path.startsWith("/product") || path.startsWith("/sale") || path.startsWith("/marketing") || path.startsWith("/maintenance") || path.startsWith("/calendar");
+    // Protect CRM pages (including /radar and legacy /plan) - require ADMIN OR a valid department
+    const isCrmPage = path.startsWith("/pipeline") || path.startsWith("/quotations") || path.startsWith("/contact") || path.startsWith("/customers") || path.startsWith("/product") || path.startsWith("/sale") || path.startsWith("/marketing") || path.startsWith("/maintenance") || path.startsWith("/calendar") || path.startsWith("/radar") || path.startsWith("/plan");
     if (isCrmPage) {
        const departments = token?.departments as string[] | undefined;
        if (token?.role !== "ADMIN" && (!departments || departments.length === 0)) {

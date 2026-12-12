@@ -18,6 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
+import { evaluateAutomatedAiScreening } from "../src/lib/plan/core/ai-auto-screen";
 import {
   API_CACHE_TTL_MS,
   BRAND_ALIAS_MAP,
@@ -1736,11 +1737,9 @@ export interface AutoApproveDecision {
 }
 
 /**
- * Tiered Auto-Publish Gate (Exception-Only AI Review Queue):
- * Auto-approves strictly verified 1st-party official website evidence so Sales
- * never hits a manual review bottleneck, while routing 3rd-party / stale /
- * lower-confidence findings into `PENDING_REVIEW` for human verification.
- * Note: Entity `verificationStatus` remains `UNVERIFIED_AI` (never `HUMAN_VERIFIED`).
+ * Zero-Human Automated Screening Gate:
+ * Deterministically classifies every verified AI finding as APPROVED (auto-published)
+ * or REJECTED (auto-dropped) with zero human review queue.
  */
 export function evaluateFirstPartyAutoApprove(args: {
   jobType: AgentJobType;
@@ -1751,30 +1750,10 @@ export function evaluateFirstPartyAutoApprove(args: {
   effectiveConfidence: number;
   countryMismatchCount: number;
   verifiedCitationsCount: number;
+  isLowFitNonTarget?: boolean;
 }): AutoApproveDecision {
-  if (args.verifiedCitationsCount < 1) {
-    return { autoApprove: false, reason: "NO_VERIFIED_CITATIONS" };
-  }
-  if (args.countryMismatchCount > 0) {
-    return { autoApprove: false, reason: "COUNTRY_MISMATCH_SIGNAL" };
-  }
-  if (args.staleEvidence) {
-    return { autoApprove: false, reason: "STALE_EVIDENCE_OVER_24M" };
-  }
-  if (!args.hasFirstPartyCitation) {
-    return { autoApprove: false, reason: "THIRD_PARTY_ONLY_CITATION" };
-  }
-  if (args.effectiveConfidence < 70) {
-    return { autoApprove: false, reason: "LOW_CONFIDENCE_BELOW_70" };
-  }
-  if (
-    args.jobType === "brand_importer_discovery" &&
-    args.requiresBrandMention &&
-    !args.hasFirstPartyBrandMention
-  ) {
-    return { autoApprove: false, reason: "BRAND_NOT_ON_FIRST_PARTY_SITE" };
-  }
-  return { autoApprove: true, reason: "FIRST_PARTY_VERIFIED_LIVE_HTTP" };
+  const res = evaluateAutomatedAiScreening(args);
+  return { autoApprove: res.autoApprove, reason: res.reason };
 }
 
 function pickPrimaryRejectionReason(reasons: Array<string | undefined>): string {
@@ -1812,7 +1791,7 @@ export async function ingestResearchPayload(
 
   const outcomes: IngestItemOutcome[] = [];
   let autoApproved = 0;
-  let acceptedQuarantined = 0;
+  const acceptedQuarantined = 0;
   let rejected = 0;
   let empty = 0;
   let idempotentDuplicates = 0;
@@ -2484,8 +2463,50 @@ export async function ingestResearchPayload(
       effectiveConfidence,
       countryMismatchCount: countryMismatchReasons.length,
       verifiedCitationsCount: verifiedCitations.length,
+      isLowFitNonTarget:
+        item.factoryFit === "LOW" && item.obmFit === false && item.oemFit === false,
     });
-    const targetReviewStatus = autoApproveDecision.autoApprove ? "APPROVED" : "PENDING_REVIEW";
+    const targetReviewStatus = autoApproveDecision.autoApprove ? "APPROVED" : "REJECTED";
+
+    // Zero-Human Automated Screening: auto-reject low-confidence / stale / uncorroborated / low-fit findings immediately
+    if (!autoApproveDecision.autoApprove) {
+      const autoRejectLease = await completeItemLease(prisma, {
+        cacheEntryId: item.cacheEntryId,
+        lockToken: item.lockToken,
+        status: "PERMANENT_ERROR",
+        expiresAt: new Date(now.getTime() + API_CACHE_TTL_MS.REJECTED),
+        recordsReturned: 0,
+        errorCode: autoApproveDecision.reason,
+        summary: { autoRejected: true, reason: autoApproveDecision.reason, effectiveConfidence, staleEvidence },
+        latencyMs: getLatencyMs(),
+        creditsCharged: 0,
+        estimatedCostUsd: 0,
+      });
+      if (!autoRejectLease.updated || autoRejectLease.lockLost) {
+        lockLost += 1;
+        outcomes.push({ itemKey: item.itemKey, outcome: "LOCK_LOST", verifiedCitationsCount: verifiedCitations.length, rejectedContactsCount: 0 });
+        continue;
+      }
+      await clearPriorityQueueIfQueued(API_CACHE_TTL_MS.REJECTED);
+      const rejectArt = await prisma.exportResearchArtifact.create({
+        data: {
+          entityId: existingEntity?.id ?? null, countryCode, hsCode: item.hsCode ?? null, brandQuery: item.brandQuery ?? null,
+          researchType, sourceChannel: "LOCAL_ANTIGRAVITY_CRON", agentRunId, promptOrQuery, summaryTh: item.summaryTh,
+          structuredFindingsJson: { ...rawFindings, staleEvidence, effectiveConfidence, autoRejected: true, autoRejectReason: autoApproveDecision.reason } as Prisma.InputJsonValue,
+          citationsJson: verifiedCitations.map((c) => ({ url: c.finalUrl, rootDomain: c.rootDomain, title: c.title ?? null, publishedDate: c.publishedDate?.toISOString().slice(0, 10) ?? null })) as Prisma.InputJsonValue,
+          evidencePublishedAt, reviewStatus: "REJECTED", reviewedAt: now, rejectionReason: autoApproveDecision.reason,
+          modelUsed: payload.modelUsed, costUsd: 0, usageLogId: autoRejectLease.usageLogId,
+        },
+        select: { id: true },
+      });
+      rejected += 1;
+      outcomes.push({
+        itemKey: item.itemKey, outcome: "REJECTED", artifactId: rejectArt.id, entityId: existingEntity?.id ?? null,
+        autoApproved: false, autoApproveReason: autoApproveDecision.reason, rejectionReason: autoApproveDecision.reason,
+        confidenceScore: effectiveConfidence, staleEvidence, verifiedCitationsCount: verifiedCitations.length, rejectedContactsCount: 0,
+      });
+      continue;
+    }
 
     // Strict email gate (non-free + exact match to non-null effectiveRootDomain)
     let safeGeneralEmail: string | undefined;
@@ -2964,37 +2985,20 @@ export async function ingestResearchPayload(
 
     await recomputeExportEntityRollups(prisma, [finalEntityId], { now });
 
-    if (autoApproveDecision.autoApprove) {
-      autoApproved += 1;
-      outcomes.push({
-        itemKey: item.itemKey,
-        outcome: "AUTO_APPROVED_FIRST_PARTY",
-        artifactId: artifact.id,
-        entityId: finalEntityId,
-        brandLinkId,
-        autoApproved: true,
-        autoApproveReason: autoApproveDecision.reason,
-        confidenceScore: effectiveConfidence,
-        staleEvidence,
-        verifiedCitationsCount: verifiedCitations.length,
-        rejectedContactsCount,
-      });
-    } else {
-      acceptedQuarantined += 1;
-      outcomes.push({
-        itemKey: item.itemKey,
-        outcome: "QUARANTINED_PENDING_REVIEW",
-        artifactId: artifact.id,
-        entityId: finalEntityId,
-        brandLinkId,
-        autoApproved: false,
-        autoApproveReason: autoApproveDecision.reason,
-        confidenceScore: effectiveConfidence,
-        staleEvidence,
-        verifiedCitationsCount: verifiedCitations.length,
-        rejectedContactsCount,
-      });
-    }
+    autoApproved += 1;
+    outcomes.push({
+      itemKey: item.itemKey,
+      outcome: "AUTO_APPROVED_FIRST_PARTY",
+      artifactId: artifact.id,
+      entityId: finalEntityId,
+      brandLinkId,
+      autoApproved: true,
+      autoApproveReason: autoApproveDecision.reason,
+      confidenceScore: effectiveConfidence,
+      staleEvidence,
+      verifiedCitationsCount: verifiedCitations.length,
+      rejectedContactsCount,
+    });
   }
 
   let mutexReleased = false;

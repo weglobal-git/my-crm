@@ -72,7 +72,16 @@ export function AiManualProgressBar({
 
   const wasRunningRef = useRef(false);
   const lastActiveLabelRef = useRef<string>("Manual AI Research");
+  const lastCompletedSeenRef = useRef<number>(0);
+  const armedPromptRef = useRef<ArmedPromptNotice | null>(armedPrompt);
+  const onDismissArmedPromptRef = useRef(onDismissArmedPrompt);
   const onAiRunFinishedRef = useRef(onAiRunFinished);
+  useEffect(() => {
+    armedPromptRef.current = armedPrompt;
+  }, [armedPrompt]);
+  useEffect(() => {
+    onDismissArmedPromptRef.current = onDismissArmedPrompt;
+  }, [onDismissArmedPrompt]);
   useEffect(() => {
     onAiRunFinishedRef.current = onAiRunFinished;
   }, [onAiRunFinished]);
@@ -84,19 +93,39 @@ export function AiManualProgressBar({
       const data = (await res.json()) as AiManualProgressDto;
       setServerProgress(data);
 
+      const latestCompletedMs = data.latestCompletedAt
+        ? Date.parse(data.latestCompletedAt)
+        : 0;
+      const currentArmed = armedPromptRef.current;
+
       if (data.isRunning) {
         wasRunningRef.current = true;
         if (data.activeJobLabel) {
           lastActiveLabelRef.current = data.activeJobLabel;
         }
         setCompletedBanner(null);
-      } else if (wasRunningRef.current) {
-        wasRunningRef.current = false;
-        setCompletedBanner({
-          jobLabel: lastActiveLabelRef.current,
-          completedCount: data.completedRecentCount,
-        });
-        void onAiRunFinishedRef.current();
+      } else {
+        const finishedAfterArmed = Boolean(
+          currentArmed &&
+            Number.isFinite(latestCompletedMs) &&
+            latestCompletedMs > currentArmed.armedAtMs &&
+            latestCompletedMs > lastCompletedSeenRef.current
+        );
+        if (wasRunningRef.current || finishedAfterArmed) {
+          wasRunningRef.current = false;
+          if (Number.isFinite(latestCompletedMs) && latestCompletedMs > 0) {
+            lastCompletedSeenRef.current = latestCompletedMs;
+          }
+          onDismissArmedPromptRef.current();
+          setCompletedBanner({
+            jobLabel:
+              currentArmed?.label ||
+              data.latestCompletedJobLabel ||
+              lastActiveLabelRef.current,
+            completedCount: Math.max(1, data.completedRecentCount),
+          });
+          void onAiRunFinishedRef.current();
+        }
       }
     } catch {
       // Ignore transient network errors
@@ -115,13 +144,25 @@ export function AiManualProgressBar({
   const isArmedActive = Boolean(armedPrompt && nowMs - armedPrompt.armedAtMs < 10 * 60 * 1000);
   const shouldPollServer = isServerRunning || isArmedActive;
 
-  // Poll every 5s ONLY when user armed a prompt or an AI run is actively IN_FLIGHT
+  // Poll every 5s ONLY when user armed a prompt or an AI run is actively IN_FLIGHT,
+  // and check immediately when returning focus to the browser tab.
   useEffect(() => {
     if (!shouldPollServer) return;
     const id = setInterval(() => {
       void pollProgress();
     }, 5000);
-    return () => clearInterval(id);
+    const onWake = () => {
+      if (document.visibilityState === "visible") {
+        void pollProgress();
+      }
+    };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
   }, [shouldPollServer, pollProgress]);
 
   // 1-second local clock tick ONLY while a bar is visibly active
@@ -241,7 +282,7 @@ export function AiManualProgressBar({
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
             <div className="min-w-0">
               <div className="text-xs font-bold text-emerald-300 truncate">
-                AI Research Complete · Safe to close laptop
+                AI Research Complete · Data Refreshed
               </div>
               <div className="text-[11px] text-slate-300 truncate">
                 {completedBanner.jobLabel}

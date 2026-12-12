@@ -30,6 +30,7 @@ import {
 } from "./core/entity-normalizer";
 import { resolveActiveEntityId } from "./core/entity-resolver";
 import { getAiTargetCountries } from "./core/ai-target-countries";
+import { parseSbPartnerDossier, type SbPartnerDossier } from "./core/ai-auto-screen";
 import {
   getSourceTrustTierForProvider,
   SOURCE_TRUST_RANK,
@@ -145,6 +146,7 @@ export interface ExportImporterLatestResearchDto {
   summary: string;
   reviewStatus: string;
   citations: Array<{ title?: string | null; url: string }>;
+  partnerDossier?: SbPartnerDossier | null;
   createdAt: string;
 }
 
@@ -1343,6 +1345,7 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
                 sourceChannel: true,
                 summaryTh: true,
                 reviewStatus: true,
+                structuredFindingsJson: true,
                 citationsJson: true,
                 createdAt: true,
               },
@@ -1381,6 +1384,7 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
           summary: art.summaryTh,
           reviewStatus: art.reviewStatus,
           citations: parseResearchCitations(art.citationsJson),
+          partnerDossier: parseSbPartnerDossier(art.structuredFindingsJson),
           createdAt: art.createdAt.toISOString(),
         });
       }

@@ -12,6 +12,10 @@
     {
       "path": "/api/cron/export-market-radar",
       "schedule": "0 2 * * 1"
+    },
+    {
+      "path": "/api/cron/export-gmail-watchdog",
+      "schedule": "0 2 * * *"
     }
   ],
   "functions": {
@@ -22,6 +26,9 @@
       "memory": 1792
     },
     "src/app/dashboard/overview/page.tsx": {
+      "memory": 1792
+    },
+    "src/app/radar/page.tsx": {
       "memory": 1792
     },
     "src/app/plan/page.tsx": {

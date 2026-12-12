@@ -409,7 +409,7 @@ export function Header() {
             </span>
           )}
           <span className="font-semibold text-base text-slate-100">
-            {currentSubMenu?.label || (pathname.startsWith("/plan") ? "Export Plan" : pathname.startsWith("/product") ? "Product" : currentMainMenu?.label || "Overview")}
+            {currentSubMenu?.label || (pathname.startsWith("/radar") || pathname.startsWith("/plan") ? "Export Plan" : pathname.startsWith("/product") ? "Product" : currentMainMenu?.label || "Overview")}
           </span>
         </div>
       </div>

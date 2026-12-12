@@ -320,6 +320,7 @@ export function buildMarketSearchRequestUrl(args: {
   countryCode: string;
   platform: Exclude<MarketPlatform, "ALL">;
   query: string;
+  sortBestSellers?: boolean;
 }): URL {
   const countryCode = args.countryCode.trim().toUpperCase();
   const countryCfg = getCountryConfig(countryCode);
@@ -359,6 +360,9 @@ export function buildMarketSearchRequestUrl(args: {
       url.searchParams.set("engine", "amazon");
       url.searchParams.set("k", args.query);
       url.searchParams.set("amazon_domain", countryCfg.amazonDomain);
+      if (args.sortBestSellers) {
+        url.searchParams.set("s", "exact-aware-popularity-rank");
+      }
     } else if (args.platform === "google_shopping") {
       url.searchParams.set("engine", "google_shopping");
       url.searchParams.set("q", args.query);
@@ -396,6 +400,9 @@ export function buildMarketSearchRequestUrl(args: {
     url.searchParams.set("engine", "lazada_search");
     url.searchParams.set("q", args.query);
     url.searchParams.set("lazada_domain", countryCfg.lazadaDomain);
+    if (args.sortBestSellers) {
+      url.searchParams.set("sort", "popularity");
+    }
   } else if (args.platform === "amazon") {
     if (!countryCfg.amazonDomain) {
       throw new Error(`Amazon storefront is not configured for ${countryCfg.name}. Use Lazada or Local Retail.`);
@@ -403,6 +410,9 @@ export function buildMarketSearchRequestUrl(args: {
     url.searchParams.set("engine", "amazon_search");
     url.searchParams.set("q", args.query);
     url.searchParams.set("amazon_domain", countryCfg.amazonDomain);
+    if (args.sortBestSellers) {
+      url.searchParams.set("sort_by", "best_sellers");
+    }
     if (countryCfg.amazonDeliveryCity) {
       url.searchParams.set("delivery_city", countryCfg.amazonDeliveryCity);
     }
@@ -494,6 +504,7 @@ export async function runSearchApiMarketScan(params: ScanMarketParams): Promise<
     countryCode,
     platform: resolvedPlatform,
     query,
+    sortBestSellers: params.mode !== "thai_footprint",
   });
 
   let json: Record<string, unknown> | null = null;

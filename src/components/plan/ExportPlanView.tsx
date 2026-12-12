@@ -1,11 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { useRouter } from "next/navigation";
-import { KeyRound, Plus, Ship, Sparkles } from "lucide-react";
+import { KeyRound, Plus, Ship } from "lucide-react";
 import { WorkspaceLayout } from "@/components/layout/WorkspaceLayout";
 import { useDialog } from "@/providers/DialogProvider";
+import { usePermissions } from "@/providers/PermissionProvider";
 import { getCountryConfig, type MarketPlatform } from "@/lib/plan/constants";
 import {
   buildMultiCountryAntigravityPrompt,
@@ -22,44 +22,30 @@ import {
 } from "./AiManualProgressBar";
 import { PlanFilterSidebar } from "./PlanFilterSidebar";
 import { PlanTableList } from "./PlanTableList";
+import { MarketIntelligenceBottom } from "./MarketIntelligenceBottom";
 
-const PlanFiltersDrawer = dynamic(
-  () => import("./PlanFiltersDrawer").then((m) => m.PlanFiltersDrawer),
-  { ssr: false }
-);
-
-const CountryDetailDrawer = dynamic(
-  () => import("./CountryDetailDrawer").then((m) => m.CountryDetailDrawer),
-  { ssr: false }
-);
-
-const ImporterDetailDrawer = dynamic(
-  () => import("./ImporterDetailDrawer").then((m) => m.ImporterDetailDrawer),
-  { ssr: false }
-);
-
-const ExecutiveBriefModal = dynamic(
-  () => import("./ExecutiveBriefModal").then((m) => m.ExecutiveBriefModal),
-  { ssr: false }
-);
-
-const AiReviewQueueDrawer = dynamic(
-  () => import("./AiReviewQueueDrawer").then((m) => m.AiReviewQueueDrawer),
-  { ssr: false }
-);
-
-const ApiConfigModal = dynamic(
-  () => import("./ApiConfigModal").then((m) => m.ApiConfigModal),
-  { ssr: false }
-);
-
-const AddImporterModal = dynamic(
-  () => import("./AddImporterModal").then((m) => m.AddImporterModal),
-  { ssr: false }
-);
+const PlanFiltersDrawer = dynamic(() => import("./PlanFiltersDrawer").then((m) => m.PlanFiltersDrawer), { ssr: false });
+const CountryDetailDrawer = dynamic(() => import("./CountryDetailDrawer").then((m) => m.CountryDetailDrawer), { ssr: false });
+const ImporterDetailDrawer = dynamic(() => import("./ImporterDetailDrawer").then((m) => m.ImporterDetailDrawer), { ssr: false });
+const ExecutiveBriefModal = dynamic(() => import("./ExecutiveBriefModal").then((m) => m.ExecutiveBriefModal), { ssr: false });
+const ApiConfigModal = dynamic(() => import("./ApiConfigModal").then((m) => m.ApiConfigModal), { ssr: false });
+const AddImporterModal = dynamic(() => import("./AddImporterModal").then((m) => m.AddImporterModal), { ssr: false });
 
 interface ExportPlanViewProps {
   initialSnapshot: ExportPlanSnapshot;
+  embedded?: boolean;
+  externalHsCode?: string;
+  externalCountryCode?: string | null;
+  externalHoveredImporterId?: string | null;
+  externalSelectedImporterId?: string | null;
+  onExternalHoverImporter?: (id: string | null) => void;
+  onExternalSelectImporter?: (id: string | null) => void;
+  onClearExternalCountryFilter?: () => void;
+  onSnapshotChanged?: (next: ExportPlanSnapshot) => void;
+  initialCountryDrawerCode?: string | null;
+  initialImporterId?: string | null;
+  trackedEntityIds?: ReadonlySet<string>;
+  onTrackEntity?: (entityId: string) => Promise<void>;
 }
 
 interface FilterState {
@@ -85,9 +71,24 @@ function parseUrlMultiParam(raw: string | null): string[] {
   return t.split(",").map((s) => s.trim()).filter(Boolean);
 }
 
-export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
-  const router = useRouter();
+export function ExportPlanView({
+  initialSnapshot,
+  embedded = false,
+  externalHsCode,
+  externalCountryCode,
+  externalHoveredImporterId = null,
+  externalSelectedImporterId = null,
+  onExternalHoverImporter,
+  onExternalSelectImporter,
+  onClearExternalCountryFilter,
+  onSnapshotChanged,
+  initialCountryDrawerCode = null,
+  initialImporterId = null,
+  trackedEntityIds,
+  onTrackEntity,
+}: ExportPlanViewProps) {
   const { toast, confirm } = useDialog();
+  const { isAdmin } = usePermissions();
   const [snapshot, setSnapshot] = useState<ExportPlanSnapshot>(initialSnapshot);
   const [filters, setFilters] = useState<FilterState>({
     year: initialSnapshot.period.year,
@@ -107,8 +108,7 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
   const [filterDrawerSession, setFilterDrawerSession] = useState(0);
   const [isBriefOpen, setIsBriefOpen] = useState(false);
   const [hasOpenedBrief, setHasOpenedBrief] = useState(false);
-  const [isReviewQueueOpen, setIsReviewQueueOpen] = useState(false);
-  const [hasOpenedReviewQueue, setHasOpenedReviewQueue] = useState(false);
+  const [copiedFindPrompt, setCopiedFindPrompt] = useState(false);
   const [isApiConfigOpen, setIsApiConfigOpen] = useState(false);
   const [hasOpenedApiConfig, setHasOpenedApiConfig] = useState(false);
   const [isAddImporterOpen, setIsAddImporterOpen] = useState(false);
@@ -128,9 +128,9 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
   }, []);
   const [lastBlImportStats, setLastBlImportStats] = useState<BlCsvImportStatsDto | null>(null);
   const [briefCountryOverride, setBriefCountryOverride] = useState<string | null>(null);
-  const [selectedCountryDrawerCode, setSelectedCountryDrawerCode] = useState<string | null>(null);
-  const [selectedImporterId, setSelectedImporterId] = useState<string | null>(null);
-  const [hasOpenedImporter, setHasOpenedImporter] = useState(false);
+  const [selectedCountryDrawerCode, setSelectedCountryDrawerCode] = useState<string | null>(initialCountryDrawerCode);
+  const [selectedImporterId, setSelectedImporterId] = useState<string | null>(initialImporterId);
+  const [hasOpenedImporter, setHasOpenedImporter] = useState(Boolean(initialImporterId));
   const [queuedPromptsByImporterId, setQueuedPromptsByImporterId] = useState<
     Record<string, string>
   >({});
@@ -175,11 +175,12 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
       if (res.ok) {
         const next = (await res.json()) as ExportPlanSnapshot;
         setSnapshot(next);
+        onSnapshotChanged?.(next);
       }
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [onSnapshotChanged]);
 
   const applyFilters = useCallback(
     (next: FilterState) => {
@@ -192,14 +193,44 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
       if (hsParam) qs.set("hs", hsParam);
       if (countryParam) qs.set("country", countryParam);
       if (next.platform !== "ALL") qs.set("platform", next.platform);
-      const nextUrl = `/plan?${qs.toString()}`;
-      if (typeof window !== "undefined" && window.location.search !== `?${qs.toString()}`) {
+      const nextUrl = `/radar?view=markets&${qs.toString()}`;
+      if (typeof window !== "undefined" && window.location.search !== `?view=markets&${qs.toString()}`) {
         window.history.pushState(null, "", nextUrl);
       }
       void fetchSnapshot(next);
     },
     [fetchSnapshot]
   );
+
+  const [prevExtSync, setPrevExtSync] = useState({ hs: externalHsCode, cc: externalCountryCode, imp: externalSelectedImporterId });
+  if (embedded && (externalHsCode !== prevExtSync.hs || externalCountryCode !== prevExtSync.cc || externalSelectedImporterId !== prevExtSync.imp)) {
+    setPrevExtSync({ hs: externalHsCode, cc: externalCountryCode, imp: externalSelectedImporterId });
+    setFilters((prev) => ({
+      ...prev,
+      ...(externalHsCode !== undefined ? { hsCodes: externalHsCode === "ALL" ? [] : [externalHsCode] } : {}),
+      ...(externalCountryCode !== undefined ? { countries: externalCountryCode ? [externalCountryCode] : [] } : {}),
+    }));
+    if (externalSelectedImporterId && externalSelectedImporterId !== selectedImporterId) {
+      setHasOpenedImporter(true);
+      setSelectedImporterId(externalSelectedImporterId);
+    }
+  }
+
+  const embeddedHsKey = embedded && externalHsCode !== undefined ? externalHsCode : null;
+  const lastFetchedHsRef = useRef<string>(initialSnapshot.filters.hsCodes?.[0] || "ALL");
+  useEffect(() => {
+    if (!embeddedHsKey || embeddedHsKey === lastFetchedHsRef.current) return;
+    lastFetchedHsRef.current = embeddedHsKey;
+    let cancelled = false;
+    const qs = new URLSearchParams({ year: String(filters.year), month: String(filters.month) });
+    if (embeddedHsKey !== "ALL") qs.set("hs", embeddedHsKey);
+    if (filters.platform !== "ALL") qs.set("platform", filters.platform);
+    fetch(`/api/plan/snapshot?${qs.toString()}`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((next: ExportPlanSnapshot | null) => { if (!cancelled && next) setSnapshot(next); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [embeddedHsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const onPop = () => {
@@ -547,23 +578,38 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
     await fetchSnapshot(filters);
   };
 
-  const handleAnalyzeImporter = async (importerId: string) => {
+  const handleAnalyzeImporter = async (
+    importerId: string,
+    activeBlockIds?: string[]
+  ) => {
     const res = await fetch(`/api/plan/importers/${importerId}/analyze`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ productId: referenceProduct?.id ?? null }),
+      body: JSON.stringify({
+        productId: referenceProduct?.id ?? null,
+        ...(activeBlockIds && activeBlockIds.length > 0 ? { activeBlockIds } : {}),
+      }),
     });
     const data = await res.json();
     if (!res.ok) {
       toast({ title: "AI Pitch Failed", description: data.error || "Unable to generate pitch", type: "error" });
       return;
     }
+    if (data.aiAnalysis) {
+      setSnapshot((prev) => ({
+        ...prev,
+        importers: prev.importers.map((imp) =>
+          imp.id === importerId
+            ? { ...imp, aiAnalysis: data.aiAnalysis as Record<string, unknown> }
+            : imp
+        ),
+      }));
+    }
     toast({
       title: "AI Pitch Generated",
       description: "Your tailored outreach draft is ready to copy.",
       type: "success",
     });
-    await fetchSnapshot(filters);
   };
 
   const handleToggleAiTargetCountry = async (countryCode: string) => {
@@ -773,148 +819,112 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
       : getCountryConfig(activeImporter.countryCode)?.name || activeImporter.countryCode
     : null;
 
-  return (
-    <WorkspaceLayout scrollMode="hidden">
-      {/* 2-Column Responsive Workspace (Body width, p-2, gap-6, w-60/lg:w-64 sidebar) */}
-      <div className="flex flex-col h-full bg-[#252728] overflow-hidden select-none p-2">
-        <div className="flex items-center justify-end gap-1.5 px-2 pb-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setAddImporterCountryCode(selectedCountryDrawerCode || primaryCountry || null);
-              setHasOpenedAddImporter(true);
-              setIsAddImporterOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full border bg-[#242D16] border-[#688523] text-[#C7F33C] hover:bg-[#2E3A1B] hover:border-[#C7F33C] text-xs font-semibold transition-colors cursor-pointer"
-            title="Add an overseas company from exhibition or online for AI Deep Research (with duplicate check)"
-          >
-            <Plus className="w-3.5 h-3.5 shrink-0" />
-            <span>Add Company</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setHasOpenedFilterDrawer(true);
-              setFilterDrawerSession((n) => n + 1);
-              setIsFilterDrawerOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full border bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-[#C7F33C] hover:border-[#C7F33C] hover:bg-[#3A3B3C] text-xs font-semibold transition-colors cursor-pointer"
-            title="Import Customs B/L CSV (Seair / BillOfLadingData / EximNext / Volza / TradeOrbit / ImportYeti)"
-          >
-            <Ship className="w-3.5 h-3.5 shrink-0 text-[#C7F33C]" />
-            <span>B/L CSV</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setHasOpenedApiConfig(true);
-              setIsApiConfigOpen(true);
-            }}
-            className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-xs font-semibold transition-colors cursor-pointer ${
-              snapshot.apiStatus.hasHunterKey || snapshot.apiStatus.hasApolloKey
-                ? "bg-[#242D16] border-[#688523] text-[#C7F33C] hover:bg-[#2E3A1B]"
-                : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-white hover:bg-[#3A3B3C]"
-            }`}
-            title="Configure Hunter.io / Apollo.io API keys and view monthly usage"
-          >
-            <KeyRound className="w-3.5 h-3.5 shrink-0" />
-            <span>API Keys</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setHasOpenedReviewQueue(true);
-              setIsReviewQueueOpen(true);
-            }}
-            className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-xs font-semibold transition-colors cursor-pointer ${
-              snapshot.pendingReviewCount > 0
-                ? "bg-[#C7F33C]/10 border-[#C7F33C] text-[#C7F33C] hover:bg-[#C7F33C]/20"
-                : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-white hover:bg-[#3A3B3C]"
-            }`}
-            title="AI Review Queue — Review importer records from Manual AI Research"
-          >
-            <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span>AI Review</span>
-            {snapshot.pendingReviewCount > 0 && (
-              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
-                {snapshot.pendingReviewCount}
-              </span>
-            )}
-          </button>
-        </div>
-        <div className="w-full flex-1 min-h-0 flex flex-col md:flex-row gap-6 items-stretch overflow-hidden">
-          {/* LEFT: 2-Group Filter Sidebar (Top = CATEGORY / Bottom = COUNTRY) */}
-          <PlanFilterSidebar
-            selectedHsCodes={filters.hsCodes}
-            onSelectHsCodes={(hsCodes) => applyFilters({ ...filters, hsCodes })}
-            categorySkuCounts={categorySkuCounts}
-            selectedCountries={filters.countries}
-            onSelectCountries={(countries) => applyFilters({ ...filters, countries })}
-            countries={snapshot.countries}
-          />
+  const handleFindImportersAi = useCallback(() => {
+    if (primaryCountry) {
+      const name =
+        snapshot.countries.find((c) => c.countryCode === primaryCountry)?.countryName ||
+        getCountryConfig(primaryCountry)?.name ||
+        primaryCountry;
+      const prompt = buildSingleCountryAntigravityPrompt(primaryCountry, name);
+      void navigator.clipboard.writeText(prompt).then(() => {
+        setCopiedFindPrompt(true);
+        setTimeout(() => setCopiedFindPrompt(false), 2000);
+        armManualPromptProgress(`${name} (${primaryCountry})`, "~3–5 min");
+        toast({
+          title: `AI Importer Finder Ready (${primaryCountry})`,
+          description: `Prompt copied for ${name}. Paste in Antigravity chat to discover & auto-screen importers.`,
+          type: "success",
+        });
+      });
+      return;
+    }
+    const targets = snapshot.aiTargetCountries ?? [];
+    if (targets.length > 0) {
+      void navigator.clipboard.writeText(buildMultiCountryAntigravityPrompt(targets)).then(() => {
+        setCopiedFindPrompt(true);
+        setTimeout(() => setCopiedFindPrompt(false), 2000);
+        armManualPromptProgress(
+          `${targets.length} ${targets.length === 1 ? "Country" : "Countries"} (${targets.join(", ")})`,
+          estimateManualAiMinutes(targets.length).label
+        );
+        toast({
+          title: "AI Importer Finder Ready",
+          description: `Prompt copied for ${targets.join(", ")}. Paste in Antigravity chat to run.`,
+          type: "success",
+        });
+      });
+      return;
+    }
+    toast({
+      title: "Select a Country First",
+      description: "Click any country on the map or list above, then click Find Importers (AI).",
+      type: "info",
+    });
+  }, [armManualPromptProgress, primaryCountry, snapshot.aiTargetCountries, snapshot.countries, toast]);
 
-          {/* RIGHT: Clean Single Country Table (Click any country -> 650px CountryDetailDrawer) */}
-          <PlanTableList
-            country={primaryCountry}
-            selectedCountries={filters.countries}
-            activeCountryDrawerCode={selectedCountryDrawerCode}
-            countryConfig={snapshot.selectedCountryConfig}
-            hsCode={primaryHsCode}
-            selectedHsCodes={filters.hsCodes}
-            countries={snapshot.countries}
-            importers={snapshot.importers}
-            listings={snapshot.listings}
-            aiTargetCountries={snapshot.aiTargetCountries ?? []}
-            pendingAiTargetCodes={pendingAiTargetCodes}
-            activeFilterCount={activeFilterCount}
-            isLoading={isLoading}
-            isScanning={isScanning}
-            isFetchingImporters={isFetchingImporters}
-            blApiConfigured={snapshot.apiStatus.blApi.configured}
-            ukConfigured={snapshot.apiStatus.ukCompaniesHouse.configured}
-            apifyConfigured={snapshot.apiStatus.apify.configured}
-            searchApiConfigured={snapshot.apiStatus.searchApi.configured}
-            onOpenCountryDetail={(code) => {
-              setSelectedImporterId(null);
-              setSelectedCountryDrawerCode(code);
-            }}
-            onOpenAddImporter={(overrideCode?: string) => {
-              setAddImporterCountryCode(
-                overrideCode || selectedCountryDrawerCode || primaryCountry || null
-              );
-              setHasOpenedAddImporter(true);
-              setIsAddImporterOpen(true);
-            }}
-            onToggleAiTargetCountry={handleToggleAiTargetCountry}
-            onClearAiTargetCountries={handleClearAiTargetCountries}
-            onCopyMultiTargetAiPrompt={() => {
-              const targets = snapshot.aiTargetCountries ?? [];
-              if (targets.length === 0) return;
-              const prompt = buildMultiCountryAntigravityPrompt(targets);
-              const eta = estimateManualAiMinutes(targets.length);
-              void navigator.clipboard.writeText(prompt).then(() => {
-                armManualPromptProgress(
-                  `${targets.length} ${targets.length === 1 ? "Country" : "Countries"} (${targets.join(", ")})`,
-                  eta.label
-                );
-              });
-            }}
-            onFetchSource={handleFetchImporterSource}
-            onUploadBlCsv={handleUploadBlCsvFromMenu}
-            onScanNow={handleScanPlatform}
-            onOpenSettingsDrawer={() => {
-              setHasOpenedFilterDrawer(true);
-              setFilterDrawerSession((n) => n + 1);
-              setIsFilterDrawerOpen(true);
-            }}
-            onOpenBriefModal={(overrideCode?: string) => {
-              setBriefCountryOverride(overrideCode || selectedCountryDrawerCode || null);
-              setHasOpenedBrief(true);
-              setIsBriefOpen(true);
-            }}
-          />
+  const bodyContent = (
+    <>
+      {embedded ? (
+        <MarketIntelligenceBottom
+          importers={snapshot.importers}
+          listings={snapshot.listings}
+          selectedCountryCode={primaryCountry}
+          selectedCountryName={primaryCountry ? snapshot.countries.find((c) => c.countryCode === primaryCountry)?.countryName || null : null}
+          activeImporterId={selectedImporterId}
+          hoveredImporterId={externalHoveredImporterId}
+          trackedEntityIds={trackedEntityIds}
+          isAdmin={isAdmin}
+          aiTargetCount={(snapshot.aiTargetCountries ?? []).length}
+          copiedFindPrompt={copiedFindPrompt}
+          hasApiKeys={Boolean(snapshot.apiStatus.hasHunterKey || snapshot.apiStatus.hasApolloKey)}
+          isLoading={isLoading}
+          onSelectImporter={(imp) => { setHasOpenedImporter(true); setSelectedImporterId(imp.id); onExternalSelectImporter?.(imp.id); }}
+          onOpenImporterById={(id) => { setHasOpenedImporter(true); setSelectedImporterId(id); onExternalSelectImporter?.(id); }}
+          onHoverImporter={(id) => onExternalHoverImporter?.(id)}
+          onTrackEntity={onTrackEntity}
+          onClearCountryFilter={() => { onClearExternalCountryFilter?.(); setFilters((prev) => ({ ...prev, countries: [] })); }}
+          onOpenCountryInsights={(code) => { setSelectedImporterId(null); setSelectedCountryDrawerCode(code); }}
+          onFindImportersAi={handleFindImportersAi}
+          onOpenAddCompany={() => { setAddImporterCountryCode(selectedCountryDrawerCode || primaryCountry || null); setHasOpenedAddImporter(true); setIsAddImporterOpen(true); }}
+          onOpenBlCsv={() => { setHasOpenedFilterDrawer(true); setFilterDrawerSession((n) => n + 1); setIsFilterDrawerOpen(true); }}
+          onOpenApiKeys={() => { if (isAdmin) { setHasOpenedApiConfig(true); setIsApiConfigOpen(true); } }}
+        />
+      ) : (
+        <div className="flex flex-col h-full bg-[#252728] overflow-hidden select-none p-2">
+          <div className="flex items-center justify-end gap-1.5 px-2 pb-1.5 shrink-0">
+            <button type="button" onClick={() => { setAddImporterCountryCode(selectedCountryDrawerCode || primaryCountry || null); setHasOpenedAddImporter(true); setIsAddImporterOpen(true); }} className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full border bg-[#242D16] border-[#688523] text-[#C7F33C] hover:bg-[#2E3A1B] hover:border-[#C7F33C] text-xs font-semibold transition-colors cursor-pointer"><Plus className="w-3.5 h-3.5 shrink-0" /><span>Add Company</span></button>
+            <button type="button" onClick={() => { setHasOpenedFilterDrawer(true); setFilterDrawerSession((n) => n + 1); setIsFilterDrawerOpen(true); }} className="inline-flex items-center gap-1.5 h-7 px-3 rounded-full border bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-[#C7F33C] hover:border-[#C7F33C] hover:bg-[#3A3B3C] text-xs font-semibold transition-colors cursor-pointer"><Ship className="w-3.5 h-3.5 shrink-0 text-[#C7F33C]" /><span>B/L CSV</span></button>
+            {isAdmin && (
+              <button type="button" onClick={() => { setHasOpenedApiConfig(true); setIsApiConfigOpen(true); }} className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-xs font-semibold transition-colors cursor-pointer ${snapshot.apiStatus.hasHunterKey || snapshot.apiStatus.hasApolloKey ? "bg-[#242D16] border-[#688523] text-[#C7F33C] hover:bg-[#2E3A1B]" : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-white hover:bg-[#3A3B3C]"}`}><KeyRound className="w-3.5 h-3.5 shrink-0" /><span>API Keys</span></button>
+            )}
+          </div>
+          <div className="w-full flex-1 min-h-0 flex flex-col md:flex-row gap-6 items-stretch overflow-hidden">
+            <PlanFilterSidebar selectedHsCodes={filters.hsCodes} onSelectHsCodes={(hsCodes) => applyFilters({ ...filters, hsCodes })} categorySkuCounts={categorySkuCounts} selectedCountries={filters.countries} onSelectCountries={(countries) => applyFilters({ ...filters, countries })} countries={snapshot.countries} />
+            <PlanTableList
+              country={primaryCountry} selectedCountries={filters.countries} activeCountryDrawerCode={selectedCountryDrawerCode}
+              countryConfig={snapshot.selectedCountryConfig} hsCode={primaryHsCode} selectedHsCodes={filters.hsCodes}
+              countries={snapshot.countries} importers={snapshot.importers} listings={snapshot.listings}
+              aiTargetCountries={snapshot.aiTargetCountries ?? []} pendingAiTargetCodes={pendingAiTargetCodes}
+              activeFilterCount={activeFilterCount} isLoading={isLoading} isScanning={isScanning} isFetchingImporters={isFetchingImporters}
+              blApiConfigured={snapshot.apiStatus.blApi.configured} ukConfigured={snapshot.apiStatus.ukCompaniesHouse.configured}
+              apifyConfigured={snapshot.apiStatus.apify.configured} searchApiConfigured={snapshot.apiStatus.searchApi.configured}
+              onOpenCountryDetail={(code) => { setSelectedImporterId(null); setSelectedCountryDrawerCode(code); }}
+              onOpenAddImporter={(overrideCode?: string) => { setAddImporterCountryCode(overrideCode || selectedCountryDrawerCode || primaryCountry || null); setHasOpenedAddImporter(true); setIsAddImporterOpen(true); }}
+              onToggleAiTargetCountry={handleToggleAiTargetCountry} onClearAiTargetCountries={handleClearAiTargetCountries}
+              onCopyMultiTargetAiPrompt={() => {
+                const targets = snapshot.aiTargetCountries ?? [];
+                if (targets.length === 0) return;
+                void navigator.clipboard.writeText(buildMultiCountryAntigravityPrompt(targets)).then(() => {
+                  armManualPromptProgress(`${targets.length} ${targets.length === 1 ? "Country" : "Countries"} (${targets.join(", ")})`, estimateManualAiMinutes(targets.length).label);
+                });
+              }}
+              onFetchSource={handleFetchImporterSource} onUploadBlCsv={handleUploadBlCsvFromMenu} onScanNow={handleScanPlatform}
+              onOpenSettingsDrawer={() => { setHasOpenedFilterDrawer(true); setFilterDrawerSession((n) => n + 1); setIsFilterDrawerOpen(true); }}
+              onOpenBriefModal={(overrideCode?: string) => { setBriefCountryOverride(overrideCode || selectedCountryDrawerCode || null); setHasOpenedBrief(true); setIsBriefOpen(true); }}
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Filters & Data Import Drawer */}
       {hasOpenedFilterDrawer && (
@@ -935,10 +945,14 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
           onSyncMoc={handleSyncMoc}
           onUploadTradeOrbitCsv={handleUploadTradeOrbitCsv}
           onUploadBlCsv={handleUploadBlCsv}
-          onOpenApiConfigModal={() => {
-            setHasOpenedApiConfig(true);
-            setIsApiConfigOpen(true);
-          }}
+          onOpenApiConfigModal={
+            isAdmin
+              ? () => {
+                  setHasOpenedApiConfig(true);
+                  setIsApiConfigOpen(true);
+                }
+              : undefined
+          }
           onApply={applyFilters}
         />
       )}
@@ -980,6 +994,8 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
           onToggleAiTarget={handleToggleAiTargetCountry}
           onDismissImporter={handleDismissImporter}
           onPushToCrm={handlePushToCrm}
+          trackedEntityIds={trackedEntityIds}
+          onTrackEntity={onTrackEntity}
           onFetchSource={handleFetchImporterSource}
           onAutoEnrichCountry={handleAutoEnrichCountry}
           onScanNow={handleScanPlatform}
@@ -1024,10 +1040,15 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
           queuedPrompt={
             activeImporter ? queuedPromptsByImporterId[activeImporter.id] ?? null : null
           }
-          onClose={() => setSelectedImporterId(null)}
+          onClose={() => {
+            setSelectedImporterId(null);
+            onExternalSelectImporter?.(null);
+          }}
           onEnrich={handleEnrichImporter}
           onAnalyze={handleAnalyzeImporter}
           onPushToCrm={handlePushToCrm}
+          isTracked={Boolean(activeImporter && trackedEntityIds?.has(activeImporter.id))}
+          onTrackEntity={onTrackEntity}
           onQueueDeepResearch={handleQueueDeepResearch}
           onPromptCopied={armManualPromptProgress}
           onDismiss={handleDismissImporter}
@@ -1054,28 +1075,7 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
         />
       )}
 
-      {hasOpenedReviewQueue && (
-        <AiReviewQueueDrawer
-          isOpen={isReviewQueueOpen}
-          onClose={() => setIsReviewQueueOpen(false)}
-          pendingReviewCount={snapshot.pendingReviewCount}
-          onSelectEntity={(entityId) => {
-            setIsReviewQueueOpen(false);
-            const foundInSnapshot = snapshot.importers.some((i) => i.id === entityId);
-            if (!foundInSnapshot && filters.countries.length > 0) {
-              applyFilters({ ...filters, countries: [] });
-            }
-            setHasOpenedImporter(true);
-            setSelectedImporterId(entityId);
-          }}
-          onReviewed={async () => {
-            router.refresh();
-            await fetchSnapshot(filters);
-          }}
-        />
-      )}
-
-      {hasOpenedApiConfig && (
+      {isAdmin && hasOpenedApiConfig && (
         <ApiConfigModal
           isOpen={isApiConfigOpen}
           onClose={() => setIsApiConfigOpen(false)}
@@ -1126,6 +1126,8 @@ export function ExportPlanView({ initialSnapshot }: ExportPlanViewProps) {
           await fetchSnapshot(filters);
         }}
       />
-    </WorkspaceLayout>
+    </>
   );
+
+  return embedded ? bodyContent : <WorkspaceLayout scrollMode="hidden">{bodyContent}</WorkspaceLayout>;
 }

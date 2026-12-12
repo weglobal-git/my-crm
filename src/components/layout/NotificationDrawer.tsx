@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Bell, X, Check, X as XIcon, Loader2, AlertCircle, RefreshCw, CalendarDays } from "lucide-react";
+import { Bell, X, Check, X as XIcon, Loader2, AlertCircle, RefreshCw, CalendarDays, Mail } from "lucide-react";
 import Link from "next/link";
 import type { NotificationItem } from "@/lib/actions/notification";
 
@@ -202,6 +202,16 @@ export function NotificationDrawer({
                   'PROGRESS_HANDOFF',
                   'PROGRESS_DATE_CONFIRMED',
                 ].includes(notif.type);
+                const isExportPlanNotif =
+                  notif.type === "SYSTEM_ALERT" &&
+                  Boolean(
+                    notif.referenceId &&
+                      (notif.referenceId.startsWith("export-plan:") ||
+                        notif.referenceId.startsWith("export-plan-followup:"))
+                  );
+                const exportEntityId = isExportPlanNotif
+                  ? (notif.referenceId || "").split(":")[1] || ""
+                  : "";
                 const [calendarEventId, occurrenceStartAt] = isCalendarReminder ? (notif.referenceId || '').split('|') : ['', ''];
                 const calendarMonth = occurrenceStartAt && !Number.isNaN(new Date(occurrenceStartAt).getTime())
                   ? new Date(occurrenceStartAt).toISOString().slice(0, 7)
@@ -231,7 +241,7 @@ export function NotificationDrawer({
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-sm font-semibold text-slate-200 truncate">
-                            {isCalendarReminder || isOperationsPipelineNotif
+                            {isCalendarReminder || isOperationsPipelineNotif || isExportPlanNotif
                               ? notif.title
                               : (notif.sender?.name || "Team Member")}
                           </span>
@@ -312,6 +322,30 @@ export function NotificationDrawer({
                           className="flex items-center justify-center gap-1.5 bg-[#C7F33C] text-slate-950 px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-[#b8e332] transition-colors"
                         >
                           Open Pipeline
+                        </Link>
+                        <button
+                          type="button"
+                          disabled={isResponding}
+                          onClick={() => handleDismiss(notif.id)}
+                          className="px-3 py-1.5 rounded-lg border border-[#4E4F50] text-slate-300 text-xs font-semibold hover:bg-[#3A3B3C] disabled:opacity-50"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    )}
+                    {isExportPlanNotif && (
+                      <div className="flex items-center justify-end gap-2 pl-12">
+                        <Link
+                          href={
+                            exportEntityId
+                              ? `/radar?view=tracking&entityId=${encodeURIComponent(exportEntityId)}&tab=gmail`
+                              : "/radar?view=tracking"
+                          }
+                          onClick={() => { void handleDismiss(notif.id); onClose(); }}
+                          className="flex items-center justify-center gap-1.5 bg-[#C7F33C] text-slate-950 px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-[#b8e332] transition-colors"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                          <span>Open Export Plan</span>
                         </Link>
                         <button
                           type="button"

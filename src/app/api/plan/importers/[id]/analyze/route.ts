@@ -11,21 +11,32 @@ import {
 } from "@/lib/plan/constants";
 import { findNearestCountryPort } from "@/lib/plan/core/country-ports";
 import {
+  buildCuratedProductCategoriesPhrase,
+  buildDutyAdvantagePhrase,
+  buildDutyAdvantagePhraseTh,
   buildExportPitchPrompt,
   buildFallbackExportPitch,
+  buildPitchGreeting,
   CAREBEAU_PORTFOLIO_URL,
-  DEFAULT_THB_PER_USD,
   detectPortfolioPositioning,
-  formatThbToUsdRange,
   pickBestPitchContact,
+  pickNextPitchVariationAngle,
   type ExportPitchContext,
+  type PreviousPitchSummary,
 } from "@/lib/plan/core/pitch-builder";
+import {
+  assembleEmailFromBlocks,
+  getDefaultActiveBlockIds,
+  getPitchBlocks,
+  isGeneralInboxEmail,
+} from "@/lib/plan/core/pitch-blocks";
+import { parseSbPartnerDossier } from "@/lib/plan/core/ai-auto-screen";
+import { humanizeGeneratedPitch, humanizeOutreachText } from "@/lib/plan/core/pitch-humanizer";
 import {
   mergeEntityFields,
   type ExportEntityMutableState,
   type FieldProvenanceMap,
 } from "@/lib/plan/core/survivorship-merger";
-import { computeRobustMedian } from "@/lib/plan/pricing-waterfall";
 import {
   pickPrimarySourceType,
   resolveImporterEntityById,
@@ -95,6 +106,7 @@ export async function POST(
       preferredProductId?: string | null;
       selectedProductId?: string | null;
       productId?: string | null;
+      activeBlockIds?: string[] | null;
     };
     const preferredProductId =
       body.preferredProductId || body.selectedProductId || body.productId || null;
@@ -110,7 +122,8 @@ export async function POST(
       ? (entity.topThaiSuppliersJson as string[])
       : [];
 
-    const [matchingSkus, contacts, latestArtifact, marketListings] = await Promise.all([
+    const [matchingSkus, contacts, latestArtifact, pitchBlocksState] =
+      await Promise.all([
       prisma.product.findMany({
         where: { status: "AVAILABLE", NOT: { category: "Service" } },
         select: {
@@ -118,13 +131,8 @@ export async function POST(
           name: true,
           category: true,
           hsCode: true,
-          variants: {
-            orderBy: [{ isDefault: "desc" }, { order: "asc" }],
-            take: 1,
-            select: { price: true },
-          },
         },
-        take: 220,
+        take: 80,
       }),
       prisma.exportEntityContact.findMany({
         where: {
@@ -148,17 +156,9 @@ export async function POST(
           reviewStatus: "APPROVED",
         },
         orderBy: { createdAt: "desc" },
-        select: { summaryTh: true },
+        select: { summaryTh: true, structuredFindingsJson: true },
       }),
-      prisma.exportMarketListing.findMany({
-        where: {
-          countryCode: entity.countryCode,
-          priceLocal: { gt: 0 },
-        },
-        select: { priceLocal: true, currency: true, priceThb: true },
-        orderBy: { fetchedAt: "desc" },
-        take: 40,
-      }),
+      getPitchBlocks(prisma),
     ]);
 
     const preferredProduct = preferredProductId
@@ -187,18 +187,8 @@ export async function POST(
       ),
     ].slice(0, 10);
 
-    const skuPricesThb = orderedSkus
-      .map((p) => (p.variants[0]?.price ? Number(p.variants[0].price) : null))
-      .filter((v): v is number => v !== null && Number.isFinite(v) && v > 0);
-    const fobUsdRangeLabel = formatThbToUsdRange(skuPricesThb, DEFAULT_THB_PER_USD);
-    const sampleSkuLinesUsd = orderedSkus.map((p) => {
-      const thb = p.variants[0]?.price ? Number(p.variants[0].price) : null;
-      if (thb && Number.isFinite(thb) && thb > 0) {
-        const usd = (thb / DEFAULT_THB_PER_USD).toFixed(2);
-        return `${p.name} (~$${usd} FOB)`;
-      }
-      return p.name;
-    });
+    const fobUsdRangeLabel: string | null = null;
+    const sampleSkuLinesUsd = orderedSkus.map((p) => p.name);
 
     const bestContact = pickBestPitchContact(contacts);
     const hasCoords =
@@ -214,26 +204,74 @@ export async function POST(
         )
       : null;
     const researchSummary = latestArtifact?.summaryTh || entity.qualificationSummaryTh || null;
-    const positioning = detectPortfolioPositioning({
-      carriedBrands: brands,
-      researchSummary,
-    });
-
-    const localPrices = marketListings
-      .map((l) => (l.priceLocal ? Number(l.priceLocal) : null))
-      .filter((v): v is number => v !== null && Number.isFinite(v) && v > 0);
-    const medianLocal = computeRobustMedian(localPrices);
-    const shelfCurrency = marketListings.find((l) => l.currency)?.currency || cfg.currency;
-    const medianShelfLocalLabel =
-      medianLocal && medianLocal > 0
-        ? `Median online shelf ~${Math.round(medianLocal).toLocaleString()} ${shelfCurrency}`
+    const partnerDossier = parseSbPartnerDossier(latestArtifact?.structuredFindingsJson);
+    const artifactRaw =
+      latestArtifact?.structuredFindingsJson &&
+      typeof latestArtifact.structuredFindingsJson === "object" &&
+      !Array.isArray(latestArtifact.structuredFindingsJson)
+        ? (latestArtifact.structuredFindingsJson as Record<string, unknown>)
         : null;
+    const artifactBrands = Array.isArray(artifactRaw?.carriedBrands)
+      ? artifactRaw.carriedBrands.filter((b): b is string => typeof b === "string" && b.trim().length > 0)
+      : [];
+    const enrichedBrands = Array.from(
+      new Set([
+        ...brands,
+        ...artifactBrands,
+        ...(partnerDossier?.thaiBrandsCarried ?? []),
+      ])
+    );
+    const positioning = detectPortfolioPositioning({
+      carriedBrands: enrichedBrands,
+      researchSummary,
+      conflictNotes: partnerDossier?.conflictNotes ?? null,
+    });
+    const hasDirectBuyerEmail = Boolean(
+      bestContact?.email && !isGeneralInboxEmail(bestContact.email)
+    );
+
+    const medianShelfLocalLabel: string | null = null;
+
+    const existingPitchesMap = normalizeExistingPitchesMap(entity.aiPitchesByProductJson);
+    const prevRaw = existingPitchesMap?.[pitchKey];
+    const prevObj =
+      prevRaw && typeof prevRaw === "object" && !Array.isArray(prevRaw)
+        ? (prevRaw as Record<string, unknown>)
+        : null;
+    const previousPitch: PreviousPitchSummary | null = prevObj
+      ? {
+          subject: typeof prevObj.pitchEmailSubject === "string" ? prevObj.pitchEmailSubject : null,
+          aiOpener: typeof prevObj.aiOpener === "string" ? prevObj.aiOpener : null,
+          blockParagraphs:
+            prevObj.blockParagraphs &&
+            typeof prevObj.blockParagraphs === "object" &&
+            !Array.isArray(prevObj.blockParagraphs)
+              ? (prevObj.blockParagraphs as Record<string, string>)
+              : null,
+          variationAngleId:
+            typeof prevObj.variationAngleId === "string" ? prevObj.variationAngleId : null,
+        }
+      : null;
+    const variationAngle = pickNextPitchVariationAngle(previousPitch?.variationAngleId);
+    const variationNonce = `${variationAngle.id}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
     const now = new Date();
     const shipmentCount = entity.totalBlShipments || entity.totalActiveFdaSkus || null;
     const avgValuedUsd =
       entity.avgValuedShipmentUsd !== null ? Number(entity.avgValuedShipmentUsd) : null;
     const totalBlValueUsd = Number(entity.totalBlValueUsd);
+
+    const pitchBlocks = pitchBlocksState.blocks;
+    const requestedBlockIds = Array.isArray(body.activeBlockIds)
+      ? body.activeBlockIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+      : [];
+    const effectiveActiveBlockIds =
+      requestedBlockIds.length > 0
+        ? requestedBlockIds
+        : getDefaultActiveBlockIds(pitchBlocks, hasDirectBuyerEmail);
+    const selectedBlocks = pitchBlocks.filter((b) =>
+      effectiveActiveBlockIds.includes(b.id)
+    );
 
     const pitchCtx: ExportPitchContext = {
       companyName: entity.canonicalName,
@@ -250,7 +288,7 @@ export async function POST(
       shipmentCount,
       avgValuedUsd,
       totalBlValueUsd: totalBlValueUsd > 0 ? totalBlValueUsd : null,
-      carriedBrands: brands,
+      carriedBrands: enrichedBrands,
       topSuppliers: suppliers,
       website: entity.website,
       researchSummary,
@@ -262,6 +300,12 @@ export async function POST(
       positioning,
       preferredSkuName: preferredProduct?.name ?? null,
       sampleSkuLinesUsd,
+      partnerDossier,
+      hasDirectBuyerEmail,
+      selectedBlocks,
+      variationAngle,
+      variationNonce,
+      previousPitch,
     };
 
     let pitchPayload: {
@@ -271,9 +315,18 @@ export async function POST(
       recommendedCategories: string[];
       recommendedCarebeauSkus: string[];
       pitchEmailSubject: string;
+      pitchEmailSubjectTh: string;
+      aiOpener: string;
+      aiOpenerTh: string;
+      blockParagraphs: Record<string, string>;
+      blockParagraphsTh: Record<string, string>;
+      activeBlockIds: string[];
       pitchMessage: string;
+      pitchMessageTh: string;
       whatsappOpener: string;
+      whatsappOpenerTh: string;
       nextSteps: string[];
+      variationAngleId: string;
       targetContactName: string | null;
       targetContactTitle: string | null;
       nearestPortName: string | null;
@@ -284,42 +337,71 @@ export async function POST(
     };
 
     if (!secrets.geminiApiKey) {
-      const fallback = buildFallbackExportPitch(pitchCtx, entity.baseFitScore || 78);
+      const fallback = buildFallbackExportPitch(pitchCtx, entity.baseFitScore || 78, pitchBlocks);
       pitchPayload = {
         ...fallback,
+        blockParagraphs: {},
+        blockParagraphsTh: {},
+        activeBlockIds: effectiveActiveBlockIds,
+        variationAngleId: variationAngle.id,
         targetContactName: bestContact?.fullName ?? null,
         targetContactTitle: bestContact?.jobTitle ?? null,
         nearestPortName: nearestPortHit?.port.name ?? null,
         portfolioUrl: CAREBEAU_PORTFOLIO_URL,
-        pitchVersion: "v2_hybrid_40countries",
+        pitchVersion: "v7_bilingual_fast_varied",
         productId: preferredProductId,
         generatedAt: now.toISOString(),
       };
     } else {
       const adapter = aiGateway.getAdapter("GOOGLE_GEMINI");
+      // Lean schema: skip duplicating full pitchMessage/pitchMessageTh (assembled in 0.1ms below) to cut output tokens & latency by ~55%.
       const schema = {
         type: "OBJECT",
         properties: {
           fitScore: { type: "INTEGER" },
-          profileSummary: { type: "STRING" },
-          positioningAngle: { type: "STRING" },
           recommendedCategories: { type: "ARRAY", items: { type: "STRING" } },
           recommendedCarebeauSkus: { type: "ARRAY", items: { type: "STRING" } },
           pitchEmailSubject: { type: "STRING" },
-          pitchMessage: { type: "STRING" },
+          pitchEmailSubjectTh: { type: "STRING" },
+          aiOpener: { type: "STRING" },
+          aiOpenerTh: { type: "STRING" },
+          blockParagraphs: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              properties: {
+                blockId: { type: "STRING" },
+                text: { type: "STRING" },
+              },
+              required: ["blockId", "text"],
+            },
+          },
+          blockParagraphsTh: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              properties: {
+                blockId: { type: "STRING" },
+                text: { type: "STRING" },
+              },
+              required: ["blockId", "text"],
+            },
+          },
           whatsappOpener: { type: "STRING" },
-          nextSteps: { type: "ARRAY", items: { type: "STRING" } },
+          whatsappOpenerTh: { type: "STRING" },
         },
         required: [
           "fitScore",
-          "profileSummary",
-          "positioningAngle",
           "recommendedCategories",
           "recommendedCarebeauSkus",
           "pitchEmailSubject",
-          "pitchMessage",
+          "pitchEmailSubjectTh",
+          "aiOpener",
+          "aiOpenerTh",
+          "blockParagraphs",
+          "blockParagraphsTh",
           "whatsappOpener",
-          "nextSteps",
+          "whatsappOpenerTh",
         ],
       };
 
@@ -327,32 +409,123 @@ export async function POST(
 
       const aiRes = await adapter.generateStructured<{
         fitScore: number;
-        profileSummary: string;
-        positioningAngle: string;
         recommendedCategories: string[];
         recommendedCarebeauSkus: string[];
         pitchEmailSubject: string;
-        pitchMessage: string;
+        pitchEmailSubjectTh: string;
+        aiOpener: string;
+        aiOpenerTh: string;
+        blockParagraphs: Array<{ blockId: string; text: string }>;
+        blockParagraphsTh: Array<{ blockId: string; text: string }>;
         whatsappOpener: string;
-        nextSteps: string[];
+        whatsappOpenerTh: string;
       }>({
         providerKey: "GOOGLE_GEMINI",
         modelId: "gemini-2.5-flash",
         secretKey: secrets.geminiApiKey,
         prompt,
         schema,
-        temperature: 0.3,
-        maxOutputTokens: 1500,
-        timeoutMs: 28_000,
+        temperature: 0.95,
+        maxOutputTokens: 2000,
+        timeoutMs: 25_000,
       });
 
-      pitchPayload = {
+      const signatureIds = new Set(
+        pitchBlocks.filter((b) => b.category === "SIGNATURE").map((b) => b.id)
+      );
+      const blockParagraphMap: Record<string, string> = {};
+      if (Array.isArray(aiRes.data.blockParagraphs)) {
+        for (const item of aiRes.data.blockParagraphs) {
+          if (!item?.blockId || !item?.text || signatureIds.has(item.blockId)) continue;
+          const cleaned = humanizeOutreachText(item.text);
+          if (cleaned) blockParagraphMap[item.blockId] = cleaned;
+        }
+      }
+      const blockParagraphMapTh: Record<string, string> = {};
+      if (Array.isArray(aiRes.data.blockParagraphsTh)) {
+        for (const item of aiRes.data.blockParagraphsTh) {
+          if (!item?.blockId || !item?.text || signatureIds.has(item.blockId)) continue;
+          const cleaned = item.text.trim();
+          if (cleaned) blockParagraphMapTh[item.blockId] = cleaned;
+        }
+      }
+
+      const curatedCats = buildCuratedProductCategoriesPhrase(positioning, partnerDossier);
+      const retailersStr = partnerDossier?.keyRetailAccounts.slice(0, 2).join(" and ") || "";
+      const cleanOpener = humanizeOutreachText(aiRes.data.aiOpener);
+      const cleanOpenerTh = (aiRes.data.aiOpenerTh || "").trim();
+
+      const assembledMessage = assembleEmailFromBlocks({
+        greeting: buildPitchGreeting(pitchCtx, "EN"),
+        aiOpener: cleanOpener,
+        includeAiOpener: true,
+        blocks: pitchBlocks,
+        activeBlockIds: effectiveActiveBlockIds,
+        blockParagraphs: blockParagraphMap,
+        language: "EN",
+        tokenContext: {
+          companyName: entity.canonicalName,
+          contactName: bestContact?.firstName || `${entity.canonicalName} team`,
+          country: cfg.name,
+          dutyAdvantage: buildDutyAdvantagePhrase(cfg.ftaDutyPct, cfg.regSummary),
+          retailers: retailersStr,
+          productCategories: curatedCats,
+        },
+      });
+      const assembledMessageTh = assembleEmailFromBlocks({
+        greeting: buildPitchGreeting(pitchCtx, "TH"),
+        aiOpener: cleanOpenerTh,
+        includeAiOpener: true,
+        blocks: pitchBlocks,
+        activeBlockIds: effectiveActiveBlockIds,
+        blockParagraphs: blockParagraphMapTh,
+        language: "TH",
+        tokenContext: {
+          companyName: entity.canonicalName,
+          contactName: bestContact?.firstName || `ทีมงาน ${entity.canonicalName}`,
+          country: cfg.name,
+          dutyAdvantage: buildDutyAdvantagePhraseTh(cfg.ftaDutyPct, cfg.regSummary),
+          retailers: retailersStr,
+          productCategories: curatedCats,
+        },
+      });
+
+      const derivedProfileSummary = `${entity.canonicalName} (${cfg.name}) - ${entity.entityRole.replace(/_/g, " ").toLowerCase()}${enrichedBrands.length > 0 ? `, carrying ${enrichedBrands.slice(0, 3).join(", ")}` : ""}.`;
+      const derivedNextSteps = [
+        bestContact?.email
+          ? `Send email to ${bestContact.fullName} (${bestContact.email}) with curated 4-6 Carebeau SKUs`
+          : "Route via general inbox to Business Development / Brand Sourcing Manager",
+        `Prepare 1-2 page Product Opportunity Sheet for ${entity.canonicalName}`,
+        `Follow up via WhatsApp / Viber after 2 business days`,
+      ];
+
+      const humanized = humanizeGeneratedPitch({
         ...aiRes.data,
+        profileSummary: derivedProfileSummary,
+        positioningAngle: positioning.avoidCannibalizingNote,
+        nextSteps: derivedNextSteps,
+        aiOpener: cleanOpener,
+        aiOpenerTh: cleanOpenerTh,
+        blockParagraphs: blockParagraphMap,
+        blockParagraphsTh: blockParagraphMapTh,
+        pitchMessage: assembledMessage,
+        pitchMessageTh: assembledMessageTh,
+      });
+      pitchPayload = {
+        ...humanized,
+        pitchEmailSubjectTh: (aiRes.data.pitchEmailSubjectTh || "").trim(),
+        aiOpenerTh: cleanOpenerTh,
+        blockParagraphs: blockParagraphMap,
+        blockParagraphsTh: blockParagraphMapTh,
+        activeBlockIds: effectiveActiveBlockIds,
+        pitchMessageTh: assembledMessageTh,
+        whatsappOpenerTh: (aiRes.data.whatsappOpenerTh || "").trim(),
+        variationAngleId: variationAngle.id,
         targetContactName: bestContact?.fullName ?? null,
         targetContactTitle: bestContact?.jobTitle ?? null,
         nearestPortName: nearestPortHit?.port.name ?? null,
         portfolioUrl: CAREBEAU_PORTFOLIO_URL,
-        pitchVersion: "v2_hybrid_40countries",
+        pitchVersion: "v7_bilingual_fast_varied",
         productId: preferredProductId,
         generatedAt: now.toISOString(),
       };

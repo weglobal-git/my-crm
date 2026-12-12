@@ -1,146 +1,160 @@
 import React from "react";
-import { Check, Plus, Search, SlidersHorizontal } from "lucide-react";
 
+const SKELETON_STAGE_LABELS = [
+  "Homework",
+  "Pitch Sent",
+  "Replied",
+  "Video Call",
+  "Visit / Negotiate",
+  "Won → CRM",
+];
+
+/**
+ * Unified /plan loading skeleton matching exact live geometry:
+ * - Top underline mode tabs
+ * - Flat annual summary & Gmail strip
+ * - Fixed h-[310px] Map canvas + borderless right country list
+ * - 6-column minimal borderless Kanban board
+ */
 export default function ExportPlanLoading() {
   return (
-    <div className="flex flex-col w-full h-full bg-[#252728]">
-      <main className="flex-1 overflow-hidden hide-scrollbar p-2 flex flex-col">
-        <div className="max-w-[1400px] mx-auto w-full flex-1 flex flex-col min-h-0">
-          <div className="flex flex-col h-full bg-[#252728] overflow-hidden select-none p-2">
-            <div className="w-full h-full flex flex-col md:flex-row gap-6 items-stretch overflow-hidden">
-              {/* LEFT: 2-Group Filter Sidebar Skeleton (100% matched with /product) */}
-              <div className="hidden md:flex w-full md:w-60 lg:w-64 shrink-0 h-full flex-col select-none gap-2 pb-2">
-                {/* TOP: CATEGORY */}
-                <div className="flex-1 min-h-0 flex flex-col">
-                  <div className="h-10 flex items-center justify-between px-2 shrink-0">
-                    <span className="font-black text-xs uppercase text-slate-100 tracking-wider">
-                      CATEGORY
-                    </span>
-                  </div>
-                  <div className="relative mb-2 mt-0.5 shrink-0">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
-                    <div className="w-full bg-[#3A3B3C] rounded-full pl-8 pr-7 py-1 text-xs text-slate-500 flex items-center select-none">
-                      Search category...
-                    </div>
-                  </div>
-                  <div className="flex-1 min-h-0 overflow-hidden flex flex-col gap-0.5 pr-1">
-                    <div className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border bg-[#2D2E30] border-[#4E5052] text-slate-100">
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <div className="w-4 h-4 rounded shrink-0 flex items-center justify-center border bg-[#2D2E30] border-[#4E5052] text-slate-200">
-                          <Check className="w-3 h-3 stroke-[2.5]" />
-                        </div>
-                        <span className="text-xs font-bold uppercase tracking-wider truncate">ALL</span>
-                      </div>
-                      <div className="h-3.5 w-6 rounded bg-[#3A3B3C] animate-pulse" />
-                    </div>
-                    {[1, 2, 3, 4, 5, 6].map((i) => (
-                      <div key={i} className="w-full flex items-center justify-between gap-2 px-2.5 py-1 rounded-md">
-                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                          <div className="w-4 h-4 rounded shrink-0 flex items-center justify-center border bg-[#2D2E30] border-[#4E5052] text-slate-200">
-                            <Check className="w-3 h-3 stroke-[2.5]" />
-                          </div>
-                          <div className="h-3 w-28 rounded bg-[#3A3B3C] animate-pulse" />
-                        </div>
-                        <div className="h-3 w-5 rounded bg-[#3A3B3C]/70 animate-pulse" />
-                      </div>
-                    ))}
-                  </div>
-                </div>
+    <div className="flex flex-col w-full h-full bg-[#252728] overflow-hidden select-none">
+      <div className="flex flex-col h-full px-3 pt-2 pb-1 gap-2 overflow-hidden">
+        {/* 1. Top Mode Tabs Skeleton */}
+        <div className="flex items-center gap-5 border-b border-[#3A3B3C]/70 shrink-0">
+          <div className="relative pb-2 flex items-center gap-1.5">
+            <span className="text-xs font-bold text-slate-200">
+              Progress Tracking
+            </span>
+            <span className="h-3 w-4 rounded bg-[#3A3B3C] animate-pulse" />
+            <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#C7F33C] rounded-full" />
+          </div>
+          <div className="pb-2 flex items-center gap-1.5">
+            <span className="text-xs font-bold text-slate-500">
+              Market Intelligence
+            </span>
+            <span className="h-3 w-6 rounded bg-[#3A3B3C]/70 animate-pulse" />
+          </div>
+        </div>
 
-                <div className="border-t border-[#3A3B3C]/60 my-0.5 shrink-0" />
+        {/* 2. Flat Annual Summary & Gmail Strip Skeleton */}
+        <div className="flex items-center justify-between gap-3 py-1 shrink-0">
+          <div className="flex items-center gap-4">
+            <div className="flex items-center gap-1.5">
+              <span className="h-5 w-10 rounded-full bg-[#3A3B3C]/60 animate-pulse" />
+              <span className="h-5 w-10 rounded-full bg-[#3A3B3C] animate-pulse" />
+              <span className="h-5 w-10 rounded-full bg-[#3A3B3C]/60 animate-pulse" />
+            </div>
+            <span className="h-3.5 w-20 rounded bg-[#3A3B3C]/70 animate-pulse" />
+            <span className="h-3.5 w-24 rounded bg-[#3A3B3C]/70 animate-pulse" />
+            <span className="h-3.5 w-20 rounded bg-[#3A3B3C]/70 animate-pulse" />
+          </div>
+          <div className="flex items-center gap-2.5">
+            <span className="h-5 w-16 rounded-full bg-[#3A3B3C]/60 animate-pulse" />
+            <span className="h-6 w-24 rounded-full bg-[#3A3B3C] animate-pulse" />
+          </div>
+        </div>
 
-                {/* BOTTOM: COUNTRY */}
-                <div className="flex-1 min-h-0 flex flex-col">
-                  <div className="h-8 flex items-center justify-between px-2 shrink-0">
-                    <span className="font-black text-xs uppercase text-slate-100 tracking-wider">
-                      COUNTRY
-                    </span>
-                  </div>
-                  <div className="relative mb-2 mt-0.5 shrink-0">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
-                    <div className="w-full bg-[#3A3B3C] rounded-full pl-8 pr-7 py-1 text-xs text-slate-500 flex items-center select-none">
-                      Search country...
-                    </div>
-                  </div>
-                  <div className="flex-1 min-h-0 overflow-hidden flex flex-col gap-0.5 pr-1">
-                    <div className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border bg-[#2D2E30] border-[#4E5052] text-slate-100">
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <div className="w-4 h-4 rounded shrink-0 flex items-center justify-center border bg-[#2D2E30] border-[#4E5052] text-slate-200">
-                          <Check className="w-3 h-3 stroke-[2.5]" />
-                        </div>
-                        <span className="text-xs font-bold uppercase tracking-wider truncate">ALL</span>
-                      </div>
-                      <div className="h-3.5 w-6 rounded bg-[#3A3B3C] animate-pulse" />
-                    </div>
-                    {[1, 2, 3, 4, 5, 6].map((i) => (
-                      <div key={i} className="w-full flex items-center justify-between gap-2 px-2.5 py-1 rounded-md">
-                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                          <div className="w-4 h-4 rounded shrink-0 flex items-center justify-center border bg-[#2D2E30] border-[#4E5052] text-slate-200">
-                            <Check className="w-3 h-3 stroke-[2.5]" />
-                          </div>
-                          <div className="h-3 w-24 rounded bg-[#3A3B3C] animate-pulse" />
-                        </div>
-                        <div className="h-3 w-6 rounded bg-[#3A3B3C]/70 animate-pulse" />
-                      </div>
-                    ))}
-                  </div>
+        {/* 3. Fixed Map Area Skeleton (exact h-[310px] matching live TrackingWorldMap) */}
+        <div className="w-full shrink-0 space-y-1.5">
+          {/* Map Toolbar Skeleton */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <span className="h-6 w-32 rounded-lg bg-[#1C1C1D] animate-pulse" />
+              <span className="h-6 w-44 rounded bg-[#3A3B3C]/60 animate-pulse" />
+              <span className="hidden sm:inline-block h-3 w-24 rounded bg-[#3A3B3C]/50 animate-pulse" />
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="h-4 w-24 rounded-full bg-[#3A3B3C]/70 animate-pulse" />
+              <span className="h-4 w-24 rounded bg-[#3A3B3C]/50 animate-pulse" />
+              <span className="h-4 w-14 rounded bg-[#3A3B3C]/50 animate-pulse" />
+            </div>
+          </div>
+
+          {/* 9-col Map Silhouette + 3-col Borderless Country List (both locked h-[48vh]) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            <div className="lg:col-span-9 h-[48vh] min-h-[380px] max-h-[520px] rounded-xl bg-[#2D2F31]/45 flex items-center justify-center animate-pulse">
+              <div className="w-3/4 h-4/5 rounded-2xl bg-[#3A3B3C]/35" />
+            </div>
+
+            <div className="lg:col-span-3 h-[48vh] min-h-[380px] max-h-[520px] flex flex-col overflow-hidden">
+              <div className="flex items-center justify-between pb-1.5 mb-1 border-b border-[#3A3B3C]/60 shrink-0">
+                <div className="flex items-center gap-2">
+                  <span className="h-3 w-8 rounded bg-[#3A3B3C]" />
+                  <span className="h-3 w-4 rounded bg-[#3A3B3C]/60" />
+                  <span className="h-3 w-4 rounded bg-[#3A3B3C]/60" />
+                  <span className="h-3 w-4 rounded bg-[#3A3B3C]/60" />
+                  <span className="h-3 w-4 rounded bg-[#3A3B3C]/60" />
                 </div>
+                <span className="h-3 w-5 rounded bg-[#3A3B3C]/50" />
               </div>
 
-              {/* RIGHT: Main Table Area Skeleton (100% matched with /product) */}
-              <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden w-full">
-                <div className="hidden md:flex h-10 items-center justify-between mb-2 px-3 sticky top-0 bg-[#252728] z-20">
-                  <span className="font-black text-xs uppercase text-slate-100 tracking-wider">
-                    IMPORTERS
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <div className="hidden md:flex gap-1 bg-[#1E1F21] p-1 rounded-full shrink-0">
-                      <div className="px-3 py-1 text-xs font-bold rounded-full bg-[#3A3B3C] text-white">
-                        IMPORTERS
-                      </div>
-                      <div className="px-3 py-1 text-xs font-bold rounded-full text-slate-400">
-                        MARKET
-                      </div>
-                      <div className="px-3 py-1 text-xs font-bold rounded-full text-slate-400">
-                        EXPORT
-                      </div>
+              <div className="flex-1 min-h-0 overflow-hidden space-y-2 pt-1">
+                {Array.from({ length: 10 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="flex items-center justify-between gap-2 px-1 animate-pulse"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-2 h-2 rounded-[2px] bg-[#3A3B3C]" />
+                      <span className="h-3 w-4 rounded bg-[#3A3B3C]/60" />
+                      <span className="h-3 w-24 rounded bg-[#3A3B3C]" />
                     </div>
-                    <div className="w-8 h-8 rounded-full bg-[#3A3B3C] flex items-center justify-center text-slate-400">
-                      <Search className="w-3.5 h-3.5" />
-                    </div>
-                    <div className="w-8 h-8 rounded-full border border-[#3A3B3C] bg-[#252728] flex items-center justify-center text-slate-400">
-                      <SlidersHorizontal className="w-3.5 h-3.5" />
-                    </div>
-                    <div className="w-8 h-8 rounded-full bg-[#C7F33C] flex items-center justify-center text-black">
-                      <Plus className="w-4 h-4 stroke-[2.5]" />
-                    </div>
+                    <span className="h-3 w-12 rounded bg-[#3A3B3C]/70" />
                   </div>
-                </div>
-
-                <div className="flex-1 min-h-0 overflow-hidden pr-1">
-                  <div className="border-b border-[#4E5052] px-3 py-1.5 flex items-center gap-2">
-                    <span className="w-1.5 h-3.5 bg-[#C7F33C] rounded-full shrink-0" />
-                    <div className="h-3.5 w-28 rounded bg-[#3A3B3C] animate-pulse" />
-                  </div>
-                  {Array.from({ length: 12 }).map((_, idx) => (
-                    <div
-                      key={idx}
-                      className="w-full px-3 py-1.5 min-h-[36px] flex items-center border-b border-[#3A3B3C]/60 animate-pulse"
-                    >
-                      <div className="grid grid-cols-[minmax(0,1fr)_140px_190px_80px] gap-3 items-center w-full">
-                        <div className="h-3.5 w-52 rounded bg-[#3A3B3C]" />
-                        <div className="h-3 w-24 rounded bg-[#3A3B3C]/80" />
-                        <div className="h-3 w-32 rounded bg-[#3A3B3C]/70" />
-                        <div className="h-3 w-12 rounded bg-[#3A3B3C] ml-auto" />
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                ))}
               </div>
             </div>
           </div>
         </div>
-      </main>
+
+        {/* 4. Bottom Kanban Workspace Skeleton */}
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden gap-1.5 pt-1">
+          <div className="flex items-center justify-between gap-2 py-1 shrink-0">
+            <div className="flex items-center gap-3">
+              <span className="h-5 w-36 rounded bg-[#3A3B3C]/60 animate-pulse" />
+              <span className="h-4 w-20 rounded bg-[#3A3B3C]/50 animate-pulse" />
+              <span className="h-4 w-20 rounded bg-[#3A3B3C]/50 animate-pulse" />
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="h-6 w-24 rounded-full bg-[#3A3B3C]/60 animate-pulse" />
+              <span className="h-7 w-16 rounded-full bg-[#3A3B3C] animate-pulse" />
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <div className="flex gap-4 overflow-hidden">
+              {SKELETON_STAGE_LABELS.map((label) => (
+                <div
+                  key={label}
+                  className="flex flex-col min-w-[200px] flex-1"
+                >
+                  <div className="flex items-center justify-between px-1.5 py-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-[#3A3B3C]" />
+                      <span className="text-xs font-semibold text-slate-400">
+                        {label}
+                      </span>
+                    </div>
+                    <span className="h-5 w-6 rounded-full bg-[#3A3B3C] animate-pulse" />
+                  </div>
+                  <div className="border-t border-[#3A3B3C]/60 divide-y divide-[#3A3B3C]/40">
+                    {[1, 2].map((row) => (
+                      <div
+                        key={row}
+                        className="py-2.5 px-2 space-y-1.5 animate-pulse"
+                      >
+                        <div className="h-3 w-36 rounded bg-[#3A3B3C]" />
+                        <div className="h-2.5 w-24 rounded bg-[#3A3B3C]/60" />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

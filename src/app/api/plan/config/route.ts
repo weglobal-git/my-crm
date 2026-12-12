@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requirePlanAdmin } from "@/lib/plan/auth";
+import { requirePlanStrictAdmin } from "@/lib/plan/auth";
 import {
   getExportMonthlyUsageBreakdown,
   getMaskedExportApiConfig,
@@ -24,7 +24,7 @@ function mapErrorStatus(msg: string): number {
 
 export async function GET() {
   try {
-    await requirePlanAdmin();
+    await requirePlanStrictAdmin();
     const [config, monthlyUsage] = await Promise.all([
       getMaskedExportApiConfig(),
       getExportMonthlyUsageBreakdown(),
@@ -44,7 +44,7 @@ export async function GET() {
 
 async function handleSaveConfig(request: Request) {
   try {
-    await requirePlanAdmin();
+    await requirePlanStrictAdmin();
     let rawBody: unknown;
     try {
       rawBody = await request.json();

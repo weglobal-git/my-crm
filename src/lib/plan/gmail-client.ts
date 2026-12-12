@@ -1,0 +1,1149 @@
+import "server-only";
+
+import { google } from "googleapis";
+import prisma from "@/lib/prisma";
+import {
+  extractCorporateDomainFromEmail,
+  extractEmailAddress,
+  type GmailConnectionStatusDto,
+  type GmailHistoryMessageDto,
+  type GmailHistoryResponseDto,
+} from "./core/tracking-types";
+import {
+  buildReferencesChain,
+  isAutomatedNoiseEmail,
+  parseEmailAddressList,
+} from "./core/gmail-helpers";
+import {
+  notifyExportGmailReply,
+  runExportFollowUpDueWatchdog,
+  triageInboundReplyWithAi,
+  upsertReferredContactFromReply,
+} from "./gmail-watchdog";
+
+export const EXPORT_GMAIL_CONFIG_ID = "export_plan_gmail_oauth";
+
+interface StoredGmailConfig {
+  refreshToken: string;
+  emailAddress: string;
+  connectedByUserId?: string | null;
+  connectedAt?: string | null;
+  lastSyncedAt?: string | null;
+}
+
+function getGmailOAuthCredentials(): { clientId: string; clientSecret: string } | null {
+  const clientId =
+    process.env.GOOGLE_GMAIL_CLIENT_ID ||
+    process.env.GOOGLE_CLIENT_ID ||
+    process.env.GOOGLE_DRIVE_CLIENT_ID ||
+    "";
+  const clientSecret =
+    process.env.GOOGLE_GMAIL_CLIENT_SECRET ||
+    process.env.GOOGLE_CLIENT_SECRET ||
+    process.env.GOOGLE_DRIVE_CLIENT_SECRET ||
+    "";
+  if (!clientId.trim() || !clientSecret.trim()) return null;
+  return { clientId: clientId.trim(), clientSecret: clientSecret.trim() };
+}
+
+export function getGmailRedirectUri(origin?: string): string {
+  const base =
+    origin ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.NEXTAUTH_URL ||
+    "http://localhost:3003";
+  return `${base.replace(/\/$/, "")}/api/plan/gmail/callback`;
+}
+
+function createGmailOAuthClient(origin?: string) {
+  const creds = getGmailOAuthCredentials();
+  if (!creds) {
+    throw new Error(
+      "Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured."
+    );
+  }
+  return new google.auth.OAuth2(
+    creds.clientId,
+    creds.clientSecret,
+    getGmailRedirectUri(origin)
+  );
+}
+
+async function readStoredGmailConfig(): Promise<StoredGmailConfig | null> {
+  const row = await prisma.systemConfig.findUnique({
+    where: { id: EXPORT_GMAIL_CONFIG_ID },
+    select: { googleRefreshToken: true },
+  });
+  if (!row?.googleRefreshToken) return null;
+  try {
+    const parsed = JSON.parse(row.googleRefreshToken) as StoredGmailConfig;
+    if (!parsed.refreshToken || !parsed.emailAddress) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function writeStoredGmailConfig(cfg: StoredGmailConfig): Promise<void> {
+  const serialized = JSON.stringify(cfg);
+  await prisma.systemConfig.upsert({
+    where: { id: EXPORT_GMAIL_CONFIG_ID },
+    create: { id: EXPORT_GMAIL_CONFIG_ID, googleRefreshToken: serialized },
+    update: { googleRefreshToken: serialized },
+  });
+}
+
+export async function getGmailConnectionStatus(
+  origin?: string
+): Promise<GmailConnectionStatusDto> {
+  const configured = Boolean(getGmailOAuthCredentials());
+  const stored = await readStoredGmailConfig();
+  return {
+    configured,
+    connected: Boolean(stored?.refreshToken && stored?.emailAddress),
+    emailAddress: stored?.emailAddress ?? null,
+    lastSyncedAt: stored?.lastSyncedAt ?? null,
+    redirectUriHint: getGmailRedirectUri(origin),
+  };
+}
+
+export function buildGmailAuthUrl(origin?: string): string {
+  const client = createGmailOAuthClient(origin);
+  return client.generateAuthUrl({
+    access_type: "offline",
+    prompt: "consent",
+    scope: [
+      "https://www.googleapis.com/auth/gmail.send",
+      "https://www.googleapis.com/auth/gmail.readonly",
+      "https://www.googleapis.com/auth/userinfo.email",
+    ],
+  });
+}
+
+export async function completeGmailOAuthCallback(
+  code: string,
+  origin: string,
+  userId: string
+): Promise<{ emailAddress: string }> {
+  const client = createGmailOAuthClient(origin);
+  const { tokens } = await client.getToken(code);
+  const existing = await readStoredGmailConfig();
+  const refreshToken = tokens.refresh_token || existing?.refreshToken;
+  if (!refreshToken) {
+    throw new Error(
+      "Google did not return a refresh token. Revoke prior access and reconnect with consent."
+    );
+  }
+  client.setCredentials({
+    access_token: tokens.access_token,
+    refresh_token: refreshToken,
+  });
+
+  const gmail = google.gmail({ version: "v1", auth: client });
+  const profile = await gmail.users.getProfile({ userId: "me" });
+  const emailAddress = profile.data.emailAddress?.trim().toLowerCase();
+  if (!emailAddress) {
+    throw new Error("Unable to read Gmail email address from connected account.");
+  }
+
+  await writeStoredGmailConfig({
+    refreshToken,
+    emailAddress,
+    connectedByUserId: userId,
+    connectedAt: new Date().toISOString(),
+    lastSyncedAt: existing?.lastSyncedAt ?? null,
+  });
+
+  return { emailAddress };
+}
+
+export async function disconnectGmailAccount(): Promise<void> {
+  await prisma.systemConfig
+    .delete({ where: { id: EXPORT_GMAIL_CONFIG_ID } })
+    .catch(() => undefined);
+}
+
+function encodeMimeHeaderUtf8(value: string): string {
+  const clean = value.replace(/[\r\n]+/g, " ").trim();
+  if (/^[\x20-\x7E]*$/.test(clean)) return clean;
+  return `=?UTF-8?B?${Buffer.from(clean, "utf8").toString("base64")}?=`;
+}
+
+function buildRawMimeMessage(params: {
+  from: string;
+  to: string;
+  cc?: string | null;
+  subject: string;
+  body: string;
+  inReplyTo?: string | null;
+  references?: string | null;
+}): string {
+  const referencesHeader = buildReferencesChain(params.references, params.inReplyTo);
+  const lines = [
+    `From: ${params.from}`,
+    `To: ${params.to}`,
+    ...(params.cc ? [`Cc: ${params.cc}`] : []),
+    `Subject: ${encodeMimeHeaderUtf8(params.subject)}`,
+    ...(params.inReplyTo ? [`In-Reply-To: ${params.inReplyTo}`] : []),
+    ...(referencesHeader ? [`References: ${referencesHeader}`] : []),
+    "MIME-Version: 1.0",
+    'Content-Type: text/plain; charset="UTF-8"',
+    "Content-Transfer-Encoding: base64",
+    "",
+    Buffer.from(params.body, "utf8").toString("base64"),
+  ];
+  return Buffer.from(lines.join("\r\n"), "utf8")
+    .toString("base64")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+export async function sendTrackedPitchEmail(params: {
+  entityId: string;
+  to: string;
+  cc?: string | null;
+  subject: string;
+  body: string;
+  userId: string;
+  followUpDays?: number;
+  threadId?: string | null;
+  inReplyTo?: string | null;
+  references?: string | null;
+  quotedText?: string | null;
+}): Promise<{
+  activityId: string;
+  gmailMessageId: string | null;
+  gmailThreadId: string | null;
+  fromEmail: string;
+  nextStage: string;
+  nextFollowUpAt: string | null;
+}> {
+  const stored = await readStoredGmailConfig();
+  if (!stored) {
+    throw new Error("Gmail is not connected. Connect Gmail first.");
+  }
+
+  const myEmail = stored.emailAddress.trim().toLowerCase();
+  const parsedTo = parseEmailAddressList(params.to);
+  if (parsedTo.length === 0) {
+    throw new Error("Please provide a valid recipient email address.");
+  }
+  const externalTo = parsedTo.filter((addr) => addr !== myEmail);
+  if (externalTo.length === 0) {
+    throw new Error(
+      `Cannot send email to your own connected Gmail address (${myEmail}).`
+    );
+  }
+  const toSet = new Set(externalTo);
+  const externalCc = parseEmailAddressList(params.cc).filter(
+    (addr) => addr !== myEmail && !toSet.has(addr)
+  );
+
+  const client = createGmailOAuthClient();
+  client.setCredentials({ refresh_token: stored.refreshToken });
+  const gmail = google.gmail({ version: "v1", auth: client });
+
+  const cleanBody = params.body.trim();
+  const cleanQuote = params.quotedText?.trim() || "";
+  const wireBody = cleanQuote ? `${cleanBody}\n\n${cleanQuote}` : cleanBody;
+
+  const raw = buildRawMimeMessage({
+    from: stored.emailAddress,
+    to: externalTo.join(", "),
+    cc: externalCc.length > 0 ? externalCc.join(", ") : null,
+    subject: params.subject.trim(),
+    body: wireBody,
+    inReplyTo: params.inReplyTo?.trim() || null,
+    references: params.references?.trim() || null,
+  });
+
+  const sentRes = await gmail.users.messages.send({
+    userId: "me",
+    requestBody: {
+      raw,
+      ...(params.threadId?.trim() ? { threadId: params.threadId.trim() } : {}),
+    },
+  });
+
+  const gmailMessageId = sentRes.data.id || null;
+  const gmailThreadId = sentRes.data.threadId || null;
+  const now = new Date();
+  const followUpDays = params.followUpDays ?? 5;
+  const autoFollowUp =
+    followUpDays > 0 ? new Date(now.getTime() + followUpDays * 24 * 60 * 60 * 1000) : null;
+
+  const entity = await prisma.exportEntity.findUnique({
+    where: { id: params.entityId },
+    select: { trackingStage: true, nextFollowUpAt: true, trackingOwnerId: true },
+  });
+  if (!entity) {
+    throw new Error("Tracked company not found");
+  }
+
+  const nextStage =
+    !entity.trackingStage || entity.trackingStage === "HOMEWORK"
+      ? "PITCH_SENT"
+      : entity.trackingStage;
+  const nextFollowUpDate = entity.nextFollowUpAt || autoFollowUp;
+  const snippet = `Email sent: ${params.subject.trim()}`.slice(0, 140);
+
+  const activity = await prisma.$transaction(async (tx) => {
+    const created = await tx.exportEntityActivity.create({
+      data: {
+        entityId: params.entityId,
+        userId: params.userId,
+        activityType: "EMAIL_SENT",
+        content: params.body.trim(),
+        emailSubject: params.subject.trim(),
+        emailFrom: stored.emailAddress,
+        emailTo: params.to.trim().toLowerCase(),
+        gmailThreadId,
+        gmailMessageId,
+      },
+      select: { id: true },
+    });
+
+    if (entity.trackingStage !== nextStage) {
+      await tx.exportEntityActivity.create({
+        data: {
+          entityId: params.entityId,
+          userId: params.userId,
+          activityType: "STAGE_CHANGE",
+          content: `Stage moved automatically to Pitch Sent after sending email to ${params.to.trim()}`,
+        },
+      });
+    }
+
+    await tx.exportEntity.update({
+      where: { id: params.entityId },
+      data: {
+        trackingStage: nextStage,
+        trackedAt: entity.trackingStage ? undefined : now,
+        trackingOwnerId: entity.trackingOwnerId || params.userId,
+        lastEmailSentAt: now,
+        lastActivityAt: now,
+        lastActivitySnippet: snippet,
+        nextFollowUpAt: nextFollowUpDate,
+      },
+    });
+
+    return created;
+  });
+
+  return {
+    activityId: activity.id,
+    gmailMessageId,
+    gmailThreadId,
+    fromEmail: stored.emailAddress,
+    nextStage,
+    nextFollowUpAt: nextFollowUpDate ? nextFollowUpDate.toISOString() : null,
+  };
+}
+
+function getHeader(
+  headers: Array<{ name?: string | null; value?: string | null }> | undefined,
+  name: string
+): string | null {
+  if (!headers) return null;
+  const target = name.toLowerCase();
+  const hit = headers.find((h) => h.name?.toLowerCase() === target);
+  return hit?.value ?? null;
+}
+
+export interface GmailReplySyncResult {
+  connectedEmail: string;
+  checkedThreads: number;
+  checkedInboxMessages: number;
+  newRepliesCount: number;
+  skippedNoiseCount: number;
+  autoMovedToRepliedCount: number;
+  notificationsSentCount: number;
+  followUpAlertsSentCount: number;
+  matchedEntityIds: string[];
+  skippedCooldown: boolean;
+  syncedAt: string;
+}
+
+export interface GmailReplySyncOptions {
+  minIntervalMs?: number;
+  force?: boolean;
+  enableAiTriage?: boolean;
+  checkFollowUpDue?: boolean;
+}
+
+/**
+ * Checks Gmail for inbound replies to tracked companies:
+ * 1) Polls every tracked gmailThreadId directly via threads.get (exact match)
+ * 2) Scans recent inbox messages (newer_than:14d) matching exact tracked emails or corporate rootDomain
+ * 3) Filters RFC 3834 / OOO / mailer-daemon noise + runs AI intent triage + sends Bell alerts
+ * Idempotent via unique (entityId, gmailMessageId) and server-side cooldown guard.
+ */
+export async function syncGmailRepliesForTrackedEntities(
+  options: GmailReplySyncOptions = {}
+): Promise<GmailReplySyncResult> {
+  const stored = await readStoredGmailConfig();
+  if (!stored) {
+    throw new Error("Gmail account is not connected.");
+  }
+
+  const {
+    minIntervalMs = 0,
+    force = false,
+    enableAiTriage = true,
+    checkFollowUpDue = false,
+  } = options;
+
+  if (!force && minIntervalMs > 0 && stored.lastSyncedAt) {
+    const elapsed = Date.now() - Date.parse(stored.lastSyncedAt);
+    if (Number.isFinite(elapsed) && elapsed >= 0 && elapsed < minIntervalMs) {
+      return {
+        connectedEmail: stored.emailAddress,
+        checkedThreads: 0,
+        checkedInboxMessages: 0,
+        newRepliesCount: 0,
+        skippedNoiseCount: 0,
+        autoMovedToRepliedCount: 0,
+        notificationsSentCount: 0,
+        followUpAlertsSentCount: 0,
+        matchedEntityIds: [],
+        skippedCooldown: true,
+        syncedAt: stored.lastSyncedAt,
+      };
+    }
+  }
+
+  const client = createGmailOAuthClient();
+  client.setCredentials({ refresh_token: stored.refreshToken });
+  const gmail = google.gmail({ version: "v1", auth: client });
+  const myEmail = stored.emailAddress.toLowerCase();
+
+  const trackedEntities = await prisma.exportEntity.findMany({
+    where: {
+      status: "ACTIVE",
+      trackingStage: { not: null, notIn: ["DROPPED"] },
+    },
+    select: {
+      id: true,
+      canonicalName: true,
+      countryCode: true,
+      trackingStage: true,
+      trackingOwnerId: true,
+      generalEmail: true,
+      rootDomain: true,
+      website: true,
+      lastEmailSentAt: true,
+      contacts: { select: { email: true } },
+      trackingActivities: {
+        where: { isDeleted: false, gmailThreadId: { not: null } },
+        select: { gmailThreadId: true, gmailMessageId: true },
+        orderBy: { createdAt: "desc" },
+        take: 10,
+      },
+    },
+  });
+
+  const entityById = new Map(trackedEntities.map((e) => [e.id, e]));
+  const entityByEmail = new Map<string, string>();
+  const entityByDomain = new Map<string, string>();
+  const threadToEntityId = new Map<string, string>();
+
+  for (const e of trackedEntities) {
+    const gen = extractEmailAddress(e.generalEmail);
+    if (gen) entityByEmail.set(gen, e.id);
+    for (const c of e.contacts) {
+      const ce = extractEmailAddress(c.email);
+      if (ce) entityByEmail.set(ce, e.id);
+    }
+    const domainCandidate =
+      e.rootDomain?.toLowerCase().trim() ||
+      cleanWebsiteToDomain(e.website) ||
+      extractCorporateDomainFromEmail(e.generalEmail);
+    if (domainCandidate && !entityByDomain.has(domainCandidate)) {
+      entityByDomain.set(domainCandidate, e.id);
+    }
+    for (const act of e.trackingActivities) {
+      if (act.gmailThreadId) {
+        threadToEntityId.set(act.gmailThreadId, e.id);
+      }
+    }
+  }
+
+  const existingMsgRows = await prisma.exportEntityActivity.findMany({
+    where: {
+      entityId: { in: trackedEntities.map((e) => e.id) },
+      gmailMessageId: { not: null },
+    },
+    select: { entityId: true, gmailMessageId: true },
+  });
+  const knownMessageKeys = new Set(
+    existingMsgRows.map((r) => `${r.entityId}:${r.gmailMessageId}`)
+  );
+
+  const pendingReplies: Array<{
+    entityId: string;
+    gmailMessageId: string;
+    gmailThreadId: string | null;
+    emailFrom: string;
+    emailTo: string | null;
+    emailSubject: string | null;
+    snippet: string;
+    occurredAt: Date;
+  }> = [];
+
+  let skippedNoiseCount = 0;
+
+  const enqueueIfNew = (
+    entityId: string,
+    msg: {
+      id?: string | null;
+      threadId?: string | null;
+      snippet?: string | null;
+      internalDate?: string | null;
+      payload?: { headers?: Array<{ name?: string | null; value?: string | null }> };
+    }
+  ) => {
+    const msgId = msg.id?.trim();
+    if (!msgId) return;
+    const key = `${entityId}:${msgId}`;
+    if (knownMessageKeys.has(key)) return;
+
+    const headers = msg.payload?.headers;
+    const fromRaw = getHeader(headers, "From");
+    const fromEmail = extractEmailAddress(fromRaw);
+    if (!fromEmail || fromEmail === myEmail) return;
+
+    const subject = getHeader(headers, "Subject");
+    if (
+      isAutomatedNoiseEmail({
+        from: fromRaw,
+        subject,
+        autoSubmitted: getHeader(headers, "Auto-Submitted"),
+        precedence: getHeader(headers, "Precedence"),
+        listUnsubscribe: getHeader(headers, "List-Unsubscribe"),
+      })
+    ) {
+      knownMessageKeys.add(key);
+      skippedNoiseCount++;
+      return;
+    }
+
+    const toEmail = extractEmailAddress(getHeader(headers, "To"));
+    const snippet = (msg.snippet || subject || "Customer replied via email").trim();
+    const occurredAt = msg.internalDate
+      ? new Date(Number(msg.internalDate))
+      : new Date();
+
+    knownMessageKeys.add(key);
+    pendingReplies.push({
+      entityId,
+      gmailMessageId: msgId,
+      gmailThreadId: msg.threadId || null,
+      emailFrom: fromEmail,
+      emailTo: toEmail,
+      emailSubject: subject,
+      snippet,
+      occurredAt: Number.isNaN(occurredAt.getTime()) ? new Date() : occurredAt,
+    });
+  };
+
+  const syncMetadataHeaders = [
+    "From",
+    "To",
+    "Cc",
+    "Reply-To",
+    "Subject",
+    "Date",
+    "Auto-Submitted",
+    "Precedence",
+    "List-Unsubscribe",
+  ];
+
+  // Pass 1: Direct thread check (bounded to top 40 tracked threads per sync)
+  const threadEntries = Array.from(threadToEntityId.entries()).slice(0, 40);
+  for (const [threadId, entityId] of threadEntries) {
+    try {
+      const threadRes = await gmail.users.threads.get({
+        userId: "me",
+        id: threadId,
+        format: "metadata",
+        metadataHeaders: syncMetadataHeaders,
+      });
+      for (const msg of threadRes.data.messages || []) {
+        enqueueIfNew(entityId, msg);
+      }
+    } catch {
+      // Thread deleted or inaccessible; skip safely
+    }
+  }
+
+  // Pass 2: Recent inbox scan matching tracked contacts or corporate domains
+  let checkedInboxMessages = 0;
+  if (entityByEmail.size > 0 || entityByDomain.size > 0) {
+    const listRes = await gmail.users.messages.list({
+      userId: "me",
+      q: "in:inbox newer_than:14d -from:me",
+      maxResults: 50,
+    });
+    const inboxIds = (listRes.data.messages || [])
+      .map((m) => m.id)
+      .filter((id): id is string => Boolean(id));
+    checkedInboxMessages = inboxIds.length;
+
+    for (const msgId of inboxIds) {
+      try {
+        const msgRes = await gmail.users.messages.get({
+          userId: "me",
+          id: msgId,
+          format: "metadata",
+          metadataHeaders: syncMetadataHeaders,
+        });
+        const fromEmail = extractEmailAddress(
+          getHeader(msgRes.data.payload?.headers, "From")
+        );
+        if (!fromEmail || fromEmail === myEmail) continue;
+
+        let matchedEntityId = entityByEmail.get(fromEmail) ?? null;
+        if (!matchedEntityId) {
+          const domain = extractCorporateDomainFromEmail(fromEmail);
+          if (domain) {
+            matchedEntityId = entityByDomain.get(domain) ?? null;
+          }
+        }
+        if (matchedEntityId) {
+          enqueueIfNew(matchedEntityId, msgRes.data);
+        }
+      } catch {
+        // Ignore single message fetch failure
+      }
+    }
+  }
+
+  // Pass 2b: Recent Sent mail scan so emails sent from Gmail web/mobile also increment
+  // interaction count and keep "days since last contact" accurate (silent, no Bell alert)
+  if (entityByEmail.size > 0 || entityByDomain.size > 0) {
+    try {
+      const sentListRes = await gmail.users.messages.list({
+        userId: "me",
+        q: "in:sent newer_than:30d",
+        maxResults: 40,
+      });
+      const sentIds = (sentListRes.data.messages || [])
+        .map((m) => m.id)
+        .filter((id): id is string => Boolean(id));
+
+      for (const msgId of sentIds) {
+        try {
+          const msgRes = await gmail.users.messages.get({
+            userId: "me",
+            id: msgId,
+            format: "metadata",
+            metadataHeaders: ["From", "To", "Cc", "Subject", "Date"],
+          });
+          const headers = msgRes.data.payload?.headers;
+          const recipients = [
+            ...parseEmailAddressList(getHeader(headers, "To")),
+            ...parseEmailAddressList(getHeader(headers, "Cc")),
+          ].filter((addr) => addr !== myEmail);
+
+          let matchedEntityId: string | null = null;
+          let matchedRecipient: string | null = null;
+          for (const rec of recipients) {
+            const byEmail = entityByEmail.get(rec);
+            if (byEmail) {
+              matchedEntityId = byEmail;
+              matchedRecipient = rec;
+              break;
+            }
+            const domain = extractCorporateDomainFromEmail(rec);
+            if (domain && entityByDomain.has(domain)) {
+              matchedEntityId = entityByDomain.get(domain) ?? null;
+              matchedRecipient = rec;
+              break;
+            }
+          }
+          if (!matchedEntityId) continue;
+
+          const key = `${matchedEntityId}:${msgId}`;
+          if (knownMessageKeys.has(key)) continue;
+          knownMessageKeys.add(key);
+
+          const subject = getHeader(headers, "Subject") || "(No subject)";
+          const snippet = (msgRes.data.snippet || subject).trim();
+          const occurredAt = msgRes.data.internalDate
+            ? new Date(Number(msgRes.data.internalDate))
+            : new Date();
+          const safeDate = Number.isNaN(occurredAt.getTime()) ? new Date() : occurredAt;
+          const entity = entityById.get(matchedEntityId);
+
+          await prisma.$transaction(async (tx) => {
+            await tx.exportEntityActivity.create({
+              data: {
+                entityId: matchedEntityId,
+                userId: stored.connectedByUserId || null,
+                activityType: "EMAIL_SENT",
+                content: snippet,
+                emailSubject: subject,
+                emailFrom: myEmail,
+                emailTo: matchedRecipient,
+                gmailThreadId: msgRes.data.threadId || null,
+                gmailMessageId: msgId,
+                createdAt: safeDate,
+              },
+            });
+
+            if (
+              entity &&
+              (!entity.lastEmailSentAt || safeDate.getTime() > entity.lastEmailSentAt.getTime())
+            ) {
+              await tx.exportEntity.update({
+                where: { id: matchedEntityId },
+                data: { lastEmailSentAt: safeDate },
+              });
+              entity.lastEmailSentAt = safeDate;
+            }
+          });
+        } catch {
+          // Unique constraint race or single message error -> safely skip
+        }
+      }
+    } catch {
+      // Sent scan is best-effort; never fail reply sync
+    }
+  }
+
+  let newRepliesCount = 0;
+  let autoMovedToRepliedCount = 0;
+  let notificationsSentCount = 0;
+  const matchedSet = new Set<string>();
+
+  for (const reply of pendingReplies) {
+    const entity = entityById.get(reply.entityId);
+    if (!entity) continue;
+
+    const triage = enableAiTriage
+      ? await triageInboundReplyWithAi({
+          companyName: entity.canonicalName,
+          countryCode: entity.countryCode,
+          fromEmail: reply.emailFrom,
+          subject: reply.emailSubject,
+          snippet: reply.snippet,
+        })
+      : {
+          intent: "QUESTION_INFO" as const,
+          urgency: "MEDIUM" as const,
+          summaryTh: "",
+          referredContactName: null,
+          referredContactTitle: null,
+          referredContactEmail: null,
+          usedAi: false,
+        };
+
+    // AI backup OOO/noise filter: never misclassify OOO/bounce as a live reply
+    if (triage.intent === "OUT_OF_OFFICE_NOISE") {
+      skippedNoiseCount++;
+      continue;
+    }
+
+    if (triage.intent === "REFERRED_CONTACT" && triage.referredContactEmail) {
+      await upsertReferredContactFromReply({
+        entityId: reply.entityId,
+        myEmail,
+        fullName: triage.referredContactName,
+        jobTitle: triage.referredContactTitle,
+        email: triage.referredContactEmail,
+      });
+    }
+
+    const intentBadge =
+      triage.intent === "HOT_INTEREST"
+        ? "[Hot Interest] "
+        : triage.intent === "REFERRED_CONTACT"
+          ? "[Referred Contact] "
+          : triage.intent === "NOT_INTERESTED"
+            ? "[Declined] "
+            : "";
+    const activityContent = triage.summaryTh
+      ? `${intentBadge}${triage.summaryTh}\n\n${reply.snippet}`
+      : reply.snippet;
+    const cardSnippet = `Reply (${reply.emailFrom}): ${triage.summaryTh || reply.snippet}`.slice(
+      0,
+      140
+    );
+
+    try {
+      await prisma.$transaction(async (tx) => {
+        await tx.exportEntityActivity.create({
+          data: {
+            entityId: reply.entityId,
+            userId: null,
+            activityType: "EMAIL_REPLY",
+            content: activityContent,
+            emailSubject: reply.emailSubject,
+            emailFrom: reply.emailFrom,
+            emailTo: reply.emailTo || myEmail,
+            gmailThreadId: reply.gmailThreadId,
+            gmailMessageId: reply.gmailMessageId,
+            createdAt: reply.occurredAt,
+          },
+        });
+
+        const shouldAdvance =
+          entity.trackingStage === "PITCH_SENT" || entity.trackingStage === "HOMEWORK";
+        const nextStage = shouldAdvance ? "REPLIED" : entity.trackingStage;
+
+        if (shouldAdvance) {
+          await tx.exportEntityActivity.create({
+            data: {
+              entityId: reply.entityId,
+              userId: null,
+              activityType: "STAGE_CHANGE",
+              content: `Auto-moved to Replied after receiving email from ${reply.emailFrom}`,
+            },
+          });
+          entity.trackingStage = "REPLIED";
+          autoMovedToRepliedCount++;
+        }
+
+        await tx.exportEntity.update({
+          where: { id: reply.entityId },
+          data: {
+            trackingStage: nextStage,
+            hasUnreadReply: true,
+            lastReplyAt: reply.occurredAt,
+            lastActivityAt: reply.occurredAt,
+            lastActivitySnippet: cardSnippet,
+          },
+        });
+      });
+
+      newRepliesCount++;
+      matchedSet.add(reply.entityId);
+
+      // Persist Bell Notification + realtime dispatch via existing private-user channel
+      notificationsSentCount += await notifyExportGmailReply({
+        entityId: reply.entityId,
+        companyName: entity.canonicalName,
+        fromEmail: reply.emailFrom,
+        gmailMessageId: reply.gmailMessageId,
+        snippet: reply.snippet,
+        triage,
+        trackingOwnerId: entity.trackingOwnerId,
+        connectedByUserId: stored.connectedByUserId,
+      });
+    } catch {
+      // Unique constraint race on gmailMessageId -> safely skipped
+    }
+  }
+
+  let followUpAlertsSentCount = 0;
+  if (checkFollowUpDue) {
+    const dueRes = await runExportFollowUpDueWatchdog(stored.connectedByUserId);
+    followUpAlertsSentCount = dueRes.followUpAlertsSent;
+  }
+
+  const syncedAt = new Date().toISOString();
+  await writeStoredGmailConfig({ ...stored, lastSyncedAt: syncedAt });
+
+  return {
+    connectedEmail: stored.emailAddress,
+    checkedThreads: threadEntries.length,
+    checkedInboxMessages,
+    newRepliesCount,
+    skippedNoiseCount,
+    autoMovedToRepliedCount,
+    notificationsSentCount,
+    followUpAlertsSentCount,
+    matchedEntityIds: Array.from(matchedSet),
+    skippedCooldown: false,
+    syncedAt,
+  };
+}
+
+interface GmailMimePart {
+  mimeType?: string | null;
+  body?: { data?: string | null } | null;
+  parts?: GmailMimePart[] | null;
+}
+
+function decodeBase64UrlUtf8(raw: string | null | undefined): string {
+  if (!raw) return "";
+  try {
+    const normalized = raw.replace(/-/g, "+").replace(/_/g, "/");
+    return Buffer.from(normalized, "base64").toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
+function stripHtmlToReadableText(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function extractGmailBodyText(payload: GmailMimePart | undefined | null): string {
+  if (!payload) return "";
+
+  const plainChunks: string[] = [];
+  const htmlChunks: string[] = [];
+
+  const walk = (part: GmailMimePart) => {
+    const mime = (part.mimeType || "").toLowerCase();
+    if (mime === "text/plain" && part.body?.data) {
+      const decoded = decodeBase64UrlUtf8(part.body.data).trim();
+      if (decoded) plainChunks.push(decoded);
+    } else if (mime === "text/html" && part.body?.data) {
+      const decoded = decodeBase64UrlUtf8(part.body.data).trim();
+      if (decoded) htmlChunks.push(decoded);
+    }
+    if (Array.isArray(part.parts)) {
+      for (const child of part.parts) {
+        walk(child);
+      }
+    }
+  };
+
+  walk(payload);
+
+  if (plainChunks.length > 0) {
+    return plainChunks.join("\n\n").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+  if (htmlChunks.length > 0) {
+    return stripHtmlToReadableText(htmlChunks.join("\n\n"));
+  }
+  if (payload.body?.data) {
+    const raw = decodeBase64UrlUtf8(payload.body.data).trim();
+    return /<[a-z][\s\S]*>/i.test(raw) ? stripHtmlToReadableText(raw) : raw;
+  }
+  return "";
+}
+
+function cleanWebsiteToDomain(website: string | null | undefined): string | null {
+  if (!website) return null;
+  try {
+    const u = new URL(website.startsWith("http") ? website : `https://${website}`);
+    const host = u.hostname.replace(/^www\./i, "").toLowerCase().trim();
+    return host.includes(".") ? host : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetches full chronological Gmail email history (both Sent & Received) between the
+ * connected Export Gmail account and a specific tracked importer entity.
+ * Matches known contact emails, corporate domain, and tracked Gmail thread IDs.
+ */
+export async function fetchEntityGmailHistory(
+  entityId: string
+): Promise<GmailHistoryResponseDto> {
+  const stored = await readStoredGmailConfig();
+  if (!stored) {
+    return {
+      connected: false,
+      connectedEmail: null,
+      matchedAddresses: [],
+      matchedDomain: null,
+      messages: [],
+    };
+  }
+
+  const entity = await prisma.exportEntity.findUnique({
+    where: { id: entityId },
+    select: {
+      id: true,
+      generalEmail: true,
+      rootDomain: true,
+      website: true,
+      contacts: { select: { email: true } },
+      trackingActivities: {
+        where: { isDeleted: false },
+        select: { gmailThreadId: true, emailTo: true, emailFrom: true },
+        orderBy: { createdAt: "desc" },
+        take: 30,
+      },
+    },
+  });
+
+  if (!entity) {
+    return {
+      connected: true,
+      connectedEmail: stored.emailAddress,
+      matchedAddresses: [],
+      matchedDomain: null,
+      messages: [],
+    };
+  }
+
+  const myEmail = stored.emailAddress.toLowerCase();
+  const addressSet = new Set<string>();
+  const addAddr = (raw: string | null | undefined) => {
+    const clean = extractEmailAddress(raw);
+    if (clean && clean !== myEmail) addressSet.add(clean);
+  };
+
+  addAddr(entity.generalEmail);
+  for (const c of entity.contacts) addAddr(c.email);
+  for (const a of entity.trackingActivities) {
+    addAddr(a.emailTo);
+    addAddr(a.emailFrom);
+  }
+
+  let matchedDomain =
+    entity.rootDomain?.toLowerCase().trim() ||
+    cleanWebsiteToDomain(entity.website) ||
+    null;
+  if (!matchedDomain) {
+    for (const addr of addressSet) {
+      const corp = extractCorporateDomainFromEmail(addr);
+      if (corp) {
+        matchedDomain = corp;
+        break;
+      }
+    }
+  }
+
+  const threadIds = Array.from(
+    new Set(
+      entity.trackingActivities
+        .map((a) => a.gmailThreadId?.trim())
+        .filter((id): id is string => Boolean(id))
+    )
+  ).slice(0, 10);
+
+  const queryTerms: string[] = [];
+  for (const addr of Array.from(addressSet).slice(0, 5)) {
+    queryTerms.push(`from:${addr}`, `to:${addr}`);
+  }
+  if (matchedDomain) {
+    queryTerms.push(`from:@${matchedDomain}`, `to:@${matchedDomain}`);
+  }
+
+  const client = createGmailOAuthClient();
+  client.setCredentials({ refresh_token: stored.refreshToken });
+  const gmail = google.gmail({ version: "v1", auth: client });
+
+  const messageIdSet = new Set<string>();
+
+  if (queryTerms.length > 0) {
+    try {
+      const listRes = await gmail.users.messages.list({
+        userId: "me",
+        q: queryTerms.join(" OR "),
+        maxResults: 25,
+      });
+      for (const m of listRes.data.messages || []) {
+        if (m.id) messageIdSet.add(m.id);
+      }
+    } catch {
+      // Fall back safely to thread IDs below
+    }
+  }
+
+  for (const tid of threadIds) {
+    try {
+      const tRes = await gmail.users.threads.get({
+        userId: "me",
+        id: tid,
+        format: "minimal",
+      });
+      for (const m of tRes.data.messages || []) {
+        if (m.id) messageIdSet.add(m.id);
+      }
+    } catch {
+      // Ignore inaccessible thread
+    }
+  }
+
+  const targetIds = Array.from(messageIdSet).slice(0, 25);
+  const fetched = await Promise.all(
+    targetIds.map(async (msgId): Promise<GmailHistoryMessageDto | null> => {
+      try {
+        const res = await gmail.users.messages.get({
+          userId: "me",
+          id: msgId,
+          format: "full",
+        });
+        const headers = res.data.payload?.headers;
+        const fromRaw = getHeader(headers, "From") || "";
+        const toRaw = getHeader(headers, "To") || "";
+        const ccRaw = getHeader(headers, "Cc");
+        const replyToRaw = getHeader(headers, "Reply-To");
+        const subject = getHeader(headers, "Subject") || "(No subject)";
+        const messageIdHeader = getHeader(headers, "Message-ID");
+        const referencesHeader = getHeader(headers, "References");
+        const autoSubmitted = getHeader(headers, "Auto-Submitted");
+        const precedence = getHeader(headers, "Precedence");
+        const listUnsubscribe = getHeader(headers, "List-Unsubscribe");
+        const fromEmail = extractEmailAddress(fromRaw);
+        const direction: "SENT" | "RECEIVED" =
+          fromEmail === myEmail || (res.data.labelIds || []).includes("SENT")
+            ? "SENT"
+            : "RECEIVED";
+        const isAutomatedNoise =
+          direction === "RECEIVED" &&
+          isAutomatedNoiseEmail({
+            from: fromRaw,
+            subject,
+            autoSubmitted,
+            precedence,
+            listUnsubscribe,
+          });
+
+        const dateMs = res.data.internalDate ? Number(res.data.internalDate) : Date.now();
+        const dateIso = Number.isFinite(dateMs)
+          ? new Date(dateMs).toISOString()
+          : new Date().toISOString();
+
+        const snippet = (res.data.snippet || "").trim();
+        const extractedBody = extractGmailBodyText(
+          res.data.payload as GmailMimePart | undefined
+        );
+
+        return {
+          id: msgId,
+          threadId: res.data.threadId || null,
+          direction,
+          from: fromRaw || fromEmail || "",
+          to: toRaw || "",
+          cc: ccRaw || null,
+          replyTo: replyToRaw || null,
+          subject,
+          date: dateIso,
+          snippet,
+          bodyText: (extractedBody || snippet).slice(0, 6000),
+          messageIdHeader,
+          referencesHeader,
+          isAutomatedNoise,
+        };
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  const messages = fetched
+    .filter((m): m is GmailHistoryMessageDto => Boolean(m))
+    .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
+  return {
+    connected: true,
+    connectedEmail: stored.emailAddress,
+    matchedAddresses: Array.from(addressSet),
+    matchedDomain,
+    messages,
+  };
+}

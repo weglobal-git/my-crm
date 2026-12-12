@@ -395,16 +395,16 @@ test("Layer 3 Staleness Gate: >24m evidence capped <= 45, undated 3P capped <= 5
     { verifyCitationUrl: mockVerify, provider: TEST_PROVIDER, now }
   );
 
-  assert.equal(staleRes.acceptedQuarantined, 1);
+  assert.equal(staleRes.rejected, 1);
+  assert.equal(staleRes.acceptedQuarantined, 0);
   assert.equal(staleRes.items[0].staleEvidence, true);
   assert.equal(staleRes.items[0].confidenceScore, 45);
+  assert.equal(staleRes.items[0].rejectionReason, "STALE_EVIDENCE_OVER_24M");
 
-  const staleBrandLink = await prisma.exportCountryBrandEntity.findUniqueOrThrow({
-    where: { id: staleRes.items[0].brandLinkId! },
+  const staleArt = await prisma.exportResearchArtifact.findUniqueOrThrow({
+    where: { id: staleRes.items[0].artifactId! },
   });
-  assert.equal(staleBrandLink.evidenceType, "AI_RESEARCH_CITED");
-  assert.equal(staleBrandLink.reviewStatus, "PENDING_REVIEW");
-  assert.equal(staleBrandLink.confidenceScore, 45);
+  assert.equal(staleArt.reviewStatus, "REJECTED");
 
   // 2. Undated 3rd-party citation -> capped at 50
   const leaseUndated = await acquireItemLease(prisma, {
@@ -438,7 +438,8 @@ test("Layer 3 Staleness Gate: >24m evidence capped <= 45, undated 3P capped <= 5
     { verifyCitationUrl: mockVerify, provider: TEST_PROVIDER, now }
   );
 
-  assert.equal(undatedRes.acceptedQuarantined, 1);
+  assert.equal(undatedRes.rejected, 1);
+  assert.equal(undatedRes.acceptedQuarantined, 0);
   assert.equal(undatedRes.items[0].confidenceScore, 50);
 });
 
@@ -1175,7 +1176,10 @@ test("Regression #63: Thai-brand-only Job 1 claim, BRAND_NOT_MENTIONED_IN_CITATI
           website: "https://dattashree-zz.net",
           generalEmail: "mgmt@dattashree-zz.com", // sibling corporate domain (.com on .net) -> MUST PASS!
           summaryTh: "ทดสอบตัดวันที่ synthetic วันนี้และรับอีเมลโดเมนเครือเดียวกัน",
-          citations: ["https://thirdparty-dir.example/brands/lolane"],
+          citations: [
+            "https://thirdparty-dir.example/brands/lolane",
+            "https://beauty-trade-press.example/dattashree-lolane",
+          ],
           evidencePublishedAt: "2026-12-07", // synthetic today == fixedNow UTC date!
           confidenceScore: 75,
           contacts: [
@@ -1192,7 +1196,8 @@ test("Regression #63: Thai-brand-only Job 1 claim, BRAND_NOT_MENTIONED_IN_CITATI
     { verifyCitationUrl: undated3pVerify, provider: TEST_PROVIDER, now: fixedNow }
   );
 
-  assert.equal(todayRes.acceptedQuarantined, 1);
+  assert.equal(todayRes.autoApproved, 1);
+  assert.equal(todayRes.acceptedQuarantined, 0);
   assert.equal(
     todayRes.items[0].confidenceScore,
     50,
@@ -1525,7 +1530,7 @@ test("Tiered Auto-Publish Gate: evaluateFirstPartyAutoApprove & Weekday 08:30-17
     { autoApprove: false, reason: "BRAND_NOT_ON_FIRST_PARTY_SITE" }
   );
 
-  // 3. Third-party only citation -> QUARANTINE
+  // 3. Single uncorroborated 3rd-party citation -> AUTO REJECT; 2+ fresh corroborated 3rd-party -> AUTO APPROVE
   assert.equal(
     evaluateFirstPartyAutoApprove({
       jobType: "website_deep_audit",
@@ -1539,8 +1544,21 @@ test("Tiered Auto-Publish Gate: evaluateFirstPartyAutoApprove & Weekday 08:30-17
     }).autoApprove,
     false
   );
+  assert.equal(
+    evaluateFirstPartyAutoApprove({
+      jobType: "website_deep_audit",
+      hasFirstPartyCitation: false,
+      hasFirstPartyBrandMention: false,
+      requiresBrandMention: false,
+      staleEvidence: false,
+      effectiveConfidence: 50,
+      countryMismatchCount: 0,
+      verifiedCitationsCount: 2,
+    }).autoApprove,
+    true
+  );
 
-  // 4. Stale (>24m) or low confidence (<70) -> QUARANTINE
+  // 4. Stale (>24m), low confidence (<60 on 1st-party), or low-fit MNC -> AUTO REJECT
   assert.equal(
     evaluateFirstPartyAutoApprove({
       jobType: "deep_company_research",
@@ -1561,11 +1579,25 @@ test("Tiered Auto-Publish Gate: evaluateFirstPartyAutoApprove & Weekday 08:30-17
       hasFirstPartyBrandMention: false,
       requiresBrandMention: false,
       staleEvidence: false,
-      effectiveConfidence: 65,
+      effectiveConfidence: 55,
       countryMismatchCount: 0,
       verifiedCitationsCount: 1,
     }).autoApprove,
     false
+  );
+  assert.deepEqual(
+    evaluateFirstPartyAutoApprove({
+      jobType: "website_deep_audit",
+      hasFirstPartyCitation: true,
+      hasFirstPartyBrandMention: false,
+      requiresBrandMention: false,
+      staleEvidence: false,
+      effectiveConfidence: 75,
+      countryMismatchCount: 0,
+      verifiedCitationsCount: 1,
+      isLowFitNonTarget: true,
+    }),
+    { autoApprove: false, reason: "LOW_FIT_NON_TARGET" }
   );
 
   // 5. Wave 1-2 cold-start coverage includes all empty priority markets & benchmark Thai brands

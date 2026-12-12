@@ -132,8 +132,67 @@ export async function POST(
           select: { id: true },
         });
         opportunityId = opp.id;
+
+        // Carry over recent /plan Progress Tracking activities into the new CRM Deal ActivityLog
+        const recentTrackingLogs = await prisma.exportEntityActivity.findMany({
+          where: { entityId: entity.id, isDeleted: false },
+          select: { activityType: true, content: true, emailSubject: true, createdAt: true },
+          orderBy: { createdAt: "desc" },
+          take: 8,
+        });
+        if (recentTrackingLogs.length > 0) {
+          const summaryLines = recentTrackingLogs
+            .reverse()
+            .map((a) => {
+              const dt = a.createdAt.toISOString().slice(0, 10);
+              const subj = a.emailSubject ? ` (${a.emailSubject})` : "";
+              return `- [${dt} · ${a.activityType}]${subj} ${a.content.slice(0, 180)}`;
+            })
+            .join("\n");
+          await prisma.activityLog.create({
+            data: {
+              opportunityId: opp.id,
+              userId: actor.userId,
+              type: "SYSTEM_UPDATE",
+              content: `[Promoted from /plan Progress Tracking]\n${summaryLines}`,
+            },
+          });
+        }
       }
     }
+
+    // Keep current active stage (or mark VISIT if untracked) and record CRM promotion log
+    const now = new Date();
+    const currentTracking = await prisma.exportEntity.findUnique({
+      where: { id: entity.id },
+      select: { trackingStage: true },
+    });
+    const preservedStage =
+      currentTracking?.trackingStage &&
+      currentTracking.trackingStage !== "DROPPED" &&
+      currentTracking.trackingStage !== "HOMEWORK"
+        ? currentTracking.trackingStage
+        : "VISIT";
+    await prisma.exportEntity.update({
+      where: { id: entity.id },
+      data: {
+        trackingStage: preservedStage,
+        trackedAt: now,
+        lastActivityAt: now,
+        lastActivitySnippet: "Promoted to active CRM Pipeline",
+        hasUnreadReply: false,
+      },
+    });
+    await prisma.exportEntityActivity.create({
+      data: {
+        entityId: entity.id,
+        userId: actor.userId,
+        activityType: "STAGE_CHANGE",
+        content: opportunityId
+          ? `Promoted to active CRM Pipeline (Deal ID: ${opportunityId})`
+          : "Linked to CRM Company record",
+      },
+    });
 
     return NextResponse.json({
       success: true,

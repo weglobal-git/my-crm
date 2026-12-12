@@ -44,8 +44,8 @@ export async function GET() {
           { status: "IN_FLIGHT", lockExpiresAt: { gt: now } },
           {
             endpointKey: { in: RESEARCH_ENDPOINTS },
-            status: { in: ["SUCCESS", "EMPTY"] },
-            fetchedAt: { gte: tenMinAgo },
+            status: { in: ["SUCCESS", "EMPTY", "PERMANENT_ERROR"] },
+            updatedAt: { gte: tenMinAgo },
           },
         ],
       },
@@ -67,6 +67,8 @@ export async function GET() {
       startedAt: Date;
     }> = [];
     let completedRecentCount = 0;
+    let latestCompletedMs = 0;
+    let latestCompletedJobLabel: string | null = null;
 
     for (const row of rows) {
       const params =
@@ -101,11 +103,20 @@ export async function GET() {
             startedAt: row.updatedAt,
           });
         } else if (
-          (row.status === "SUCCESS" || row.status === "EMPTY") &&
-          row.fetchedAt &&
-          row.fetchedAt.getTime() >= tenMinAgo.getTime()
+          (row.status === "SUCCESS" ||
+            row.status === "EMPTY" ||
+            row.status === "PERMANENT_ERROR") &&
+          row.updatedAt.getTime() >= tenMinAgo.getTime()
         ) {
           completedRecentCount += 1;
+          const completedTs = Math.max(
+            row.fetchedAt ? row.fetchedAt.getTime() : 0,
+            row.updatedAt.getTime()
+          );
+          if (completedTs > latestCompletedMs) {
+            latestCompletedMs = completedTs;
+            latestCompletedJobLabel = JOB_LABELS[row.endpointKey] ?? row.endpointKey;
+          }
         }
       }
     }
@@ -160,6 +171,9 @@ export async function GET() {
       activeCountries,
       inFlightCount,
       completedRecentCount,
+      latestCompletedAt:
+        latestCompletedMs > 0 ? new Date(latestCompletedMs).toISOString() : null,
+      latestCompletedJobLabel,
       elapsedSec,
       estimatedTotalMin,
       estimatedRemainingSec,

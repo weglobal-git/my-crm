@@ -7,7 +7,7 @@
     "build": "prisma generate && next build --webpack",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "lint:plan": "eslint src/app/plan src/app/api/plan src/components/plan src/lib/plan scripts/export-agent-job.ts",
+    "lint:plan": "eslint src/app/radar src/app/plan src/app/api/plan src/components/plan src/lib/plan scripts/export-agent-job.ts",
     "verify:guards": "node scripts/verify-repo-guards.mjs",
     "test:guards": "node --import tsx --test scripts/verify-repo-guards.test.ts",
     "audit:slop": "node .agents/skills/poteto-anti-slop/scripts/slop-audit.mjs .",

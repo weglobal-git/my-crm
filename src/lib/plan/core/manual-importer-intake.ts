@@ -12,6 +12,7 @@
 
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { computeRequestHash, DEFAULT_JOB_MUTEX_PROVIDER } from "./api-cache-lease";
+import { SB_PARTNER_DOSSIER_PROMPT_GUIDE } from "./ai-auto-screen";
 import {
   extractRegistrableDomain,
   isFreeEmailDomain,
@@ -109,7 +110,10 @@ export function buildPriorityDeepResearchPrompt(
   countryCode: string
 ): string {
   const cc = countryCode.trim().toUpperCase();
-  return `Run priority deep research for queued SB Interlab export importer "${companyName.trim()}" (${cc}) using: npm --prefix /Users/light/my-crm run export-job:claim -- --job deep_company_research --country ${cc} --limit 1, research via search_web and export-job:fetch-page, and ingest via export-job:ingest.`;
+  return [
+    `Run priority deep research for queued SB Interlab export importer "${companyName.trim()}" (${cc}) using: npm --prefix /Users/light/my-crm run export-job:claim -- --job deep_company_research --country ${cc} --limit 1, research via search_web and export-job:fetch-page, and ingest via export-job:ingest.`,
+    SB_PARTNER_DOSSIER_PROMPT_GUIDE,
+  ].join("\n");
 }
 
 function extractCorporateDomainFromWebsiteOrEmail(

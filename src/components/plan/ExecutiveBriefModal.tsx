@@ -326,7 +326,7 @@ export function ExecutiveBriefModal({
         </div>
 
         {/* Scrollable Executive Brief Body */}
-        <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5 custom-scrollbar print:overflow-visible print:p-0 print:space-y-4">
+        <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5 hide-scrollbar print:overflow-visible print:p-0 print:space-y-4">
           {/* 1. Document Masthead & Verdict Banner */}
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-[#3A3B3C] pb-4 print:border-slate-300">
             <div>
@@ -687,7 +687,7 @@ export function ExecutiveBriefModal({
             </div>
 
             {scopedImporters.length > 0 ? (
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto hide-scrollbar">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-[#4E4F50] text-[10px] uppercase tracking-wider text-slate-400 print:border-slate-300 print:text-slate-600">

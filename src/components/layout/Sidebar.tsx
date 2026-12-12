@@ -191,15 +191,15 @@ export function Sidebar() {
       searchable.push(productItem);
     }
 
-    // Admin-only Export Plan menu (never exposed to non-admin users or department matrix)
-    if (isAdmin && !direct.some((item) => item.key === "export_plan")) {
+    // Export Plan menu visible for ADMIN or departments granted `export_plan` menu permission (e.g. Export/Sale)
+    if ((isAdmin || canSee("export_plan")) && !direct.some((item) => item.key === "export_plan")) {
       const planItem: FlattenedMenuItem = {
         key: "export_plan",
         label: "Export Plan",
-        href: "/plan",
+        href: "/radar",
         iconName: "Globe",
-        parentLabel: "Admin Only",
-        parentKey: "dashboard",
+        parentLabel: "Sales & Operations",
+        parentKey: "sales_ops",
         isSubItem: false,
       };
       direct.push(planItem);

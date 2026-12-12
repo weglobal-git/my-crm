@@ -51,6 +51,7 @@ import {
   getDefaultChannelPresetForCountry,
 } from "@/lib/plan/pricing-waterfall";
 import { CountryExecutionReportCard } from "./CountryExecutionReportCard";
+import { TrackCompanyButton } from "./tracking/TrackCompanyButton";
 import { ReverseExWorkCalculator } from "./ReverseExWorkCalculator";
 import type { ExportMapPin } from "./ExportLocationMap";
 
@@ -99,6 +100,7 @@ interface CountryDetailDrawerProps {
   onToggleAiTarget?: (countryCode: string) => Promise<void>;
   onDismissImporter?: (importerId: string, companyName: string) => Promise<void>;
   onPushToCrm?: (importerId: string) => Promise<void>;
+  trackedEntityIds?: ReadonlySet<string>; onTrackEntity?: (entityId: string) => Promise<void>;
   onFetchSource?: (action: string, countryCode: string) => Promise<void>;
   onAutoEnrichCountry: (countryCode: string, govAction?: string | null) => Promise<void>;
   onScanNow: (
@@ -386,6 +388,8 @@ export function CountryDetailDrawer({
   onOpenAddImporter,
   onToggleAiTarget,
   onDismissImporter,
+  trackedEntityIds,
+  onTrackEntity,
   onAutoEnrichCountry,
   onScanNow,
   onOpenBriefModal,
@@ -872,8 +876,9 @@ export function CountryDetailDrawer({
           </div>
         </div>
 
-        {(nearestPort || imp.crmCompanyId || onDismissImporter) && (
+        {(nearestPort || imp.crmCompanyId || onDismissImporter || onTrackEntity) && (
           <div className="shrink-0 flex items-center gap-1.5">
+            {onTrackEntity && <TrackCompanyButton entityId={imp.id} isTracked={Boolean(trackedEntityIds?.has(imp.id))} onTrack={onTrackEntity} />}
             {onDismissImporter && (
               <button
                 type="button"

@@ -4,6 +4,7 @@ import { cache } from "react";
 import prisma from "@/lib/prisma";
 import { MENU_REGISTRY } from "../menu-registry";
 import { revalidatePath } from "next/cache";
+import { clearPlanAccessCache } from "@/lib/plan/auth";
 import { invalidatePipelineRecipientCache } from "@/lib/pipeline-security";
 import {
   CRM_CACHE_TAGS,
@@ -315,6 +316,7 @@ export async function updatePermission(departmentId: string, menuItemId: string,
     }
   }
 
+  clearPlanAccessCache();
   await invalidatePermissionCache();
   return { success: true };
 }
@@ -437,6 +439,7 @@ export async function updateMenuStructure(menuId: string, newParentKey: string, 
       sortOrder: newSortOrder,
     },
   });
+  clearPlanAccessCache();
   await invalidatePermissionCache();
   return { success: true };
 }
@@ -517,6 +520,7 @@ export async function updateMenuDetails(id: string, label: string, icon: string,
     where: { id },
     data: { label, icon, description }
   });
+  clearPlanAccessCache();
   await invalidatePermissionCache();
   return { success: true };
 }
@@ -540,6 +544,7 @@ export async function deleteMainMenu(id: string) {
   });
   
   await prisma.menuItem.delete({ where: { id } });
+  clearPlanAccessCache();
   await invalidatePermissionCache();
   return { success: true };
 }
@@ -554,6 +559,7 @@ export async function updateMainMenuSortOrders(updates: {id: string, sortOrder: 
       })
     )
   );
+  clearPlanAccessCache();
   await invalidatePermissionCache();
   return { success: true };
 }

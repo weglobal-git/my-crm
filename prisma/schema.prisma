@@ -81,6 +81,8 @@ model User {
   decidedAiActionPlans     AgentActionPlan[]      @relation("AiPlanDecider")
   createdAiLearningRules   AgentLearningRule[]    @relation("AiLearningRuleCreator")
   sentExternalMessages     ExternalMessage[]      @relation("ExternalMessageStaffSender")
+  ownedTrackedExportEntities ExportEntity[]       @relation("ExportEntityTrackingOwner")
+  exportEntityActivities   ExportEntityActivity[] @relation("ExportEntityActivityAuthor")
 }
 
 model VerificationToken {
@@ -1585,6 +1587,20 @@ model ExportEntity {
   nextResearchAfter      DateTime? // Cooldown timestamp driving sleep-safe Local Antigravity Cron selection
   lastResearchRunId      String?   // Latest cron run correlation ID
 
+  // Progress Tracking & Outbound Outreach Kanban (/plan default Tracking mode)
+  trackingStage          String?   // null=not tracked | HOMEWORK | PITCH_SENT | REPLIED | VIDEO_CALL | VISIT_NEGOTIATE | WON_CRM | DROPPED
+  trackingOrder          Int       @default(0)
+  trackingOwnerId        String?
+  nextFollowUpAt         DateTime?
+  homeworkChecklistJson  Json      @default("{}")
+  trackingNotes          String?   @db.Text
+  lastActivityAt         DateTime?
+  lastActivitySnippet    String?
+  lastEmailSentAt        DateTime?
+  lastReplyAt            DateTime?
+  hasUnreadReply         Boolean   @default(false)
+  trackedAt              DateTime?
+
   // Bridge to Core CRM (non-unique: multi-subsidiary entities e.g. DKSH MY + SG may link 1 Company)
   crmCompanyId           String?
   createdAt              DateTime  @default(now())
@@ -1592,6 +1608,7 @@ model ExportEntity {
 
   // Relations
   crmCompany             Company?                   @relation(fields: [crmCompanyId], references: [id], onDelete: SetNull)
+  trackingOwner          User?                      @relation("ExportEntityTrackingOwner", fields: [trackingOwnerId], references: [id], onDelete: SetNull)
   mergedIntoEntity       ExportEntity?              @relation("ExportEntityMergeTarget", fields: [mergedIntoEntityId], references: [id], onDelete: SetNull)
   mergedFromEntities     ExportEntity[]             @relation("ExportEntityMergeTarget")
   parentGroup            ExportEntity?              @relation("ExportEntityParentGroup", fields: [parentGroupId], references: [id], onDelete: SetNull)
@@ -1603,6 +1620,8 @@ model ExportEntity {
   brandLinks             ExportCountryBrandEntity[]
   contacts               ExportEntityContact[]
   researchArtifacts      ExportResearchArtifact[]
+  trackingActivities     ExportEntityActivity[]
+  trackingTags           ExportEntityTag[]
 
   @@index([countryCode, status, baseFitScore(sort: Desc)])
   @@index([countryCode, status, normalizedName])
@@ -1611,6 +1630,10 @@ model ExportEntity {
   @@index([countryCode, rootDomain])
   @@index([countryCode, brandStemKey])
   @@index([countryCode, matchingCoreKey])
+  @@index([trackingStage, trackingOrder])
+  @@index([trackingStage, countryCode])
+  @@index([trackingOwnerId])
+  @@index([hasUnreadReply])
   @@index([mergedIntoEntityId])
   @@index([parentGroupId])
   @@index([rollupsDirtyAt])
@@ -1891,4 +1914,69 @@ model ExportApiUsageLog {
   @@index([provider, createdAt(sort: Desc)])
   @@index([provider, status, createdAt(sort: Desc)])
   @@index([cacheEntryId])
+}
+
+/// 11. EXPORT PROGRESS TRACKING ACTIVITY TIMELINE & EMAIL THREAD LOG
+model ExportEntityActivity {
+  id              String   @id @default(cuid())
+  entityId        String
+  userId          String?
+  activityType    String   @default("COMMENT") // COMMENT | EMAIL_SENT | EMAIL_REPLY | VIDEO_CALL | CALL_WHATSAPP | MEETING_VISIT | SAMPLE_SENT | STAGE_CHANGE | SYSTEM
+  content         String   @db.Text
+  emailSubject    String?
+  emailFrom       String?
+  emailTo         String?
+  gmailThreadId   String?
+  gmailMessageId  String?  // Nullable; MUST write null (never "") for Postgres NULLS DISTINCT idempotency
+  attachmentsJson Json?
+  isDeleted       Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  entity          ExportEntity @relation(fields: [entityId], references: [id], onDelete: Restrict)
+  user            User?        @relation("ExportEntityActivityAuthor", fields: [userId], references: [id], onDelete: SetNull)
+
+  @@unique([entityId, gmailMessageId])
+  @@index([entityId, createdAt(sort: Desc)])
+  @@index([gmailThreadId])
+  @@index([activityType, createdAt(sort: Desc)])
+}
+
+/// 12. REUSABLE CUSTOM TAGS FOR /plan PROGRESS TRACKING CARDS
+model ExportTrackingTag {
+  id        String            @id @default(cuid())
+  name      String            @unique
+  color     String            @default("#10B981")
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+  entities  ExportEntityTag[]
+}
+
+model ExportEntityTag {
+  entityId  String
+  tagId     String
+  createdAt DateTime @default(now())
+
+  entity    ExportEntity      @relation(fields: [entityId], references: [id], onDelete: Cascade)
+  tag       ExportTrackingTag @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([entityId, tagId])
+  @@index([tagId])
+}
+
+/// 13. EDITABLE PER-COUNTRY TARGETS ON /plan (Outreach Quota, Distributors, Revenue)
+model ExportCountryTarget {
+  id                String   @id @default(cuid())
+  countryCode       String   // Strict ISO-2
+  year              Int
+  outreachQuota     Int      @default(0)
+  distributorTarget Int      @default(0)
+  revenueTargetThb  Float    @default(0)
+  notes             String?  @db.Text
+  updatedById       String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([countryCode, year])
+  @@index([year])
 }

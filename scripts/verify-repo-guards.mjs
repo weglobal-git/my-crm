@@ -55,7 +55,6 @@ export const GOD_FILE_LINE_CEILINGS = {
 // Grandfathered existing /plan files already above 750 lines (cannot grow past their ceiling)
 const GRANDFATHERED_PLAN_LARGE_FILES = new Set([
   "src/components/plan/AddImporterModal.tsx",
-  "src/components/plan/AiReviewQueueDrawer.tsx",
   "src/components/plan/CountryDetailDrawer.tsx",
   "src/components/plan/ExecutiveBriefModal.tsx",
   "src/components/plan/ExportLocationMap.tsx",
@@ -182,9 +181,10 @@ export function runRepoGuards(rootDir = process.cwd(), options = {}) {
   const failures = [];
   const rel = (abs) => path.relative(rootDir, abs).split(path.sep).join("/");
 
-  // 1 & 2. /plan UI Zero-Shadows & English-Only checks
+  // 1 & 2. /radar & /plan UI Zero-Shadows & English-Only checks
   const planUiFiles = [
     ...walkFiles(path.join(rootDir, "src/components/plan"), [".ts", ".tsx"]),
+    ...walkFiles(path.join(rootDir, "src/app/radar"), [".ts", ".tsx"]),
     ...walkFiles(path.join(rootDir, "src/app/plan"), [".ts", ".tsx"]),
   ];
   for (const abs of planUiFiles) {

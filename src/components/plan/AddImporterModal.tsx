@@ -465,7 +465,7 @@ export function AddImporterModal({
                       autoFocus
                     />
                   </div>
-                  <div className="max-h-52 overflow-y-auto divide-y divide-[#2C2D2E]">
+                  <div className="max-h-52 overflow-y-auto hide-scrollbar divide-y divide-[#2C2D2E]">
                     {filteredCountryOptions.map((opt) => (
                       <button
                         key={opt.code}

@@ -42,6 +42,8 @@ export interface AiManualProgressDto {
   activeCountries: string[];
   inFlightCount: number;
   completedRecentCount: number;
+  latestCompletedAt?: string | null;
+  latestCompletedJobLabel?: string | null;
   elapsedSec: number;
   estimatedTotalMin: number;
   estimatedRemainingSec: number;

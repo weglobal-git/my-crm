@@ -55,6 +55,7 @@ interface PlanTableListProps {
   ) => Promise<void>;
   onOpenSettingsDrawer: () => void;
   onOpenBriefModal: (overrideCountryCode?: string) => void;
+  naturalFlow?: boolean;
 }
 
 function fmtCompact(thb: number): string {
@@ -94,6 +95,7 @@ export const PlanTableList = React.memo(function PlanTableList({
   onScanNow,
   onOpenSettingsDrawer,
   onOpenBriefModal,
+  naturalFlow = false,
 }: PlanTableListProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [isSearchExpanded, setIsSearchExpanded] = useState(false);
@@ -230,10 +232,10 @@ export const PlanTableList = React.memo(function PlanTableList({
   };
 
   return (
-    <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden w-full">
-      <div className="flex-1 min-h-0 overflow-y-auto pb-8 hide-scrollbar select-none pr-1">
+    <div className={naturalFlow ? "w-full min-w-0 flex flex-col" : "flex-1 min-w-0 h-full flex flex-col overflow-hidden w-full"}>
+      <div className={naturalFlow ? "pb-4 select-none" : "flex-1 min-h-0 overflow-y-auto pb-8 hide-scrollbar select-none pr-1"}>
         {/* Unified Sticky Top Header (100% matched with ProductCardList.tsx) */}
-        <div className="flex h-10 items-center justify-between mb-2 px-3 sticky top-0 bg-[#252728] z-20 gap-2">
+        <div className={`flex h-10 items-center justify-between mb-2 px-3 bg-[#252728] z-20 gap-2 ${naturalFlow ? "" : "sticky top-0"}`}>
           <div className="flex items-center gap-2 min-w-0">
             <span className="font-black text-xs uppercase text-slate-100 tracking-wider">
               EXPORT MARKETS

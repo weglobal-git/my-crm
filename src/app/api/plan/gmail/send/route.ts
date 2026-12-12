@@ -1,0 +1,62 @@
+import { NextRequest, NextResponse } from "next/server";
+import { requirePlanAdmin } from "@/lib/plan/auth";
+import { sendTrackedPitchEmail } from "@/lib/plan/gmail-client";
+
+export const dynamic = "force-dynamic";
+
+export async function POST(request: NextRequest) {
+  try {
+    const actor = await requirePlanAdmin();
+    const body = (await request.json().catch(() => ({}))) as {
+      entityId?: string;
+      to?: string;
+      cc?: string | null;
+      subject?: string;
+      body?: string;
+      followUpDays?: number;
+      threadId?: string | null;
+      inReplyTo?: string | null;
+      references?: string | null;
+      quotedText?: string | null;
+    };
+
+    const entityId = typeof body.entityId === "string" ? body.entityId.trim() : "";
+    const to = typeof body.to === "string" ? body.to.trim() : "";
+    const cc = typeof body.cc === "string" ? body.cc.trim() : null;
+    const subject = typeof body.subject === "string" ? body.subject.trim() : "";
+    const messageBody = typeof body.body === "string" ? body.body.trim() : "";
+
+    if (!entityId || !to || !subject || !messageBody) {
+      return NextResponse.json(
+        { error: "entityId, recipient email, subject, and body are required" },
+        { status: 400 }
+      );
+    }
+
+    const result = await sendTrackedPitchEmail({
+      entityId,
+      to,
+      cc,
+      subject,
+      body: messageBody,
+      userId: actor.userId,
+      followUpDays: typeof body.followUpDays === "number" ? body.followUpDays : 5,
+      threadId: typeof body.threadId === "string" ? body.threadId : null,
+      inReplyTo: typeof body.inReplyTo === "string" ? body.inReplyTo : null,
+      references: typeof body.references === "string" ? body.references : null,
+      quotedText: typeof body.quotedText === "string" ? body.quotedText : null,
+    });
+
+    return NextResponse.json({ success: true, ...result });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to send email via Gmail";
+    const status = msg.includes("Forbidden")
+      ? 403
+      : msg.includes("Unauthorized")
+        ? 401
+        : msg.includes("not connected") || msg.includes("own connected Gmail") || msg.includes("valid recipient")
+          ? 400
+          : 500;
+    return NextResponse.json({ error: msg }, { status });
+  }
+}
