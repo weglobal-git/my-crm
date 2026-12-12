@@ -349,3 +349,60 @@ export async function runExportFollowUpDueWatchdog(
 
   return { dueChecked: dueEntities.length, followUpAlertsSent };
 }
+
+/**
+ * Fires a Bell Notification when the Inbound Lead Monitor discovers a qualified
+ * B2B buyer lead from Webflow Contact Form or cold Inbound Gmail.
+ */
+export async function notifyNewInboundLead(params: {
+  entityId: string;
+  companyName: string;
+  countryCode: string;
+  sourceType: "WEBFLOW_FORM" | "INBOUND_GMAIL";
+  fromEmail: string;
+  gmailMessageId: string;
+  reasonTh: string;
+  aiScore: number;
+  connectedByUserId?: string | null;
+}): Promise<number> {
+  const recipients = await resolveExportAlertRecipients({
+    connectedByUserId: params.connectedByUserId,
+  });
+  if (recipients.length === 0) return 0;
+
+  const badge = params.sourceType === "WEBFLOW_FORM" ? "Webflow Form" : "Inbound Gmail";
+  const title = `🎯 New B2B Lead (${badge}): ${params.companyName} (${params.countryCode})`;
+  const message = `[Score ${params.aiScore}] ${params.fromEmail} — ${params.reasonTh}`.slice(0, 260);
+  const referenceId = `export-plan-lead:${params.entityId}:${params.gmailMessageId}`;
+
+  let delivered = 0;
+  for (const recipientId of recipients) {
+    try {
+      const existing = await prisma.notification.findFirst({
+        where: { recipientId, type: "SYSTEM_ALERT", referenceId },
+        select: { id: true },
+      });
+      if (existing) continue;
+
+      const created = await prisma.notification.create({
+        data: {
+          recipientId,
+          senderId: null,
+          type: "SYSTEM_ALERT",
+          title,
+          message,
+          referenceId,
+          status: "PENDING",
+        },
+        include: {
+          sender: { select: { id: true, name: true, image: true, role: true } },
+        },
+      });
+      await dispatchNotification(recipientId, created);
+      delivered++;
+    } catch {
+      // Ignore single notification error
+    }
+  }
+  return delivered;
+}

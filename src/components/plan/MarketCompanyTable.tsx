@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import type { ExportPlanSnapshot } from "@/lib/plan/plan-snapshot";
+import { formatCompactCurrency } from "@/lib/plan/core/financial-profile";
 import { getCountryDisplayName } from "@/lib/plan/constants";
 
 type ImporterRow = ExportPlanSnapshot["importers"][number];
@@ -289,6 +290,10 @@ export const MarketCompanyTable = React.memo(function MarketCompanyTable({
             const verTag = getVerificationTag(imp.verificationStatus);
             const fdaCount = imp.totalFdaSkus || 0;
             const blCount = imp.totalBlShipments24m || 0;
+            const revUsd = imp.financialProfile?.auditedRevenueUsd ?? null;
+            const capLocal = imp.financialProfile?.paidUpCapitalLocal ?? null;
+            const capCurrency =
+              imp.financialProfile?.paidUpCapitalCurrency || "USD";
 
             return (
               <div
@@ -326,6 +331,21 @@ export const MarketCompanyTable = React.memo(function MarketCompanyTable({
 
                 {/* Right: Quiet Neutral Signal + Hover-Only "+" Track Button */}
                 <div className="flex items-center gap-2.5 shrink-0 tabular-nums text-[11px]">
+                  {revUsd !== null && revUsd > 0 ? (
+                    <span
+                      className="font-semibold text-[#C7F33C]"
+                      title={`Audited Annual Revenue (${imp.financialProfile?.revenueFiscalYear ? `FY${imp.financialProfile.revenueFiscalYear} · ` : ""}${imp.financialProfile?.financialSource || "Official"})`}
+                    >
+                      {formatCompactCurrency(revUsd, "USD")}
+                    </span>
+                  ) : capLocal !== null && capLocal > 0 ? (
+                    <span
+                      className="text-slate-400"
+                      title="Verified Paid-Up Capital"
+                    >
+                      Cap {formatCompactCurrency(capLocal, capCurrency)}
+                    </span>
+                  ) : null}
                   {fdaCount > 0 && (
                     <span
                       className="inline-flex items-center gap-0.5 text-slate-400"

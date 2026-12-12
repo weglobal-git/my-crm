@@ -3,13 +3,17 @@ import assert from "node:assert/strict";
 import {
   buildChunkedGmailSearchQueries,
   buildReferencesChain,
+  doesGmailMessageBelongToEntity,
   ensureFullCompanySignature,
+  extractSameCompanyEmailParticipants,
   formatQuotedReplyBlock,
   groupMessagesByThread,
   isAutomatedNoiseEmail,
+  isInternalTeamEmail,
   isSelfEmailAddress,
   mapWithConcurrency,
   parseEmailAddressList,
+  parseNamedEmailParticipants,
   resolveReplyDraftContext,
   resolveStageAfterInboundReply,
   resolveStageAfterOutboundEmail,
@@ -257,5 +261,75 @@ describe("gmail-helpers", () => {
     assert.equal(resolveStageAfterOutboundEmail("NEGOTIATE"), "NEGOTIATE");
     assert.equal(resolveStageAfterOutboundEmail("VISIT"), "VISIT");
     assert.equal(resolveStageAfterOutboundEmail("DROPPED"), "DROPPED");
+  });
+
+  it("blocks internal team domain addresses and prevents cross-company Gmail history leakage", () => {
+    assert.equal(
+      isInternalTeamEmail("salesexport@carebeau-enjoy.com", "export@carebeau-enjoy.com"),
+      true
+    );
+    assert.equal(
+      isInternalTeamEmail("cindy@nirvasian.com", "export@carebeau-enjoy.com"),
+      false
+    );
+
+    const allowed = new Set(["info@nirvasian.com"]);
+    assert.equal(
+      doesGmailMessageBelongToEntity({
+        from: "Bongkot A <bongkot@leogloballogistics.com>",
+        to: "Sales Export <salesexport@carebeau-enjoy.com>",
+        cc: "export@carebeau-enjoy.com, kasama@carebeau-enjoy.com",
+        myEmail: "export@carebeau-enjoy.com",
+        companyDomain: "nirvasian.com",
+        allowedExternalEmails: allowed,
+      }),
+      false
+    );
+
+    assert.equal(
+      doesGmailMessageBelongToEntity({
+        from: "sb interlab <export@carebeau-enjoy.com>",
+        to: "Nirvasian <info@nirvasian.com>",
+        cc: "Sales Export <salesexport@carebeau-enjoy.com>, Cindy Carino Hormina <cindy@nirvasian.com>",
+        myEmail: "export@carebeau-enjoy.com",
+        companyDomain: "nirvasian.com",
+        allowedExternalEmails: allowed,
+      }),
+      true
+    );
+  });
+
+  it("extracts same-company CC/reply colleagues while ignoring internal SB emails and forwarders", () => {
+    const parsed = parseNamedEmailParticipants(
+      '"Cindy Carino Hormina" <cindy@nirvasian.com>, mouad@nirvasian.com, info@nirvasian.com'
+    );
+    assert.equal(parsed.length, 3);
+    assert.deepEqual(parsed[0], {
+      email: "cindy@nirvasian.com",
+      fullName: "Cindy Carino Hormina",
+      contactType: "PERSON",
+    });
+    assert.deepEqual(parsed[1], {
+      email: "mouad@nirvasian.com",
+      fullName: "Mouad",
+      contactType: "PERSON",
+    });
+    assert.deepEqual(parsed[2], {
+      email: "info@nirvasian.com",
+      fullName: null,
+      contactType: "ROLE_INBOX",
+    });
+
+    const captured = extractSameCompanyEmailParticipants({
+      from: "sb interlab <export@carebeau-enjoy.com>",
+      to: "Nirvasian <info@nirvasian.com>",
+      cc: "Sales Export <salesexport@carebeau-enjoy.com>, Cindy Carino Hormina <cindy@nirvasian.com>, mouad@nirvasian.com, agent@leogloballogistics.com",
+      myEmail: "export@carebeau-enjoy.com",
+      companyDomain: "nirvasian.com",
+    });
+    assert.deepEqual(
+      captured.map((c) => c.email),
+      ["info@nirvasian.com", "cindy@nirvasian.com", "mouad@nirvasian.com"]
+    );
   });
 });

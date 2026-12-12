@@ -25,6 +25,7 @@ import type {
   ManualIntakeChannel,
   ManualImporterIntakeResult,
 } from "@/lib/plan/core/manual-importer-intake";
+import { deriveManualIntakeHints } from "@/lib/plan/core/manual-intake-helpers";
 import type { ExportCountryRadarRow } from "@/lib/plan/plan-snapshot";
 
 interface AddImporterModalProps {
@@ -88,6 +89,7 @@ export function AddImporterModal({
   const [phone, setPhone] = useState("");
   const [notes, setNotes] = useState("");
   const [autoQueueAi, setAutoQueueAi] = useState(true);
+  const [addToTracking, setAddToTracking] = useState(false);
 
   const [isCheckingDup, setIsCheckingDup] = useState(false);
   const [liveDuplicate, setLiveDuplicate] = useState<DuplicateEntityHit | null>(null);
@@ -236,12 +238,25 @@ export function AddImporterModal({
     onClose();
   };
 
+  const derivedHints = useMemo(
+    () =>
+      deriveManualIntakeHints({
+        companyName,
+        email,
+        website,
+      }),
+    [companyName, email, website]
+  );
+
   const submitIntake = async (options?: {
     mergeIntoExistingId?: string;
     allowRestoreDismissed?: boolean;
   }) => {
-    if (companyName.trim().length < 2) {
-      setErrorMessage("Please enter a company name (at least 2 characters).");
+    if (!derivedHints.companyName) {
+      setErrorMessage(
+        derivedHints.errorReason ||
+          "Please enter a Company Name, corporate Email, or Website."
+      );
       return;
     }
 
@@ -263,6 +278,7 @@ export function AddImporterModal({
           phone: phone.trim() || null,
           notes: notes.trim() || null,
           autoQueueAi,
+          addToTracking,
           mergeIntoExistingId: options?.mergeIntoExistingId ?? null,
           allowRestoreDismissed: options?.allowRestoreDismissed ?? false,
         }),
@@ -499,14 +515,17 @@ export function AddImporterModal({
               )}
             </div>
 
-            {/* Company Name */}
+            {/* Company Name (optional when corporate email or website is entered) */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <label
                   htmlFor="manual-company-name"
                   className="block text-[11px] font-bold uppercase tracking-wider text-slate-400"
                 >
-                  Company Name <span className="text-rose-400">*</span>
+                  Company Name{" "}
+                  <span className="font-normal normal-case text-slate-500">
+                    (or enter corporate Email / Website below)
+                  </span>
                 </label>
                 {effectiveIsCheckingDup && (
                   <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
@@ -518,15 +537,21 @@ export function AddImporterModal({
               <input
                 id="manual-company-name"
                 type="text"
-                required
                 value={companyName}
                 onChange={(e) => {
                   setCompanyName(e.target.value);
                   setErrorMessage(null);
                 }}
-                placeholder="e.g. Beauty Horizon Trading Co., Ltd."
+                placeholder="e.g. Beauty Horizon Trading Co., Ltd. (optional with corporate email)"
                 className="w-full px-3 py-2 rounded-lg border border-[#4E4F50] bg-[#1C1C1D] focus:border-[#C7F33C] outline-none text-sm text-slate-100 placeholder:text-slate-500"
               />
+              {derivedHints.derivedFromEmailOrWebsite && derivedHints.companyName && (
+                <div className="text-[11px] text-[#C7F33C]">
+                  Auto-detected from domain:{" "}
+                  <span className="font-semibold">{derivedHints.companyName}</span>
+                  {derivedHints.website ? ` (${derivedHints.website})` : ""} — AI will discover full legal name
+                </div>
+              )}
             </div>
 
             {/* Live Duplicate Warning / Action Card */}
@@ -754,6 +779,24 @@ export function AddImporterModal({
             </div>
           </div>
 
+          {/* Optional: Also pin to Progress Tracking board */}
+          <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[#3A3B3C] bg-[#1C1C1D] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={addToTracking}
+              onChange={(e) => setAddToTracking(e.target.checked)}
+              className="mt-0.5 accent-[#C7F33C] cursor-pointer"
+            />
+            <div className="space-y-0.5">
+              <div className="text-xs font-semibold text-slate-100">
+                Also add to Progress Tracking board (Sent Email)
+              </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Leave unchecked to save in Market Intelligence first until you send an outreach email.
+              </p>
+            </div>
+          </label>
+
           {/* Auto-queue AI Research toggle */}
           <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[#3A3B3C] bg-[#1C1C1D] cursor-pointer">
             <input
@@ -791,7 +834,7 @@ export function AddImporterModal({
             <button
               type="submit"
               disabled={
-                isSubmitting || companyName.trim().length < 2 || Boolean(effectiveLiveDuplicate)
+                isSubmitting || !derivedHints.companyName || Boolean(effectiveLiveDuplicate)
               }
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#C7F33C] hover:bg-[#b5dc35] text-black text-xs font-bold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >

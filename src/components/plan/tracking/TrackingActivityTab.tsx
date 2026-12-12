@@ -6,15 +6,22 @@ import { ArrowRightCircle, Loader2, Send } from "lucide-react";
 import type {
   TrackingActivityDto,
   TrackingActivityType,
+  TrackingGoal,
 } from "@/lib/plan/core/tracking-types";
+import { TrackingAiOverviewCard } from "./TrackingAiOverviewCard";
 
 export type ActivitySubTab = "activity" | "system";
 
 interface TrackingActivityTabProps {
+  entityId: string;
+  trackingStage: string | null;
+  trackingGoal: TrackingGoal;
+  hasUnreadReply: boolean;
   subTab: ActivitySubTab;
   searchQuery: string;
   activities: TrackingActivityDto[];
   isLoadingActivities: boolean;
+  onChangeGoal?: (nextGoal: TrackingGoal) => Promise<void>;
   onLogActivity: (payload: {
     activityType: TrackingActivityType;
     content: string;
@@ -97,10 +104,15 @@ function getBadgeStyle(type: TrackingActivityType): {
  * scrollable timeline + single-input update dock (#tracking-panel-activity-dock).
  */
 export const TrackingActivityTab = React.memo(function TrackingActivityTab({
+  entityId,
+  trackingStage,
+  trackingGoal,
+  hasUnreadReply,
   subTab,
   searchQuery,
   activities,
   isLoadingActivities,
+  onChangeGoal,
   onLogActivity,
 }: TrackingActivityTabProps) {
   const [dockEl, setDockEl] = useState<HTMLElement | null>(null);
@@ -196,9 +208,29 @@ export const TrackingActivityTab = React.memo(function TrackingActivityTab({
     </div>
   );
 
+  const latestHumanActivity = useMemo(
+    () =>
+      activities.find(
+        (a) =>
+          a.activityType !== "STAGE_CHANGE" && a.activityType !== "SYSTEM"
+      ) ?? null,
+    [activities]
+  );
+
   return (
     <div className="flex flex-col flex-1 min-h-0">
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-4 flex flex-col gap-4 hide-scrollbar">
+        {subTab === "activity" && !searchQuery.trim() && (
+          <TrackingAiOverviewCard
+            entityId={entityId}
+            trackingStage={trackingStage}
+            trackingGoal={trackingGoal}
+            hasUnreadReply={hasUnreadReply}
+            latestActivityId={latestHumanActivity?.id ?? null}
+            activitiesCount={activities.length}
+            onChangeGoal={onChangeGoal}
+          />
+        )}
         {isLoadingActivities ? (
           <div className="flex flex-col gap-4 w-full">
             {[1, 2, 3].map((i) => (

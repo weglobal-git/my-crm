@@ -6,8 +6,11 @@ import { CSS } from "@dnd-kit/utilities";
 import { Clock, MessageSquare } from "lucide-react";
 import {
   computeDaysSinceContact,
+  doesCardNeedEmailReply,
   evaluateFollowUpUrgency,
   formatDaysSinceContact,
+  LEAD_ORIGIN_META,
+  normalizeLeadOrigin,
   type TrackingCardDto,
 } from "@/lib/plan/core/tracking-types";
 
@@ -63,15 +66,17 @@ export const TrackingKanbanCard = React.memo(function TrackingKanbanCard({
   const urgency = evaluateFollowUpUrgency(card.nextFollowUpAt);
   const daysSinceContact = computeDaysSinceContact(card.lastContactedAt);
   const daysLabel = formatDaysSinceContact(daysSinceContact);
+  const needsEmailReply = doesCardNeedEmailReply(card);
+  const originMeta = LEAD_ORIGIN_META[normalizeLeadOrigin(card.leadOrigin)];
   const isStaleFollowUp =
-    !card.hasUnreadReply && daysSinceContact !== null && daysSinceContact >= 7;
+    !needsEmailReply && daysSinceContact !== null && daysSinceContact >= 7;
   const isWarmFollowUp =
-    !card.hasUnreadReply &&
+    !needsEmailReply &&
     daysSinceContact !== null &&
     daysSinceContact >= 4 &&
     daysSinceContact < 7;
 
-  const statusBarClass = card.hasUnreadReply
+  const statusBarClass = needsEmailReply
     ? "bg-[#C7F33C]"
     : urgency === "OVERDUE" || isStaleFollowUp
       ? "bg-rose-500"
@@ -81,19 +86,19 @@ export const TrackingKanbanCard = React.memo(function TrackingKanbanCard({
 
   const rowBgClass = isOverlay
     ? "bg-[#3A3B3C] rounded-lg"
-    : card.hasUnreadReply
+    : needsEmailReply
       ? "bg-[#C7F33C]/[0.06] hover:bg-[#C7F33C]/[0.12]"
       : urgency === "OVERDUE" || isStaleFollowUp
         ? "bg-rose-500/[0.05] hover:bg-rose-500/[0.10]"
         : "bg-transparent hover:bg-[#3A3B3C]/45";
 
-  const interactionColorClass = card.hasUnreadReply
+  const interactionColorClass = needsEmailReply
     ? "text-[#C7F33C] font-semibold"
     : card.interactionCount > 0
       ? "text-slate-300"
       : "text-slate-600";
 
-  const daysColorClass = card.hasUnreadReply
+  const daysColorClass = needsEmailReply
     ? "text-[#C7F33C] font-semibold"
     : isStaleFollowUp
       ? "text-rose-400 font-semibold"
@@ -142,7 +147,7 @@ export const TrackingKanbanCard = React.memo(function TrackingKanbanCard({
             </span>
             <span
               className={`text-[13px] leading-snug truncate ${
-                card.hasUnreadReply
+                needsEmailReply
                   ? "text-white font-semibold"
                   : "text-slate-200 font-normal"
               }`}
@@ -150,9 +155,28 @@ export const TrackingKanbanCard = React.memo(function TrackingKanbanCard({
             >
               {card.companyName}
             </span>
+            <span
+              className={`px-1.5 py-0.2 rounded border text-[9px] font-semibold shrink-0 leading-4 ${originMeta.badgeClass}`}
+              title={`Source: ${originMeta.label}`}
+            >
+              {originMeta.shortLabel}
+            </span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0 text-[11px] tabular-nums">
+            {needsEmailReply && (
+              <span
+                className="inline-flex items-center justify-center shrink-0"
+                title="Customer replied — waiting for your email reply"
+              >
+                <img
+                  src="/gmail-icon.svg"
+                  alt="Reply needed"
+                  className="w-4 h-4 object-contain animate-gmail-bounce"
+                />
+              </span>
+            )}
+
             <span
               className={`inline-flex items-center gap-0.5 ${interactionColorClass}`}
               title={`${card.interactionCount} ${

@@ -2,6 +2,8 @@ import "server-only";
 
 import { google } from "googleapis";
 import prisma from "@/lib/prisma";
+import { invalidateCrmExportPlanTags } from "@/lib/cache/crm-cache";
+import { upsertEntityContact } from "./core/entity-resolver";
 import {
   extractCorporateDomainFromEmail,
   extractEmailAddress,
@@ -12,12 +14,16 @@ import {
 import {
   buildChunkedGmailSearchQueries,
   buildReferencesChain,
+  doesGmailMessageBelongToEntity,
+  extractSameCompanyEmailParticipants,
   isAutomatedNoiseEmail,
+  isInternalTeamEmail,
   mapWithConcurrency,
   parseEmailAddressList,
   resolveStageAfterInboundReply,
   resolveStageAfterOutboundEmail,
 } from "./core/gmail-helpers";
+import { syncSingleExportContactToCrmCompany } from "./crm-account-sync";
 import {
   notifyExportGmailReply,
   runExportFollowUpDueWatchdog,
@@ -159,6 +165,19 @@ export async function completeGmailOAuthCallback(
   });
 
   return { emailAddress };
+}
+
+export async function getAuthenticatedGmailClient() {
+  const stored = await readStoredGmailConfig();
+  if (!stored) return null;
+  const client = createGmailOAuthClient();
+  client.setCredentials({ refresh_token: stored.refreshToken });
+  const gmail = google.gmail({ version: "v1", auth: client });
+  return {
+    gmail,
+    emailAddress: stored.emailAddress,
+    connectedByUserId: stored.connectedByUserId ?? null,
+  };
 }
 
 export async function disconnectGmailAccount(): Promise<void> {
@@ -346,6 +365,88 @@ export async function sendTrackedPitchEmail(params: {
   };
 }
 
+async function autoCaptureSameCompanyContacts(params: {
+  entityId: string;
+  countryCode: string;
+  companyDomain: string | null;
+  crmCompanyId: string | null;
+  myEmail: string;
+  messages: Array<{
+    from?: string | null;
+    to?: string | null;
+    cc?: string | null;
+    replyTo?: string | null;
+  }>;
+}): Promise<number> {
+  if (params.messages.length === 0) return 0;
+  const seen = new Set<string>();
+  const candidates: Array<{
+    email: string;
+    fullName: string | null;
+    contactType: "PERSON" | "ROLE_INBOX";
+  }> = [];
+
+  for (const m of params.messages) {
+    const found = extractSameCompanyEmailParticipants({
+      from: m.from,
+      to: m.to,
+      cc: m.cc,
+      replyTo: m.replyTo,
+      myEmail: params.myEmail,
+      companyDomain: params.companyDomain,
+    });
+    for (const p of found) {
+      if (seen.has(p.email)) continue;
+      seen.add(p.email);
+      candidates.push(p);
+    }
+  }
+  if (candidates.length === 0) return 0;
+
+  let createdCount = 0;
+  for (const p of candidates) {
+    try {
+      const res = await upsertEntityContact(
+        prisma,
+        params.entityId,
+        {
+          contactType: p.contactType,
+          fullName: p.fullName,
+          email: p.email,
+          emailStatus: "VERIFIED",
+          sourceProvider: "GMAIL_AUTO_CAPTURE",
+          confidence: 92,
+          verifiedAt: new Date(),
+        },
+        "T5_VERIFIED_CONTACT_API",
+        {
+          entityRootDomain: params.companyDomain,
+          countryCode: params.countryCode,
+        }
+      );
+      if (res.action === "CREATED") {
+        createdCount++;
+      }
+      if (params.crmCompanyId && (res.action === "CREATED" || res.action === "UPDATED")) {
+        await syncSingleExportContactToCrmCompany(prisma, {
+          crmCompanyId: params.crmCompanyId,
+          exportContactId: res.contactId,
+          fullName: p.fullName,
+          email: p.email,
+          jobTitle: p.contactType === "ROLE_INBOX" ? "Company Inbox" : null,
+        });
+      }
+    } catch {
+      // Never block Gmail history or reply sync on a single contact upsert edge case
+    }
+  }
+
+  if (createdCount > 0) {
+    invalidateCrmExportPlanTags();
+  }
+  return createdCount;
+}
+
 function getHeader(
   headers: Array<{ name?: string | null; value?: string | null }> | undefined,
   name: string
@@ -432,6 +533,7 @@ export async function syncGmailRepliesForTrackedEntities(
       id: true,
       canonicalName: true,
       countryCode: true,
+      crmCompanyId: true,
       trackingStage: true,
       trackingOwnerId: true,
       generalEmail: true,
@@ -472,18 +574,24 @@ export async function syncGmailRepliesForTrackedEntities(
   const entityByDomain = new Map<string, string>();
   const threadToEntityId = new Map<string, string>();
 
+  const myCorpDomain = extractCorporateDomainFromEmail(myEmail);
+
   for (const e of trackedEntities) {
     const gen = extractEmailAddress(e.generalEmail);
-    if (gen) entityByEmail.set(gen, e.id);
+    if (gen && !isInternalTeamEmail(gen, myEmail)) entityByEmail.set(gen, e.id);
     for (const c of e.contacts) {
       const ce = extractEmailAddress(c.email);
-      if (ce) entityByEmail.set(ce, e.id);
+      if (ce && !isInternalTeamEmail(ce, myEmail)) entityByEmail.set(ce, e.id);
     }
     const domainCandidate =
       e.rootDomain?.toLowerCase().trim() ||
       cleanWebsiteToDomain(e.website) ||
       extractCorporateDomainFromEmail(e.generalEmail);
-    if (domainCandidate && !entityByDomain.has(domainCandidate)) {
+    if (
+      domainCandidate &&
+      domainCandidate !== myCorpDomain &&
+      !entityByDomain.has(domainCandidate)
+    ) {
       entityByDomain.set(domainCandidate, e.id);
     }
     for (const act of e.trackingActivities) {
@@ -515,6 +623,10 @@ export async function syncGmailRepliesForTrackedEntities(
     gmailThreadId: string | null;
     emailFrom: string;
     emailTo: string | null;
+    rawFrom: string | null;
+    rawTo: string | null;
+    rawCc: string | null;
+    rawReplyTo: string | null;
     emailSubject: string | null;
     snippet: string;
     occurredAt: Date;
@@ -525,6 +637,8 @@ export async function syncGmailRepliesForTrackedEntities(
     gmailMessageId: string;
     gmailThreadId: string | null;
     recipient: string | null;
+    rawTo: string | null;
+    rawCc: string | null;
     subject: string;
     snippet: string;
     occurredAt: Date;
@@ -550,7 +664,7 @@ export async function syncGmailRepliesForTrackedEntities(
     const headers = msg.payload?.headers;
     const fromRaw = getHeader(headers, "From");
     const fromEmail = extractEmailAddress(fromRaw);
-    if (!fromEmail || fromEmail === myEmail) return;
+    if (!fromEmail || isInternalTeamEmail(fromEmail, myEmail)) return;
 
     const subject = getHeader(headers, "Subject");
     if (
@@ -567,7 +681,10 @@ export async function syncGmailRepliesForTrackedEntities(
       return;
     }
 
-    const toEmail = extractEmailAddress(getHeader(headers, "To"));
+    const toRaw = getHeader(headers, "To");
+    const ccRaw = getHeader(headers, "Cc");
+    const replyToRaw = getHeader(headers, "Reply-To");
+    const toEmail = extractEmailAddress(toRaw);
     const snippet = (msg.snippet || subject || "Customer replied via email").trim();
     const occurredAt = msg.internalDate
       ? new Date(Number(msg.internalDate))
@@ -581,6 +698,10 @@ export async function syncGmailRepliesForTrackedEntities(
       gmailThreadId: msg.threadId || null,
       emailFrom: fromEmail,
       emailTo: toEmail,
+      rawFrom: fromRaw,
+      rawTo: toRaw,
+      rawCc: ccRaw,
+      rawReplyTo: replyToRaw,
       emailSubject: subject,
       snippet,
       occurredAt: Number.isNaN(occurredAt.getTime()) ? new Date() : occurredAt,
@@ -670,7 +791,7 @@ export async function syncGmailRepliesForTrackedEntities(
           const fromEmail = extractEmailAddress(
             getHeader(msgRes.data.payload?.headers, "From")
           );
-          if (!fromEmail || fromEmail === myEmail) return;
+          if (!fromEmail || isInternalTeamEmail(fromEmail, myEmail)) return;
 
           let matchedEntityId = entityByEmail.get(fromEmail) ?? null;
           if (!matchedEntityId) {
@@ -719,10 +840,12 @@ export async function syncGmailRepliesForTrackedEntities(
             metadataHeaders: ["From", "To", "Cc", "Subject", "Date"],
           });
           const headers = msgRes.data.payload?.headers;
+          const rawTo = getHeader(headers, "To");
+          const rawCc = getHeader(headers, "Cc");
           const recipients = [
-            ...parseEmailAddressList(getHeader(headers, "To")),
-            ...parseEmailAddressList(getHeader(headers, "Cc")),
-          ].filter((addr) => addr !== myEmail);
+            ...parseEmailAddressList(rawTo),
+            ...parseEmailAddressList(rawCc),
+          ].filter((addr) => !isInternalTeamEmail(addr, myEmail));
 
           let matchedEntityId: string | null = null;
           let matchedRecipient: string | null = null;
@@ -757,6 +880,8 @@ export async function syncGmailRepliesForTrackedEntities(
             gmailMessageId: msgId,
             gmailThreadId: msgRes.data.threadId || null,
             recipient: matchedRecipient,
+            rawTo,
+            rawCc,
             subject,
             snippet,
             occurredAt: Number.isNaN(occurredAt.getTime())
@@ -848,6 +973,20 @@ export async function syncGmailRepliesForTrackedEntities(
           }
         }
       });
+      if (entity) {
+        const companyDom =
+          entity.rootDomain?.toLowerCase().trim() ||
+          cleanWebsiteToDomain(entity.website) ||
+          extractCorporateDomainFromEmail(entity.generalEmail);
+        await autoCaptureSameCompanyContacts({
+          entityId: sent.entityId,
+          countryCode: entity.countryCode,
+          companyDomain: companyDom && companyDom !== myCorpDomain ? companyDom : null,
+          crmCompanyId: entity.crmCompanyId,
+          myEmail,
+          messages: [{ to: sent.rawTo, cc: sent.rawCc }],
+        });
+      }
     } catch {
       // Unique constraint race -> safely skip
     }
@@ -902,6 +1041,29 @@ export async function syncGmailRepliesForTrackedEntities(
       });
     }
 
+    const replyCompanyDomain =
+      entity.rootDomain?.toLowerCase().trim() ||
+      cleanWebsiteToDomain(entity.website) ||
+      extractCorporateDomainFromEmail(entity.generalEmail);
+    await autoCaptureSameCompanyContacts({
+      entityId: reply.entityId,
+      countryCode: entity.countryCode,
+      companyDomain:
+        replyCompanyDomain && replyCompanyDomain !== myCorpDomain
+          ? replyCompanyDomain
+          : null,
+      crmCompanyId: entity.crmCompanyId,
+      myEmail,
+      messages: [
+        {
+          from: reply.rawFrom,
+          to: reply.rawTo,
+          cc: reply.rawCc,
+          replyTo: reply.rawReplyTo,
+        },
+      ],
+    });
+
     const intentBadge =
       triage.intent === "HOT_INTEREST"
         ? "[Hot Interest] "
@@ -917,6 +1079,11 @@ export async function syncGmailRepliesForTrackedEntities(
       0,
       140
     );
+
+    const latestOutboundMs = entity.lastEmailSentAt
+      ? entity.lastEmailSentAt.getTime()
+      : 0;
+    const isReplyNewerThanOurSent = reply.occurredAt.getTime() > latestOutboundMs;
 
     try {
       await prisma.$transaction(async (tx) => {
@@ -935,8 +1102,10 @@ export async function syncGmailRepliesForTrackedEntities(
           },
         });
 
-        const nextStage = resolveStageAfterInboundReply(entity.trackingStage);
-        const shouldAdvance = nextStage !== entity.trackingStage;
+        const nextStage = isReplyNewerThanOurSent
+          ? resolveStageAfterInboundReply(entity.trackingStage)
+          : entity.trackingStage || "PITCH_SENT";
+        const shouldAdvance = isReplyNewerThanOurSent && nextStage !== entity.trackingStage;
 
         if (shouldAdvance) {
           await tx.exportEntityActivity.create({
@@ -944,21 +1113,29 @@ export async function syncGmailRepliesForTrackedEntities(
               entityId: reply.entityId,
               userId: null,
               activityType: "STAGE_CHANGE",
-              content: `Auto-moved to Replied after receiving email from ${reply.emailFrom}`,
+              content: `Auto-moved to Qualified after receiving reply from ${reply.emailFrom}`,
             },
           });
           entity.trackingStage = nextStage;
           autoMovedToRepliedCount++;
         }
 
+        const existingReplyMs = entity.lastReplyAt ? entity.lastReplyAt.getTime() : 0;
+        const nextLastReplyAt =
+          reply.occurredAt.getTime() > existingReplyMs ? reply.occurredAt : entity.lastReplyAt;
+
         await tx.exportEntity.update({
           where: { id: reply.entityId },
           data: {
-            trackingStage: nextStage,
-            hasUnreadReply: true,
-            lastReplyAt: reply.occurredAt,
-            lastActivityAt: reply.occurredAt,
-            lastActivitySnippet: cardSnippet,
+            ...(shouldAdvance ? { trackingStage: nextStage } : {}),
+            ...(isReplyNewerThanOurSent
+              ? {
+                  hasUnreadReply: true,
+                  lastActivityAt: reply.occurredAt,
+                  lastActivitySnippet: cardSnippet,
+                }
+              : {}),
+            lastReplyAt: nextLastReplyAt,
           },
         });
       });
@@ -966,17 +1143,19 @@ export async function syncGmailRepliesForTrackedEntities(
       newRepliesCount++;
       matchedSet.add(reply.entityId);
 
-      // Persist Bell Notification + realtime dispatch via existing private-user channel
-      notificationsSentCount += await notifyExportGmailReply({
-        entityId: reply.entityId,
-        companyName: entity.canonicalName,
-        fromEmail: reply.emailFrom,
-        gmailMessageId: reply.gmailMessageId,
-        snippet: reply.snippet,
-        triage,
-        trackingOwnerId: entity.trackingOwnerId,
-        connectedByUserId: stored.connectedByUserId,
-      });
+      // Only send urgent Bell Notification when prospect replied AFTER our last outbound email
+      if (isReplyNewerThanOurSent) {
+        notificationsSentCount += await notifyExportGmailReply({
+          entityId: reply.entityId,
+          companyName: entity.canonicalName,
+          fromEmail: reply.emailFrom,
+          gmailMessageId: reply.gmailMessageId,
+          snippet: reply.snippet,
+          triage,
+          trackingOwnerId: entity.trackingOwnerId,
+          connectedByUserId: stored.connectedByUserId,
+        });
+      }
     } catch {
       // Unique constraint race on gmailMessageId -> safely skipped
     }
@@ -1006,7 +1185,7 @@ export async function syncGmailRepliesForTrackedEntities(
   };
 }
 
-interface GmailMimePart {
+export interface GmailMimePart {
   mimeType?: string | null;
   body?: { data?: string | null } | null;
   parts?: GmailMimePart[] | null;
@@ -1040,7 +1219,7 @@ function stripHtmlToReadableText(html: string): string {
     .trim();
 }
 
-function extractGmailBodyText(payload: GmailMimePart | undefined | null): string {
+export function extractGmailBodyText(payload: GmailMimePart | undefined | null): string {
   if (!payload) return "";
 
   const plainChunks: string[] = [];
@@ -1111,13 +1290,15 @@ export async function fetchEntityGmailHistory(
     where: { id: entityId },
     select: {
       id: true,
+      countryCode: true,
+      crmCompanyId: true,
       generalEmail: true,
       rootDomain: true,
       website: true,
       contacts: { select: { email: true } },
       trackingActivities: {
         where: { isDeleted: false },
-        select: { gmailThreadId: true, emailTo: true, emailFrom: true },
+        select: { activityType: true, gmailThreadId: true, emailTo: true, emailFrom: true },
         orderBy: { createdAt: "desc" },
         take: 30,
       },
@@ -1135,27 +1316,37 @@ export async function fetchEntityGmailHistory(
   }
 
   const myEmail = stored.emailAddress.toLowerCase();
+  const myCorpDomain = extractCorporateDomainFromEmail(myEmail);
   const addressSet = new Set<string>();
   const addAddr = (raw: string | null | undefined) => {
-    const clean = extractEmailAddress(raw);
-    if (clean && clean !== myEmail) addressSet.add(clean);
+    for (const clean of parseEmailAddressList(raw)) {
+      if (clean && !isInternalTeamEmail(clean, myEmail)) {
+        addressSet.add(clean);
+      }
+    }
   };
 
   addAddr(entity.generalEmail);
   for (const c of entity.contacts) addAddr(c.email);
   for (const a of entity.trackingActivities) {
-    addAddr(a.emailTo);
-    addAddr(a.emailFrom);
+    if (a.activityType === "EMAIL_SENT") {
+      addAddr(a.emailTo);
+    } else if (a.activityType === "EMAIL_REPLY") {
+      addAddr(a.emailFrom);
+    }
   }
 
   let matchedDomain =
     entity.rootDomain?.toLowerCase().trim() ||
     cleanWebsiteToDomain(entity.website) ||
     null;
+  if (matchedDomain && myCorpDomain && matchedDomain === myCorpDomain) {
+    matchedDomain = null;
+  }
   if (!matchedDomain) {
     for (const addr of addressSet) {
       const corp = extractCorporateDomainFromEmail(addr);
-      if (corp) {
+      if (corp && corp !== myCorpDomain) {
         matchedDomain = corp;
         break;
       }
@@ -1171,11 +1362,19 @@ export async function fetchEntityGmailHistory(
   ).slice(0, 10);
 
   const queryTerms: string[] = [];
-  for (const addr of Array.from(addressSet).slice(0, 5)) {
-    queryTerms.push(`from:${addr}`, `to:${addr}`);
-  }
   if (matchedDomain) {
-    queryTerms.push(`from:@${matchedDomain}`, `to:@${matchedDomain}`);
+    queryTerms.push(
+      `from:@${matchedDomain}`,
+      `to:@${matchedDomain}`,
+      `cc:@${matchedDomain}`
+    );
+  }
+  for (const addr of Array.from(addressSet).slice(0, 6)) {
+    const dom = addr.split("@")[1]?.toLowerCase() || "";
+    if (matchedDomain && (dom === matchedDomain || dom.endsWith(`.${matchedDomain}`))) {
+      continue;
+    }
+    queryTerms.push(`from:${addr}`, `to:${addr}`);
   }
 
   const client = createGmailOAuthClient();
@@ -1236,7 +1435,8 @@ export async function fetchEntityGmailHistory(
         const listUnsubscribe = getHeader(headers, "List-Unsubscribe");
         const fromEmail = extractEmailAddress(fromRaw);
         const direction: "SENT" | "RECEIVED" =
-          fromEmail === myEmail || (res.data.labelIds || []).includes("SENT")
+          isInternalTeamEmail(fromEmail, myEmail) ||
+          (res.data.labelIds || []).includes("SENT")
             ? "SENT"
             : "RECEIVED";
         const isAutomatedNoise =
@@ -1283,12 +1483,53 @@ export async function fetchEntityGmailHistory(
 
   const messages = fetched
     .filter((m): m is GmailHistoryMessageDto => Boolean(m))
+    .filter((m) =>
+      doesGmailMessageBelongToEntity({
+        from: m.from,
+        to: m.to,
+        cc: m.cc,
+        replyTo: m.replyTo,
+        myEmail,
+        companyDomain: matchedDomain,
+        allowedExternalEmails: addressSet,
+      })
+    )
     .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
+  // Auto-capture any newly CC'd / replied same-company colleagues (e.g. cindy@nirvasian.com, mouad@nirvasian.com)
+  await autoCaptureSameCompanyContacts({
+    entityId: entity.id,
+    countryCode: entity.countryCode,
+    companyDomain: matchedDomain,
+    crmCompanyId: entity.crmCompanyId,
+    myEmail,
+    messages: messages.map((m) => ({
+      from: m.from,
+      to: m.to,
+      cc: m.cc,
+      replyTo: m.replyTo,
+    })),
+  });
+
+  // Return all discovered same-company external emails so UI displays the clean participant set
+  const verifiedAddresses = new Set(addressSet);
+  for (const m of messages) {
+    for (const p of extractSameCompanyEmailParticipants({
+      from: m.from,
+      to: m.to,
+      cc: m.cc,
+      replyTo: m.replyTo,
+      myEmail,
+      companyDomain: matchedDomain,
+    })) {
+      verifiedAddresses.add(p.email);
+    }
+  }
 
   return {
     connected: true,
     connectedEmail: stored.emailAddress,
-    matchedAddresses: Array.from(addressSet),
+    matchedAddresses: Array.from(verifiedAddresses),
     matchedDomain,
     messages,
   };

@@ -31,6 +31,7 @@ import {
 import { resolveActiveEntityId } from "./core/entity-resolver";
 import { getAiTargetCountries } from "./core/ai-target-countries";
 import { parseSbPartnerDossier, type SbPartnerDossier } from "./core/ai-auto-screen";
+import { FINANCIAL_PROFILE_PRISMA_SELECT, serializeEntityFinancialProfile, type ImporterFinancialProfileDto } from "./core/financial-profile";
 import {
   getSourceTrustTierForProvider,
   SOURCE_TRUST_RANK,
@@ -190,6 +191,7 @@ export interface ExportImporterItem {
   totalBlValueUsd24m?: number | null;
   contactsCount?: number;
   primaryContact?: ExportImporterPrimaryContact | null;
+  financialProfile?: ImporterFinancialProfileDto | null;
 }
 
 export interface ExportPlanSnapshot {
@@ -303,6 +305,7 @@ export const RESOLVED_IMPORTER_ENTITY_SELECT = {
   lastShipmentDate: true,
   qualificationSummaryTh: true,
   aiPitchesByProductJson: true,
+  ...FINANCIAL_PROFILE_PRISMA_SELECT,
   qualifiedAt: true,
   enrichedAt: true,
   fieldProvenanceJson: true,
@@ -360,6 +363,7 @@ export const EXPORT_ENTITY_SNAPSHOT_SELECT = {
   lastShipmentDate: true,
   qualificationSummaryTh: true,
   aiPitchesByProductJson: true,
+  ...FINANCIAL_PROFILE_PRISMA_SELECT,
   qualifiedAt: true,
   nextResearchAfter: true,
   crmCompanyId: true,
@@ -1557,6 +1561,7 @@ export async function getExportPlanSnapshot(rawFilters?: ExportPlanFilters): Pro
         totalBlValueUsd24m: totalBlValueUsd24mNum > 0 ? Math.round(totalBlValueUsd24mNum) : null,
         contactsCount: contacts.length,
         primaryContact,
+        financialProfile: serializeEntityFinancialProfile(e),
       });
     }
 

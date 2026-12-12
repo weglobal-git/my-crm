@@ -4,6 +4,7 @@ import {
   classifyCountryCoverageGap,
   computeDaysSinceContact,
   computeHomeworkProgress,
+  doesCardNeedEmailReply,
   evaluateFollowUpUrgency,
   extractCorporateDomainFromEmail,
   extractEmailAddress,
@@ -21,7 +22,25 @@ describe("Export Progress Tracking pure core helpers", () => {
   it("validates 4-column stages, normalizes legacy DB values, and classifies contacted stages", () => {
     assert.deepEqual(
       TRACKING_STAGES.map((s) => s.label),
-      ["Sent Email", "Replied", "Negotiate", "Visit"]
+      ["Leads", "Qualified", "Negotiate", "Visit"]
+    );
+    assert.equal(
+      doesCardNeedEmailReply({
+        trackingStage: "REPLIED",
+        hasUnreadReply: true,
+        lastReplyAt: "2026-12-04T10:24:00.000Z",
+        lastEmailSentAt: "2026-12-07T09:55:00.000Z",
+      }),
+      false
+    );
+    assert.equal(
+      doesCardNeedEmailReply({
+        trackingStage: "REPLIED",
+        hasUnreadReply: false,
+        lastReplyAt: "2026-12-08T10:24:00.000Z",
+        lastEmailSentAt: "2026-12-07T09:55:00.000Z",
+      }),
+      true
     );
     assert.equal(isValidTrackingStage("PITCH_SENT"), true);
     assert.equal(isValidTrackingStage("REPLIED"), true);

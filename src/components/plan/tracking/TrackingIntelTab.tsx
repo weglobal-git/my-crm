@@ -4,10 +4,13 @@ import React, { useState } from "react";
 import dynamic from "next/dynamic";
 import {
   Anchor,
+  Building2,
+  Check,
   ChevronDown,
   ChevronUp,
   ExternalLink,
   Globe,
+  Loader2,
   Mail,
   MapPin,
   MessageCircle,
@@ -19,6 +22,7 @@ import {
 } from "@/lib/plan/core/country-ports";
 import type { TrackingCardDto } from "@/lib/plan/core/tracking-types";
 import type { ExportImporterItem } from "@/lib/plan/plan-snapshot";
+import { ImporterFinancialCard } from "../ImporterFinancialCard";
 import { ImporterPartnerDossierSection } from "../ImporterPartnerDossierSection";
 
 const ExportLocationMap = dynamic(
@@ -111,6 +115,79 @@ export const TrackingIntelTab = React.memo(function TrackingIntelTab({
   const [showMap, setShowMap] = useState(false);
   const [isQueuingResearch, setIsQueuingResearch] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [isSavingAccount, setIsSavingAccount] = useState<
+    "ACTIVE" | "FUTURE_POOL" | null
+  >(null);
+  const [accountSyncState, setAccountSyncState] = useState<{
+    entityId: string;
+    msg: string | null;
+    companyId: string | null;
+  } | null>(null);
+
+  const activeSyncState =
+    accountSyncState?.entityId === card.id ? accountSyncState : null;
+  const accountSyncMsg = activeSyncState?.msg ?? null;
+  const effectiveCrmCompanyId =
+    activeSyncState?.companyId ??
+    importerDetail?.crmCompanyId ??
+    card.crmCompanyId ??
+    null;
+
+  const handleSaveToCrmAccount = async (
+    accountMode: "ACTIVE" | "FUTURE_POOL"
+  ) => {
+    setIsSavingAccount(accountMode);
+    setAccountSyncState({
+      entityId: card.id,
+      msg: null,
+      companyId: activeSyncState?.companyId ?? null,
+    });
+    try {
+      const accountType =
+        card.trackingGoal === "SERVICE_PARTNER" ? "PARTNER" : "CUSTOMER";
+      const res = await fetch(`/api/plan/importers/${card.id}/push-crm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          createOpportunity: false,
+          accountMode,
+          accountType,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAccountSyncState({
+          entityId: card.id,
+          msg: data.error || "Failed to save to CRM Account",
+          companyId: activeSyncState?.companyId ?? null,
+        });
+        return;
+      }
+      const nextCid = data.companyId
+        ? String(data.companyId)
+        : (activeSyncState?.companyId ?? null);
+      const total = Number(data.totalContactsInAccount ?? 0);
+      const synced = Number(data.contactsSyncedCount ?? 0);
+      const poolLabel =
+        accountMode === "FUTURE_POOL" ? "Future Pool (OFF)" : "Active Account (ON)";
+      setAccountSyncState({
+        entityId: card.id,
+        companyId: nextCid,
+        msg:
+          synced > 0
+            ? `Saved +${synced} contact(s) to ${poolLabel} (${total} total)`
+            : `Synced to ${poolLabel} (${total} contacts)`,
+      });
+    } catch {
+      setAccountSyncState({
+        entityId: card.id,
+        msg: "Network error saving to Account",
+        companyId: activeSyncState?.companyId ?? null,
+      });
+    } finally {
+      setIsSavingAccount(null);
+    }
+  };
 
   const qualification = importerDetail?.qualification ?? null;
   const latestResearch = importerDetail?.latestResearch ?? null;
@@ -272,6 +349,14 @@ export const TrackingIntelTab = React.memo(function TrackingIntelTab({
         )}
       </section>
 
+      {/* Section 1.5: Verified Financial Profile (Official AFS PDF / Free Gov APIs) */}
+      <ImporterFinancialCard
+        entityId={card.id}
+        companyName={card.companyName}
+        countryCode={card.countryCode}
+        initialProfile={importerDetail?.financialProfile ?? null}
+      />
+
       {/* Section 2: 8-Pillar SB Interlab Partner Due-Diligence */}
       <ImporterPartnerDossierSection
         dossier={latestResearch?.partnerDossier ?? null}
@@ -432,12 +517,55 @@ export const TrackingIntelTab = React.memo(function TrackingIntelTab({
 
       {/* Section 4: Decision Makers & Contacts */}
       <section className="pt-3.5 border-t border-[#3A3B3C]/60 space-y-2">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-          Decision Makers &amp; Contacts
-          <span className="ml-1.5 text-slate-500 tabular-nums">
-            {totalContactsCount}
-          </span>
-        </h3>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Decision Makers &amp; Contacts
+            <span className="ml-1.5 text-slate-500 tabular-nums">
+              {totalContactsCount}
+            </span>
+          </h3>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {effectiveCrmCompanyId && (
+              <a
+                href="/contact"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#242D16] border border-[#688523] text-[10px] font-semibold text-[#C7F33C] hover:underline"
+                title="Open in CRM Accounts & Contacts (/contact)"
+              >
+                <Check className="w-2.5 h-2.5" />
+                <span>In Account</span>
+              </a>
+            )}
+            <button
+              type="button"
+              disabled={isSavingAccount !== null}
+              onClick={() => void handleSaveToCrmAccount("ACTIVE")}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#252728] border border-[#3A3B3C] hover:border-[#C7F33C] text-[10px] font-semibold text-slate-200 hover:text-[#C7F33C] disabled:opacity-40 transition-colors cursor-pointer"
+              title="Save as Active CRM Account (ON) + all contacts"
+            >
+              {isSavingAccount === "ACTIVE" ? (
+                <Loader2 className="w-2.5 h-2.5 animate-spin" />
+              ) : (
+                <Building2 className="w-2.5 h-2.5" />
+              )}
+              <span>{effectiveCrmCompanyId ? "Sync ON" : "Active (ON)"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={isSavingAccount !== null}
+              onClick={() => void handleSaveToCrmAccount("FUTURE_POOL")}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#1C1C1D] border border-[#3A3B3C] hover:border-slate-400 text-[10px] font-medium text-slate-400 hover:text-slate-100 disabled:opacity-40 transition-colors cursor-pointer"
+              title="Store in CRM Future Pool (OFF / Inactive) for future campaigns without cluttering active customers"
+            >
+              {isSavingAccount === "FUTURE_POOL" && (
+                <Loader2 className="w-2.5 h-2.5 animate-spin" />
+              )}
+              <span>Future Pool (OFF)</span>
+            </button>
+          </div>
+        </div>
+        {accountSyncMsg && (
+          <p className="text-[11px] text-[#C7F33C]">{accountSyncMsg}</p>
+        )}
 
         {contactsList.length > 0 ? (
           <div className="space-y-2">
@@ -460,6 +588,11 @@ export const TrackingIntelTab = React.memo(function TrackingIntelTab({
                       {contact.fullName && contact.jobTitle && (
                         <span className="text-[11px] text-slate-400 truncate">
                           {contact.jobTitle}
+                        </span>
+                      )}
+                      {contact.sourceProvider === "GMAIL_AUTO_CAPTURE" && (
+                        <span className="px-1.5 py-0.2 rounded bg-[#252728] border border-[#3A3B3C] text-[9.5px] text-slate-400 shrink-0">
+                          Gmail CC
                         </span>
                       )}
                     </div>

@@ -7,12 +7,13 @@ import {
   findDuplicateImporterInCountry,
   intakeManualImporter,
 } from "@/lib/plan/core/manual-importer-intake";
+import { deriveManualIntakeHints } from "@/lib/plan/core/manual-intake-helpers";
 
 export const dynamic = "force-dynamic";
 
 const ManualImporterPostSchema = z.object({
   countryCode: z.string().trim().min(2).max(2),
-  companyName: z.string().trim().min(2).max(200),
+  companyName: z.string().trim().max(200).optional().default(""),
   intakeChannel: z
     .enum(["EXHIBITION", "ONLINE_DISCOVERY", "REFERRAL", "BUSINESS_CARD"])
     .optional()
@@ -27,6 +28,7 @@ const ManualImporterPostSchema = z.object({
   contactJobTitle: z.string().trim().max(120).optional().nullable(),
   notes: z.string().trim().max(500).optional().nullable(),
   autoQueueAi: z.boolean().optional().default(true),
+  addToTracking: z.boolean().optional().default(false),
   mergeIntoExistingId: z.string().trim().max(80).optional().nullable(),
   allowRestoreDismissed: z.boolean().optional().default(false),
 });
@@ -50,10 +52,11 @@ export async function GET(request: Request) {
       return NextResponse.json({ duplicate: null });
     }
 
+    const derived = deriveManualIntakeHints({ companyName, email, website });
     const duplicate = await findDuplicateImporterInCountry(prisma, {
       countryCode,
-      companyName,
-      website,
+      companyName: derived.companyName ?? companyName,
+      website: derived.website ?? website,
       email,
       phone,
     });
@@ -69,7 +72,7 @@ export async function GET(request: Request) {
 /**
  * POST /api/plan/importers/manual
  *
- * Adds a manually discovered overseas importer (exhibition / online / referral / business card)
+ * Adds a manually discovered overseas importer (accepts Company Name OR corporate Email / Website)
  * with strict multi-layer duplicate blocking and automatic $0 AI Deep Research queueing.
  */
 export async function POST(request: Request) {
@@ -85,8 +88,22 @@ export async function POST(request: Request) {
       );
     }
 
+    const derived = deriveManualIntakeHints({
+      companyName: parsed.data.companyName,
+      email: parsed.data.email,
+      website: parsed.data.website,
+    });
+    if (!derived.companyName) {
+      return NextResponse.json(
+        { error: derived.errorReason || "Please enter Company Name or a corporate Email/Website." },
+        { status: 400 }
+      );
+    }
+
     const result = await intakeManualImporter(prisma, {
       ...parsed.data,
+      companyName: derived.companyName,
+      website: derived.website,
       addedByUserId: actor.userId,
     });
 
@@ -97,10 +114,30 @@ export async function POST(request: Request) {
       return NextResponse.json(result, { status: 409 });
     }
 
+    if (result.entityId) {
+      const now = new Date();
+      await prisma.exportEntity.update({
+        where: { id: result.entityId },
+        data: {
+          leadOrigin: "MANUAL",
+          ...(parsed.data.addToTracking
+            ? {
+                trackingStage: "PITCH_SENT",
+                trackingOwnerId: actor.userId,
+                trackedAt: now,
+                lastActivityAt: now,
+                lastActivitySnippet: "Added to Progress Tracking board",
+              }
+            : {}),
+        },
+      });
+    }
+
     invalidateCrmExportPlanTags();
-    return NextResponse.json(result, {
-      status: result.outcome === "CREATED" ? 201 : 200,
-    });
+    return NextResponse.json(
+      { ...result, addedToTracking: Boolean(parsed.data.addToTracking && result.entityId) },
+      { status: result.outcome === "CREATED" ? 201 : 200 }
+    );
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to add company";
     const status = msg.toLowerCase().includes("forbidden")

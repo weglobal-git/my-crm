@@ -247,14 +247,18 @@ export function PlanWorkspaceShell({
           aiTargetCountries={planSnapshot.aiTargetCountries ?? []}
           onClose={() => setIsAddModalOpen(false)}
           onSuccess={async (res) => {
-            if (res.entityId) {
-              await handleTrackEntity(res.entityId);
+            if (res.addedToTracking) {
+              await refreshTrackingSnapshot();
             }
             await refreshPlanSnapshot();
           }}
-          onOpenCompany={(entityId) => {
+          onOpenCompany={(entityId, countryCode) => {
             setIsAddModalOpen(false);
-            void handleTrackEntity(entityId);
+            setSelectedCountryCode(countryCode);
+            setMarketsInitialCountry(countryCode);
+            setMarketsInitialImporterId(entityId);
+            setSelectedMarketImporterId(entityId);
+            switchMode("markets");
           }}
         />
       )}

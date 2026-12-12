@@ -26,17 +26,17 @@ export interface TrackingStageMeta {
 export const TRACKING_STAGES: readonly TrackingStageMeta[] = [
   {
     id: "PITCH_SENT",
-    label: "Sent Email",
-    shortLabel: "Sent Email",
-    description: "Initial outreach email sent; awaiting response",
+    label: "Leads",
+    shortLabel: "Leads",
+    description: "New inbound B2B leads (Webflow / Gmail) & newly targeted prospects",
     accentHex: "#38BDF8",
     countsAsContacted: true,
   },
   {
     id: "REPLIED",
-    label: "Replied",
-    shortLabel: "Replied",
-    description: "Prospect replied; sharing catalog, MOQ, and samples",
+    label: "Qualified",
+    shortLabel: "Qualified",
+    description: "Verified buyer or active two-way communication",
     accentHex: "#C7F33C",
     countsAsContacted: true,
   },
@@ -44,7 +44,7 @@ export const TRACKING_STAGES: readonly TrackingStageMeta[] = [
     id: "NEGOTIATE",
     label: "Negotiate",
     shortLabel: "Negotiate",
-    description: "Active commercial negotiation on pricing, MOQ, or terms",
+    description: "Active commercial negotiation on pricing, MOQ, samples, or terms",
     accentHex: "#A78BFA",
     countsAsContacted: true,
   },
@@ -52,11 +52,104 @@ export const TRACKING_STAGES: readonly TrackingStageMeta[] = [
     id: "VISIT",
     label: "Visit",
     shortLabel: "Visit",
-    description: "On-site visit or face-to-face meeting scheduled",
+    description: "Video conference, overseas business trip, or factory visit scheduled",
     accentHex: "#F59E0B",
     countsAsContacted: true,
   },
 ] as const;
+
+export const LEAD_ORIGIN_IDS = [
+  "WEBFLOW_FORM",
+  "INBOUND_GMAIL",
+  "MARKET_INTELLIGENCE",
+  "MANUAL",
+] as const;
+
+export type LeadOrigin = (typeof LEAD_ORIGIN_IDS)[number];
+
+export const LEAD_ORIGIN_META: Record<
+  LeadOrigin,
+  { shortLabel: string; label: string; badgeClass: string }
+> = {
+  WEBFLOW_FORM: {
+    shortLabel: "Form",
+    label: "Contact Form (Webflow)",
+    badgeClass: "bg-sky-500/15 text-sky-300 border-sky-500/30",
+  },
+  INBOUND_GMAIL: {
+    shortLabel: "Gmail",
+    label: "Inbound Gmail Lead",
+    badgeClass: "bg-[#242D16] text-[#C7F33C] border-[#688523]",
+  },
+  MARKET_INTELLIGENCE: {
+    shortLabel: "Radar",
+    label: "Market Intelligence",
+    badgeClass: "bg-[#2C2D2E] text-slate-400 border-[#3E3F41]",
+  },
+  MANUAL: {
+    shortLabel: "Manual",
+    label: "Manual Intake",
+    badgeClass: "bg-violet-500/15 text-violet-300 border-violet-500/30",
+  },
+};
+
+export function normalizeLeadOrigin(raw: string | null | undefined): LeadOrigin {
+  if (raw === "WEBFLOW_FORM") return "WEBFLOW_FORM";
+  if (raw === "INBOUND_GMAIL") return "INBOUND_GMAIL";
+  if (raw === "MANUAL") return "MANUAL";
+  return "MARKET_INTELLIGENCE";
+}
+
+export const TRACKING_GOAL_IDS = [
+  "OBM_DISTRIBUTOR",
+  "OEM_ODM",
+  "SERVICE_PARTNER",
+  "RETAIL_MARKETPLACE",
+] as const;
+
+export type TrackingGoal = (typeof TRACKING_GOAL_IDS)[number];
+
+export const TRACKING_GOALS: readonly {
+  id: TrackingGoal;
+  shortLabel: string;
+  label: string;
+}[] = [
+  { id: "OBM_DISTRIBUTOR", shortLabel: "OBM", label: "OBM Distributor" },
+  { id: "OEM_ODM", shortLabel: "OEM", label: "OEM / ODM" },
+  { id: "SERVICE_PARTNER", shortLabel: "3PL / Partner", label: "3PL / Service Partner" },
+  { id: "RETAIL_MARKETPLACE", shortLabel: "Retail", label: "Retail / Marketplace" },
+] as const;
+
+export function normalizeTrackingGoal(raw: string | null | undefined): TrackingGoal {
+  if (raw === "OEM_ODM") return "OEM_ODM";
+  if (raw === "SERVICE_PARTNER") return "SERVICE_PARTNER";
+  if (raw === "RETAIL_MARKETPLACE") return "RETAIL_MARKETPLACE";
+  return "OBM_DISTRIBUTOR";
+}
+
+/**
+ * Strictly true ONLY when the prospect sent the latest email and we have NOT yet replied.
+ * Never triggers when our outbound email timestamp is newer than the prospect's reply.
+ */
+export function doesCardNeedEmailReply(card: {
+  trackingStage?: string | null;
+  hasUnreadReply?: boolean;
+  lastReplyAt?: string | null;
+  lastEmailSentAt?: string | null;
+}): boolean {
+  if (card.trackingStage === "DROPPED") return false;
+  const replyMs = card.lastReplyAt ? Date.parse(card.lastReplyAt) : 0;
+  const sentMs = card.lastEmailSentAt ? Date.parse(card.lastEmailSentAt) : 0;
+  const validReply = Number.isFinite(replyMs) && replyMs > 0;
+  const validSent = Number.isFinite(sentMs) && sentMs > 0;
+  if (validSent && validReply && sentMs >= replyMs) {
+    return false;
+  }
+  if (validReply && (!validSent || replyMs > sentMs)) {
+    return true;
+  }
+  return Boolean(card.hasUnreadReply && !validSent);
+}
 
 export const VALID_TRACKING_STAGE_SET = new Set<string>([
   ...TRACKING_STAGE_IDS,
@@ -377,6 +470,9 @@ export interface TrackingCardDto {
   totalActiveFdaSkus: number;
   totalBlShipments24m: number;
   crmCompanyId: string | null;
+  linkedOpportunityId: string | null;
+  leadOrigin: LeadOrigin;
+  trackingGoal: TrackingGoal;
   latitude: number | null;
   longitude: number | null;
   city: string | null;
@@ -522,5 +618,6 @@ export interface ExportTrackingSnapshot {
     totalUnreadReplies: number;
     targetCountriesCount: number;
   };
+  inboxUnrepliedCount?: number;
   gmailStatus: GmailConnectionStatusDto;
 }

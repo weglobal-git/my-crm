@@ -4,6 +4,7 @@
  */
 
 import {
+  extractCorporateDomainFromEmail,
   extractEmailAddress,
   type GmailHistoryMessageDto,
 } from "./tracking-types";
@@ -477,4 +478,216 @@ export function resolveStageAfterOutboundEmail(
     return "PITCH_SENT";
   }
   return currentStage;
+}
+
+const ROLE_INBOX_LOCAL_PARTS = new Set([
+  "info",
+  "sales",
+  "export",
+  "import",
+  "purchasing",
+  "procurement",
+  "sourcing",
+  "admin",
+  "office",
+  "contact",
+  "hello",
+  "hi",
+  "support",
+  "help",
+  "cs",
+  "service",
+  "inquiry",
+  "inquiries",
+  "enquiry",
+  "enquiries",
+  "marketing",
+  "business",
+  "bd",
+  "order",
+  "orders",
+  "billing",
+  "accounts",
+  "finance",
+  "hr",
+  "team",
+]);
+
+export interface NamedEmailParticipant {
+  email: string;
+  fullName: string | null;
+  contactType: "PERSON" | "ROLE_INBOX";
+}
+
+function normalizeDisplayName(rawName: string | null | undefined): string | null {
+  if (!rawName) return null;
+  const cleaned = rawName
+    .replace(/^["'\s]+|["'\s]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || cleaned.includes("@") || cleaned.length < 2) return null;
+  return cleaned.slice(0, 100);
+}
+
+function deriveNameFromLocalPart(localPart: string): string | null {
+  const clean = localPart.replace(/[._-]+/g, " ").replace(/\d+/g, "").trim();
+  if (clean.length < 2) return null;
+  return clean
+    .split(/\s+/)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(" ");
+}
+
+/**
+ * Checks whether an email address belongs to OUR OWN connected mailbox or any internal
+ * teammate on our corporate email domain (e.g. `salesexport@carebeau-enjoy.com` when
+ * connected as `export@carebeau-enjoy.com`). Prevents internal threads from EVER leaking
+ * into a customer's Gmail history or contact list.
+ */
+export function isInternalTeamEmail(
+  candidate: string | null | undefined,
+  myEmail: string | null | undefined,
+  extraInternalDomains?: Iterable<string>
+): boolean {
+  const cleanCandidate = extractEmailAddress(candidate);
+  if (!cleanCandidate) return false;
+  const cleanMine = extractEmailAddress(myEmail);
+  if (cleanMine && cleanCandidate === cleanMine) return true;
+
+  const candidateDomain = cleanCandidate.split("@")[1]?.toLowerCase() || "";
+  if (!candidateDomain) return false;
+
+  const myCorpDomain = extractCorporateDomainFromEmail(cleanMine);
+  if (myCorpDomain && candidateDomain === myCorpDomain) {
+    return true;
+  }
+
+  if (extraInternalDomains) {
+    for (const rawDom of extraInternalDomains) {
+      const d = rawDom.trim().toLowerCase();
+      if (d && candidateDomain === d) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Parses RFC 5322 participant headers (`"Cindy Carino Hormina" <cindy@nirvasian.com>, mouad@nirvasian.com`)
+ * preserving human display names and classifying personal vs role inboxes cleanly.
+ */
+export function parseNamedEmailParticipants(
+  headerValue: string | null | undefined
+): NamedEmailParticipant[] {
+  if (!headerValue) return [];
+  const seen = new Set<string>();
+  const out: NamedEmailParticipant[] = [];
+
+  // Split by comma outside double quotes
+  const segments = headerValue.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/);
+  for (const seg of segments) {
+    const email = extractEmailAddress(seg);
+    if (!email || seen.has(email)) continue;
+    seen.add(email);
+
+    const localPart = email.split("@")[0]?.toLowerCase() || "";
+    const isRole = ROLE_INBOX_LOCAL_PARTS.has(localPart);
+
+    const ltIdx = seg.indexOf("<");
+    const rawDisplay = ltIdx > 0 ? seg.slice(0, ltIdx) : null;
+    const displayName = normalizeDisplayName(rawDisplay);
+    const fullName =
+      displayName || (isRole ? null : deriveNameFromLocalPart(localPart));
+
+    out.push({
+      email,
+      fullName,
+      contactType: isRole ? "ROLE_INBOX" : "PERSON",
+    });
+  }
+  return out;
+}
+
+/**
+ * Extracts genuine colleagues from the SAME customer company domain (`From`, `To`, `Cc`, `Reply-To`)
+ * whenever a prospect replies, CCs teammates, or hands off a thread — while strictly blocking
+ * our own internal team domain (`*@carebeau-enjoy.com`), automated noise, and unrelated 3rd parties.
+ */
+export function extractSameCompanyEmailParticipants(params: {
+  from?: string | null;
+  to?: string | null;
+  cc?: string | null;
+  replyTo?: string | null;
+  myEmail: string;
+  companyDomain: string | null;
+  extraInternalDomains?: Iterable<string>;
+}): NamedEmailParticipant[] {
+  const cleanCompanyDomain = params.companyDomain?.trim().toLowerCase() || null;
+  const allHeaders = [params.from, params.replyTo, params.to, params.cc];
+  const seen = new Set<string>();
+  const out: NamedEmailParticipant[] = [];
+
+  for (const hdr of allHeaders) {
+    for (const p of parseNamedEmailParticipants(hdr)) {
+      if (seen.has(p.email)) continue;
+      if (isInternalTeamEmail(p.email, params.myEmail, params.extraInternalDomains)) {
+        continue;
+      }
+      if (NOISE_SENDER_PATTERN.test(p.email)) {
+        continue;
+      }
+      const dom = p.email.split("@")[1]?.toLowerCase() || "";
+      if (cleanCompanyDomain) {
+        if (dom !== cleanCompanyDomain && !dom.endsWith(`.${cleanCompanyDomain}`)) {
+          continue;
+        }
+      } else {
+        // Without a corporate domain, only capture direct non-internal From/Reply-To senders
+        const isSender = hdr === params.from || hdr === params.replyTo;
+        if (!isSender) continue;
+      }
+      seen.add(p.email);
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+/**
+ * Post-fetch strict relevance guard: verifies a Gmail message genuinely involves THIS company
+ * (via its corporate domain OR explicit non-internal external contact emails) and NEVER leaks
+ * unrelated internal company threads (e.g. CC'd `salesexport@carebeau-enjoy.com` emails).
+ */
+export function doesGmailMessageBelongToEntity(params: {
+  from?: string | null;
+  to?: string | null;
+  cc?: string | null;
+  replyTo?: string | null;
+  myEmail: string;
+  companyDomain: string | null;
+  allowedExternalEmails: ReadonlySet<string>;
+  extraInternalDomains?: Iterable<string>;
+}): boolean {
+  const cleanCompanyDomain = params.companyDomain?.trim().toLowerCase() || null;
+  const allAddrs = [
+    ...parseEmailAddressList(params.from),
+    ...parseEmailAddressList(params.replyTo),
+    ...parseEmailAddressList(params.to),
+    ...parseEmailAddressList(params.cc),
+  ];
+
+  for (const addr of allAddrs) {
+    if (isInternalTeamEmail(addr, params.myEmail, params.extraInternalDomains)) {
+      continue;
+    }
+    if (params.allowedExternalEmails.has(addr)) {
+      return true;
+    }
+    if (cleanCompanyDomain) {
+      const dom = addr.split("@")[1]?.toLowerCase() || "";
+      if (dom === cleanCompanyDomain || dom.endsWith(`.${cleanCompanyDomain}`)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }

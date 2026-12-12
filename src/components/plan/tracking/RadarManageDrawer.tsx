@@ -1,16 +1,18 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { createPortal } from "react-dom";
 import {
+  Activity,
   Check,
   Database,
+  Globe,
   KeyRound,
   Loader2,
-  Mail,
   RefreshCw,
-  Ship,
   SlidersHorizontal,
+  Table2,
   Unplug,
   Upload,
   X,
@@ -18,11 +20,19 @@ import {
 import { useDialog } from "@/providers/DialogProvider";
 import type { ExportPlanSnapshot } from "@/lib/plan/plan-snapshot";
 import type { GmailConnectionStatusDto } from "@/lib/plan/core/tracking-types";
-import {
-  BL_CSV_PROVIDER_OPTIONS,
-  type BlCsvImportStatsDto,
-  type BlCsvProviderId,
-} from "../PlanFiltersDrawer";
+import { RadarBlCsvSection } from "./RadarBlCsvSection";
+
+const CountryDataMatrixModal = dynamic(
+  () =>
+    import("../CountryDataMatrixModal").then((m) => m.CountryDataMatrixModal),
+  { ssr: false }
+);
+
+const InboundLeadReportModal = dynamic(
+  () =>
+    import("../InboundLeadReportModal").then((m) => m.InboundLeadReportModal),
+  { ssr: false }
+);
 
 interface RadarManageDrawerProps {
   isOpen: boolean;
@@ -36,6 +46,7 @@ interface RadarManageDrawerProps {
   selectedCountryCode: string | null;
   selectedHsCode: string;
   countries: ExportPlanSnapshot["countries"];
+  period: ExportPlanSnapshot["period"];
   apiStatus: ExportPlanSnapshot["apiStatus"];
   onOpenApiKeys: () => void;
   onDataUpdated: () => Promise<void>;
@@ -74,106 +85,78 @@ export function RadarManageDrawer({
   selectedCountryCode,
   selectedHsCode,
   countries,
+  period,
   apiStatus,
   onOpenApiKeys,
   onDataUpdated,
 }: RadarManageDrawerProps) {
   const { toast } = useDialog();
-  const [blProvider, setBlProvider] = useState<BlCsvProviderId>("SEAIR_CSV");
-  const [blCountryOverride, setBlCountryOverride] = useState<string>(
-    selectedCountryCode || "AUTO"
-  );
-  const [isUploadingBl, setIsUploadingBl] = useState(false);
-  const [blFilename, setBlFilename] = useState<string | null>(null);
-  const [lastBlStats, setLastBlStats] = useState<BlCsvImportStatsDto | null>(
-    null
-  );
   const [isSyncingMoc, setIsSyncingMoc] = useState(false);
+  const [syncingGovTarget, setSyncingGovTarget] = useState<string | null>(null);
   const [showRedirectHint, setShowRedirectHint] = useState(false);
+  const [hasOpenedMatrix, setHasOpenedMatrix] = useState(false);
+  const [isMatrixOpen, setIsMatrixOpen] = useState(false);
+  const [hasOpenedInboundReport, setHasOpenedInboundReport] = useState(false);
+  const [isInboundReportOpen, setIsInboundReportOpen] = useState(false);
 
-  const blFileRef = useRef<HTMLInputElement>(null);
   const mocFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !isMatrixOpen && !isInboundReportOpen) {
         e.preventDefault();
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, isMatrixOpen, isInboundReportOpen, onClose]);
 
   if (!isOpen || typeof document === "undefined") return null;
 
-  const handleBlFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    setBlFilename(file.name);
-    setIsUploadingBl(true);
+  const handleSyncTop30Gov = async (
+    target:
+      | "HK_CR"
+      | "TW_MOEA_GCIS"
+      | "FR_FINANCES"
+      | "JP_GBIZINFO"
+      | "KR_MFDS"
+      | "UK_CH"
+      | "MY_NPRA"
+      | "SG_HSA_ACRA"
+      | "TOP30_FREE_ALL"
+  ) => {
+    setSyncingGovTarget(target);
     try {
-      const csvText = await file.text();
-      const resolvedCountry =
-        blCountryOverride === "AUTO"
-          ? "AUTO"
-          : blCountryOverride || selectedCountryCode || undefined;
-      const res = await fetch("/api/plan/importers", {
+      const res = await fetch("/api/plan/gov-sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "BL_CSV",
-          provider: blProvider,
-          countryCode: resolvedCountry,
-          hsCode: selectedHsCode === "ALL" ? undefined : selectedHsCode,
-          csvText,
-        }),
+        body: JSON.stringify({ target }),
       });
       const data = await res.json();
       if (!res.ok) {
         toast({
-          title: "CSV Import Failed",
-          description: data.error || "Invalid B/L CSV file",
+          title: "Gov Registry Sync Failed",
+          description: data.error || "Unable to sync government open data.",
           type: "error",
         });
         return;
       }
-      const stats: BlCsvImportStatsDto = {
-        importBatchId: String(data.importBatchId || ""),
-        provider: String(data.provider || blProvider),
-        totalRows: Number(data.totalRows ?? data.rawRows ?? 0),
-        parsedRows: Number(data.parsedRows ?? 0),
-        insertedShipments: Number(data.insertedShipments ?? 0),
-        skippedWithinProviderDuplicates: Number(
-          data.skippedWithinProviderDuplicates ?? 0
-        ),
-        crossProviderReconciled: Number(data.crossProviderReconciled ?? 0),
-        skippedInvalidDate: Number(data.skippedInvalidDate ?? 0),
-        skippedMissingCountry: Number(data.skippedMissingCountry ?? 0),
-        promotedNotifyParties: Number(data.promotedNotifyParties ?? 0),
-        skippedForwardersOrBanks: Number(data.skippedForwardersOrBanks ?? 0),
-        skippedMaskedConsignees: Number(data.skippedMaskedConsignees ?? 0),
-        skippedMncOrNoise: Number(data.skippedMncOrNoise ?? 0),
-        resolvedEntitiesCount: Number(
-          data.resolvedEntitiesCount ?? data.imported ?? 0
-        ),
-        newEntitiesCount: Number(data.newEntitiesCount ?? 0),
-        updatedEntitiesCount: Number(data.updatedEntitiesCount ?? 0),
-        brandLinksUpserted: Number(data.brandLinksUpserted ?? 0),
-        supersededAiArtifacts: Number(data.supersededAiArtifacts ?? 0),
-        recomputedEntitiesCount: Number(data.recomputedEntitiesCount ?? 0),
-      };
-      setLastBlStats(stats);
+      const skipped = (data.results || [])
+        .filter((r: { skippedReason?: string }) => Boolean(r.skippedReason))
+        .map((r: { source: string; skippedReason?: string }) => `${r.source}: ${r.skippedReason}`);
       toast({
-        title: `B/L CSV Imported (${stats.provider})`,
-        description: `+${stats.insertedShipments} shipments · ${stats.resolvedEntitiesCount} importers resolved`,
-        type: "success",
+        title: "Top 30 Gov Data Synced",
+        description:
+          skipped.length > 0 && data.totalImported === 0
+            ? skipped[0]
+            : `Synced ${data.totalImported ?? 0} companies · ${data.totalFinancials ?? 0} financial profiles updated.`,
+        type: data.totalImported > 0 || data.totalFinancials > 0 ? "success" : "info",
       });
       await onDataUpdated();
     } finally {
-      setIsUploadingBl(false);
+      setSyncingGovTarget(null);
     }
   };
 
@@ -237,9 +220,6 @@ export function RadarManageDrawer({
     }
   };
 
-  const providerLabel =
-    BL_CSV_PROVIDER_OPTIONS.find((p) => p.id === blProvider)?.label ?? "B/L";
-
   return createPortal(
     <>
       <div
@@ -276,7 +256,11 @@ export function RadarManageDrawer({
           <div className="space-y-3 pb-5 border-b border-[#3A3B3C]">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                <Mail className="w-3.5 h-3.5 text-[#C7F33C]" />
+                <img
+                  src="/gmail-icon.svg"
+                  alt=""
+                  className="w-4 h-4 object-contain shrink-0"
+                />
                 <span>Gmail Watchdog &amp; Reply Sync</span>
               </span>
               <span
@@ -303,7 +287,7 @@ export function RadarManageDrawer({
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5">
                     {formatLastSynced(gmailStatus.lastSyncedAt)} · Auto-syncs on
-                    visit (5m) &amp; Watchdog cron (30m)
+                    visit (5m) &amp; Watchdog cron (15m)
                   </div>
                 </div>
 
@@ -341,6 +325,30 @@ export function RadarManageDrawer({
                     <span>Disconnect</span>
                   </button>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHasOpenedInboundReport(true);
+                    setIsInboundReportOpen(true);
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#252728] border border-[#3A3B3C] hover:border-[#C7F33C] text-left transition-colors cursor-pointer group"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Activity className="w-3.5 h-3.5 text-[#C7F33C] shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-100 group-hover:text-[#C7F33C] transition-colors">
+                        Inbound AI Lead Screening Report
+                      </div>
+                      <div className="text-[10px] text-slate-400 truncate">
+                        Webflow Form &amp; Gmail token efficiency &amp; accuracy log
+                      </div>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-[#1C1C1D] border border-[#3A3B3C] text-[10px] font-semibold text-slate-300 group-hover:border-[#C7F33C] group-hover:text-[#C7F33C] shrink-0">
+                    Report
+                  </span>
+                </button>
               </div>
             ) : (
               <div className="rounded-xl bg-[#1C1C1D] border border-[#3A3B3C] p-3.5 space-y-3">
@@ -353,7 +361,11 @@ export function RadarManageDrawer({
                     href="/api/plan/gmail/auth"
                     className="inline-flex items-center gap-1.5 h-8 px-4 rounded-full bg-[#C7F33C] hover:bg-[#b5dc35] text-black text-xs font-bold transition-colors"
                   >
-                    <Mail className="w-3.5 h-3.5" />
+                    <img
+                      src="/gmail-icon.svg"
+                      alt=""
+                      className="w-3.5 h-3.5 object-contain shrink-0"
+                    />
                     <span>Connect Gmail</span>
                   </a>
                   <button
@@ -380,113 +392,88 @@ export function RadarManageDrawer({
           </div>
 
           {/* Section 2: Customs B/L CSV Bulk Import */}
+          <RadarBlCsvSection
+            selectedCountryCode={selectedCountryCode}
+            selectedHsCode={selectedHsCode}
+            countries={countries}
+            onDataUpdated={onDataUpdated}
+          />
+
+          {/* Section 3: Top 30 Free Government Open Data Sync */}
           <div className="space-y-3 pb-5 border-b border-[#3A3B3C]">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                <Ship className="w-3.5 h-3.5 text-[#C7F33C]" />
-                <span>Customs B/L CSV Import</span>
+                <Globe className="w-3.5 h-3.5 text-[#C7F33C]" />
+                <span>Top 30 Free Gov Registries ($0)</span>
               </span>
-              {isUploadingBl && (
+              {syncingGovTarget && (
                 <Loader2 className="w-3.5 h-3.5 text-[#C7F33C] animate-spin" />
               )}
             </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {BL_CSV_PROVIDER_OPTIONS.map((opt) => {
-                const active = blProvider === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    disabled={isUploadingBl}
-                    onClick={() => setBlProvider(opt.id)}
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer transition-colors disabled:opacity-40 ${
-                      active
-                        ? "bg-[#C7F33C] text-black border-[#C7F33C]"
-                        : "bg-[#1C1C1D] text-slate-300 border-[#3A3B3C] hover:border-[#4E4F50] hover:text-white"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <select
-                value={blCountryOverride}
-                onChange={(e) => setBlCountryOverride(e.target.value)}
-                disabled={isUploadingBl}
-                aria-label="Fallback destination country for B/L CSV"
-                className="w-full rounded-xl bg-[#1C1C1D] border border-[#3A3B3C] px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-[#C7F33C] cursor-pointer"
-              >
-                <option value="AUTO">Destination Country: Auto from CSV</option>
-                {countries.slice(0, 40).map((c) => (
-                  <option key={c.countryCode} value={c.countryCode}>
-                    Fallback: {c.countryCode} — {c.countryName}
-                  </option>
-                ))}
-              </select>
-
-              <input
-                ref={blFileRef}
-                type="file"
-                accept=".csv"
-                className="hidden"
-                onChange={handleBlFileChange}
-              />
-              <button
-                type="button"
-                disabled={isUploadingBl}
-                onClick={() => blFileRef.current?.click()}
-                className="inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-full bg-[#3A3B3C] hover:bg-[#C7F33C] text-slate-100 hover:text-black text-xs font-bold transition-colors disabled:opacity-40 cursor-pointer"
-              >
-                {isUploadingBl ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Upload className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {isUploadingBl
-                    ? "Importing B/L CSV..."
-                    : `Upload ${providerLabel} CSV`}
-                </span>
-              </button>
-
-              {blFilename && (
-                <div className="text-[11px] text-slate-500 truncate">
-                  Last file: {blFilename}
-                </div>
-              )}
-            </div>
-
-            {lastBlStats && (
-              <div className="rounded-xl bg-[#1C1C1D] border border-[#3A3B3C] p-3 text-[11px] space-y-1.5 tabular-nums">
-                <div className="flex items-center justify-between font-semibold text-slate-200">
-                  <span>Import Summary ({lastBlStats.provider})</span>
-                  <span className="text-slate-400">
-                    {lastBlStats.parsedRows}/{lastBlStats.totalRows} rows
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-x-3 gap-y-1 text-slate-400">
-                  <span className="text-[#C7F33C] font-semibold">
-                    +{lastBlStats.insertedShipments} shipments
-                  </span>
-                  <span>{lastBlStats.resolvedEntitiesCount} importers</span>
-                  <span>
-                    {lastBlStats.skippedForwardersOrBanks} forwarders skipped
-                  </span>
-                  {lastBlStats.crossProviderReconciled > 0 && (
-                    <span>
-                      {lastBlStats.crossProviderReconciled} reconciled
-                    </span>
-                  )}
+            <button
+              type="button"
+              onClick={() => {
+                setHasOpenedMatrix(true);
+                setIsMatrixOpen(true);
+              }}
+              className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#1C1C1D] border border-[#3A3B3C] hover:border-[#C7F33C] text-left transition-colors cursor-pointer group"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Table2 className="w-4 h-4 text-[#C7F33C] shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-100 group-hover:text-[#C7F33C] transition-colors">
+                    Country Data Master Matrix
+                  </div>
+                  <div className="text-[10.5px] text-slate-400 truncate">
+                    Importer &amp; Financial sources across Top 30 &amp; All markets
+                  </div>
                 </div>
               </div>
-            )}
+              <span className="px-2 py-0.5 rounded-full bg-[#252728] border border-[#3A3B3C] text-[10px] font-semibold text-slate-300 group-hover:border-[#C7F33C] group-hover:text-[#C7F33C] shrink-0 transition-colors">
+                View
+              </span>
+            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "HK_CR", label: "Hong Kong CR" },
+                  { id: "TW_MOEA_GCIS", label: "Taiwan GCIS (Cap)" },
+                  { id: "FR_FINANCES", label: "France INPI (Rev)" },
+                  { id: "JP_GBIZINFO", label: "Japan gBizINFO" },
+                  { id: "KR_MFDS", label: "Korea MFDS" },
+                  { id: "UK_CH", label: "UK Comp. House" },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={Boolean(syncingGovTarget)}
+                  onClick={() => void handleSyncTop30Gov(item.id)}
+                  className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-[#1C1C1D] border border-[#3A3B3C] hover:border-[#C7F33C] text-[11px] font-medium text-slate-200 hover:text-[#C7F33C] disabled:opacity-40 cursor-pointer transition-colors"
+                >
+                  {syncingGovTarget === item.id && (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  )}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={Boolean(syncingGovTarget)}
+                onClick={() => void handleSyncTop30Gov("TOP30_FREE_ALL")}
+                className="inline-flex items-center gap-1 h-7 px-3 rounded-full bg-[#3A3B3C] hover:bg-[#C7F33C] text-[11px] font-semibold text-slate-100 hover:text-black disabled:opacity-40 cursor-pointer transition-colors"
+              >
+                <RefreshCw
+                  className={`w-3 h-3 ${
+                    syncingGovTarget === "TOP30_FREE_ALL" ? "animate-spin" : ""
+                  }`}
+                />
+                <span>Sync All Free</span>
+              </button>
+            </div>
           </div>
 
-          {/* Section 3: MOC Trade Data */}
+          {/* Section 4: MOC Trade Data */}
           <div className="space-y-3 pb-5 border-b border-[#3A3B3C]">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
               <Database className="w-3.5 h-3.5 text-[#C7F33C]" />
@@ -593,6 +580,23 @@ export function RadarManageDrawer({
           </button>
         </div>
       </div>
+      {hasOpenedMatrix && (
+        <CountryDataMatrixModal
+          isOpen={isMatrixOpen}
+          onClose={() => setIsMatrixOpen(false)}
+          countries={countries}
+          period={period}
+          syncingGovTarget={syncingGovTarget}
+          onSyncGovTarget={handleSyncTop30Gov}
+        />
+      )}
+      {hasOpenedInboundReport && (
+        <InboundLeadReportModal
+          isOpen={isInboundReportOpen}
+          onClose={() => setIsInboundReportOpen(false)}
+          onBoardChanged={onDataUpdated}
+        />
+      )}
     </>,
     document.body
   );

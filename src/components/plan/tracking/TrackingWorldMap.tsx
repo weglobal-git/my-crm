@@ -66,6 +66,8 @@ interface TrackingWorldMapProps {
   }) => Promise<void>;
   onOpenPickCompanies: (countryCode: string) => void;
   onOpenCountryInsights?: (countryCode: string) => void;
+  inboxUnrepliedCount?: number;
+  onOpenInbox?: () => void;
   onOpenManage: () => void;
   onOpenAddCompany: () => void;
   locationPins: ExportMapPin[];
@@ -112,6 +114,8 @@ export const TrackingWorldMap = React.memo(function TrackingWorldMap({
   onSaveCountryTarget,
   onOpenPickCompanies,
   onOpenCountryInsights,
+  inboxUnrepliedCount = 0,
+  onOpenInbox,
   onOpenManage,
   onOpenAddCompany,
   locationPins,
@@ -335,6 +339,8 @@ export const TrackingWorldMap = React.memo(function TrackingWorldMap({
         onToggleCollapsed={() => setIsCollapsed((prev) => !prev)}
         onOpenPickCompanies={onOpenPickCompanies}
         onOpenCountryInsights={onOpenCountryInsights}
+        inboxUnrepliedCount={inboxUnrepliedCount}
+        onOpenInbox={onOpenInbox}
         onOpenManage={onOpenManage}
         onOpenAddCompany={onOpenAddCompany}
         onClearSelectedCountry={() => onSelectCountry(null)}

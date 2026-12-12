@@ -19,6 +19,7 @@ import type {
   AiReplySuggestionDto,
   GmailHistoryMessageDto,
 } from "@/lib/plan/core/tracking-types";
+import { fetchExportLearningPromptBlock } from "@/lib/plan/export-ai-learning";
 import { fetchEntityGmailHistory } from "@/lib/plan/gmail-client";
 
 export const dynamic = "force-dynamic";
@@ -45,6 +46,7 @@ export async function POST(request: NextRequest) {
           canonicalName: true,
           countryCode: true,
           trackingStage: true,
+          trackingGoal: true,
           carriedBrandsJson: true,
           qualificationSummaryTh: true,
           contacts: {
@@ -66,6 +68,14 @@ export async function POST(request: NextRequest) {
     if (!entity) {
       return NextResponse.json({ error: "Company not found" }, { status: 404 });
     }
+
+    const learningBlock = await fetchExportLearningPromptBlock({
+      countryCode: entity.countryCode,
+      aiCategory:
+        entity.trackingGoal === "SERVICE_PARTNER"
+          ? "PARTNER_SERVICE"
+          : "B2B_BUYER_LEAD",
+    }).catch(() => "");
 
     let messages: GmailHistoryMessageDto[] = Array.isArray(body.messages)
       ? body.messages
@@ -166,6 +176,7 @@ export async function POST(request: NextRequest) {
       `GMAIL CONVERSATION HISTORY (chronological, oldest to newest):`,
       threadTranscript,
       ...(userGuidance ? ["", `USER SPECIAL INSTRUCTION FOR THIS REPLY: ${userGuidance}`] : []),
+      ...(learningBlock ? ["", learningBlock] : []),
       ``,
       `TASK:`,
       `1. Analyze the exact situation from the latest email(s) and produce 2-3 concise Thai bullet points (situationSummaryTh) explaining what the buyer is signaling (or if awaiting reply, what to do next).`,

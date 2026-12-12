@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { SlideOverSubBar, type SubBarActionItem } from "@/components/ui/SlideOverSubBar";
 import { TrackCompanyButton } from "./tracking/TrackCompanyButton";
+import { ImporterFinancialCard } from "./ImporterFinancialCard";
 import { ImporterPartnerDossierSection } from "./ImporterPartnerDossierSection";
 import {
   ImporterPitchComposerSection,
@@ -236,6 +237,11 @@ export function ImporterDetailDrawer({
   const [isEnriching, setIsEnriching] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isPushing, setIsPushing] = useState(false);
+  const [isSavingAccount, setIsSavingAccount] = useState<
+    "ACTIVE" | "FUTURE_POOL" | null
+  >(null);
+  const [accountSyncMsg, setAccountSyncMsg] = useState<string | null>(null);
+  const [linkedAccountId, setLinkedAccountId] = useState<string | null>(null);
   const [isQueuingResearch, setIsQueuingResearch] = useState(false);
   const [isDismissing, setIsDismissing] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
@@ -250,6 +256,8 @@ export function ImporterDetailDrawer({
   if ((importer?.id ?? null) !== prevImporterId) {
     setPrevImporterId(importer?.id ?? null);
     setShowMap(false);
+    setAccountSyncMsg(null);
+    setLinkedAccountId(null);
   }
 
   useEffect(() => {
@@ -379,6 +387,41 @@ export function ImporterDetailDrawer({
       await onPushToCrm(active.id);
     } finally {
       setIsPushing(false);
+    }
+  };
+
+  const effectiveCrmAccountId = linkedAccountId ?? active.crmCompanyId ?? null;
+
+  const handleSaveToAccountOnly = async (
+    accountMode: "ACTIVE" | "FUTURE_POOL"
+  ) => {
+    setIsSavingAccount(accountMode);
+    setAccountSyncMsg(null);
+    try {
+      const res = await fetch(`/api/plan/importers/${active.id}/push-crm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ createOpportunity: false, accountMode }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setAccountSyncMsg(data.error || "Failed to save to CRM Account");
+        return;
+      }
+      if (data.companyId) setLinkedAccountId(String(data.companyId));
+      const total = Number(data.totalContactsInAccount ?? 0);
+      const synced = Number(data.contactsSyncedCount ?? 0);
+      const label =
+        accountMode === "FUTURE_POOL" ? "Future Pool (OFF)" : "Active Account (ON)";
+      setAccountSyncMsg(
+        synced > 0
+          ? `Saved +${synced} contact(s) to ${label} (${total} total)`
+          : `Synced to ${label} (${total} contacts)`
+      );
+    } catch {
+      setAccountSyncMsg("Network error saving to Account");
+    } finally {
+      setIsSavingAccount(null);
     }
   };
 
@@ -645,6 +688,14 @@ export function ImporterDetailDrawer({
               )}
             </section>
 
+            {/* Section 1.5: Verified Financial Profile (Official AFS PDF / Free Gov APIs) */}
+            <ImporterFinancialCard
+              entityId={active.id}
+              companyName={active.companyName}
+              countryCode={active.countryCode}
+              initialProfile={active.financialProfile ?? null}
+            />
+
             {/* Section 2: 8-Pillar SB Interlab Long-Term Partner Due-Diligence */}
             <ImporterPartnerDossierSection
               dossier={latestResearch?.partnerDossier ?? null}
@@ -807,14 +858,54 @@ export function ImporterDetailDrawer({
 
             {/* Section 4: Decision Makers & Contacts */}
             <section className="pt-3.5 border-t border-[#3A3B3C]/60 space-y-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                   Decision Makers &amp; Contacts
                   <span className="ml-1.5 text-slate-500 tabular-nums">
                     {totalContactsCount}
                   </span>
                 </h3>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {effectiveCrmAccountId && (
+                    <a
+                      href="/contact"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#242D16] border border-[#688523] text-[10px] font-semibold text-[#C7F33C] hover:underline"
+                    >
+                      <Check className="w-2.5 h-2.5" />
+                      <span>In Account</span>
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isSavingAccount !== null}
+                    onClick={() => void handleSaveToAccountOnly("ACTIVE")}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#252728] border border-[#3A3B3C] hover:border-[#C7F33C] text-[10px] font-semibold text-slate-200 hover:text-[#C7F33C] disabled:opacity-40 transition-colors cursor-pointer"
+                    title="Save as Active CRM Account (ON) + all contacts"
+                  >
+                    {isSavingAccount === "ACTIVE" ? (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                    ) : (
+                      <Plus className="w-2.5 h-2.5" />
+                    )}
+                    <span>{effectiveCrmAccountId ? "Sync ON" : "Active (ON)"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingAccount !== null}
+                    onClick={() => void handleSaveToAccountOnly("FUTURE_POOL")}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#1C1C1D] border border-[#3A3B3C] hover:border-slate-400 text-[10px] font-medium text-slate-400 hover:text-slate-100 disabled:opacity-40 transition-colors cursor-pointer"
+                    title="Save to Future Pool (OFF / Inactive) in /contact"
+                  >
+                    {isSavingAccount === "FUTURE_POOL" && (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                    )}
+                    <span>Future Pool (OFF)</span>
+                  </button>
+                </div>
               </div>
+              {accountSyncMsg && (
+                <p className="text-[11px] text-[#C7F33C]">{accountSyncMsg}</p>
+              )}
 
               {contactsList.length > 0 ? (
                 <div className="space-y-2">
@@ -842,6 +933,11 @@ export function ImporterDetailDrawer({
                             {contact.department && (
                               <span className="text-[10px] text-slate-500 shrink-0">
                                 · {contact.department}
+                              </span>
+                            )}
+                            {contact.sourceProvider === "GMAIL_AUTO_CAPTURE" && (
+                              <span className="px-1.5 py-0.2 rounded bg-[#252728] border border-[#3A3B3C] text-[9.5px] text-slate-400 shrink-0">
+                                Gmail CC
                               </span>
                             )}
                           </div>

@@ -13,6 +13,7 @@ import {
 } from "@dnd-kit/core";
 import { Plus } from "lucide-react";
 import {
+  doesCardNeedEmailReply,
   TRACKING_STAGE_IDS,
   TRACKING_STAGES,
   type ActiveTrackingStage,
@@ -50,7 +51,7 @@ export const TrackingKanbanBoard = React.memo(function TrackingKanbanBoard({
     return cards.filter((c) => {
       if (c.trackingStage === "DROPPED") return false;
       if (selectedCountryCode && c.countryCode !== selectedCountryCode) return false;
-      if (onlyUnreadReplies && !c.hasUnreadReply) return false;
+      if (onlyUnreadReplies && !doesCardNeedEmailReply(c)) return false;
       return true;
     });
   }, [cards, selectedCountryCode, onlyUnreadReplies]);
@@ -127,7 +128,7 @@ export const TrackingKanbanBoard = React.memo(function TrackingKanbanBoard({
             onDragStart={handleDragStart}
             onDragEnd={handleDragEnd}
           >
-            <div className="flex gap-4 overflow-x-auto hide-scrollbar pb-2">
+            <div className="flex gap-4 overflow-x-auto hide-scrollbar pb-2 px-2">
               {TRACKING_STAGES.map((stage) => (
                 <TrackingKanbanColumn
                   key={stage.id}

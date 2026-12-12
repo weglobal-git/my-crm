@@ -4,13 +4,18 @@ import {
   getGmailConnectionStatus,
   syncGmailRepliesForTrackedEntities,
 } from "@/lib/plan/gmail-client";
+import { runHistoricalBackfillChunk } from "@/lib/plan/inbound-backfill-engine";
+import { runInboundGmailLeadScan } from "@/lib/plan/inbound-lead-scanner";
 
 export const dynamic = "force-dynamic";
 
 /**
- * Daily Vercel Hobby-safe AI Inbox Watchdog Cron (09:00 BKK / 02:00 UTC).
- * Can also be invoked on a tighter cadence (e.g. every 15 min) by an external free scheduler
- * passing `Authorization: Bearer $CRON_SECRET`.
+ * AI Inbox Watchdog Cron (invoked every 15 min via cron-job.org with Bearer CRON_SECRET
+ * or daily by Vercel Cron):
+ * 1. Syncs replies on tracked cards & sends Follow-up Due alerts
+ * 2. Forward Delta Sync via Gmail historyId for unknown inbound emails & Webflow Forms
+ * 3. Self-Retiring Historical Backfill: runs 1 safe chunk ONLY while backfillStatus === "RUNNING",
+ *    and automatically retires permanently (0 Gmail/AI calls) once COMPLETED!
  */
 export async function GET(request: Request) {
   const configuredSecret = process.env.CRON_SECRET;
@@ -38,14 +43,52 @@ export async function GET(request: Request) {
       checkFollowUpDue: true,
     });
 
+    const inboundScan = await runInboundGmailLeadScan({
+      trigger: "CRON",
+      maxAiPerRun: 5,
+      lookbackDays: 7,
+    }).catch((err) => {
+      console.warn(
+        "[EXPORT-GMAIL-WATCHDOG] Inbound lead scan failed:",
+        err instanceof Error ? err.message : err
+      );
+      return null;
+    });
+
+    // Self-Retiring Historical Backfill: instant ~15ms no-op once COMPLETED / IDLE / PAUSED
+    const backfillChunk = await runHistoricalBackfillChunk({
+      trigger: "CRON",
+      maxThreadsPerChunk: 45,
+      maxAiPerChunk: 8,
+    }).catch((err) => {
+      console.warn(
+        "[EXPORT-GMAIL-WATCHDOG] Backfill chunk failed:",
+        err instanceof Error ? err.message : err
+      );
+      return null;
+    });
+
     console.info("[EXPORT-GMAIL-WATCHDOG] Completed", {
       newReplies: result.newRepliesCount,
       skippedNoise: result.skippedNoiseCount,
       notifications: result.notificationsSentCount,
       followUpAlerts: result.followUpAlertsSentCount,
+      inboundScanned: inboundScan?.emailsScanned ?? 0,
+      inboundSkippedZeroToken: inboundScan?.skippedZeroToken ?? 0,
+      inboundAiAnalyzed: inboundScan?.aiAnalyzedCount ?? 0,
+      inboundLeadsCreated: inboundScan?.leadsCreated ?? 0,
+      inboundTokens: inboundScan?.totalTokens ?? 0,
+      backfillThreads: backfillChunk?.threadsInPage ?? 0,
+      backfillSkippedReason: backfillChunk?.skippedReason ?? null,
+      backfillCompletedNow: backfillChunk?.completedNow ?? false,
     });
 
-    return NextResponse.json({ success: true, ...result });
+    return NextResponse.json({
+      success: true,
+      ...result,
+      inboundScan,
+      backfillChunk,
+    });
   } catch (err) {
     const msg =
       err instanceof Error ? err.message : "Export Gmail watchdog failed";

@@ -2,11 +2,12 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Check,
   ChevronDown,
   ChevronUp,
   ExternalLink,
   Globe,
-  MailCheck,
+  Inbox,
   MapPin,
   Palette,
   Pencil,
@@ -61,6 +62,8 @@ interface TrackingMapToolbarProps {
   onToggleCollapsed: () => void;
   onOpenPickCompanies: (countryCode: string) => void;
   onOpenCountryInsights?: (countryCode: string) => void;
+  inboxUnrepliedCount?: number;
+  onOpenInbox?: () => void;
   onOpenManage: () => void;
   onOpenAddCompany: () => void;
   onClearSelectedCountry: () => void;
@@ -99,26 +102,56 @@ export const TrackingMapToolbar = React.memo(function TrackingMapToolbar({
   onToggleCollapsed,
   onOpenPickCompanies,
   onOpenCountryInsights,
+  inboxUnrepliedCount = 0,
+  onOpenInbox,
   onOpenManage,
   onOpenAddCompany,
   onClearSelectedCountry,
 }: TrackingMapToolbarProps) {
   const [isColorMenuOpen, setIsColorMenuOpen] = useState(false);
+  const [isHsMenuOpen, setIsHsMenuOpen] = useState(false);
   const colorMenuRef = useRef<HTMLDivElement>(null);
+  const hsMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!isColorMenuOpen) return;
+    if (!isColorMenuOpen && !isHsMenuOpen) return;
     const onDocClick = (e: MouseEvent) => {
       if (
+        isColorMenuOpen &&
         colorMenuRef.current &&
         !colorMenuRef.current.contains(e.target as Node)
       ) {
         setIsColorMenuOpen(false);
       }
+      if (
+        isHsMenuOpen &&
+        hsMenuRef.current &&
+        !hsMenuRef.current.contains(e.target as Node)
+      ) {
+        setIsHsMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setIsColorMenuOpen(false);
+        setIsHsMenuOpen(false);
+      }
     };
     document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
-  }, [isColorMenuOpen]);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isColorMenuOpen, isHsMenuOpen]);
+
+  const activeHsOption =
+    EXPORT_HS_OPTIONS.find((opt) => opt.code === selectedHsCode) ??
+    EXPORT_HS_OPTIONS[0];
+  const activeHsLabel =
+    activeHsOption.code === "ALL"
+      ? "All Categories (9 HS)"
+      : activeHsOption.shortLabel || activeHsOption.label;
 
   return (
     <div className="flex items-center justify-between gap-3 flex-wrap pt-0.5 pb-1.5 text-xs">
@@ -216,24 +249,64 @@ export const TrackingMapToolbar = React.memo(function TrackingMapToolbar({
           </div>
         )}
 
-        {/* HS Category Filter Pill */}
-        <div className="h-8 px-3 rounded-full bg-[#252728] border border-[#3A3B3C] hover:border-[#4E4F50] flex items-center shrink-0 transition-colors">
-          <select
+        {/* HS Category Custom Standard Dropdown */}
+        <div ref={hsMenuRef} className="relative shrink-0">
+          <button
+            type="button"
             aria-label="Filter Thailand export ranking by product category"
-            value={selectedHsCode}
-            onChange={(e) => onChangeHsCode(e.target.value)}
-            className="bg-transparent text-[11.5px] font-medium text-slate-200 hover:text-[#C7F33C] focus:text-[#C7F33C] outline-none cursor-pointer max-w-[165px]"
+            aria-expanded={isHsMenuOpen}
+            onClick={() => setIsHsMenuOpen((v) => !v)}
+            className={`h-8 px-3 rounded-full bg-[#252728] border flex items-center gap-1.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
+              isHsMenuOpen || selectedHsCode !== "ALL"
+                ? "border-[#C7F33C]/60 text-[#C7F33C]"
+                : "border-[#3A3B3C] hover:border-[#4E4F50] text-slate-200 hover:text-white"
+            }`}
           >
-            {EXPORT_HS_OPTIONS.map((opt) => (
-              <option
-                key={opt.code}
-                value={opt.code}
-                className="bg-[#252728] text-slate-100"
-              >
-                {opt.code === "ALL" ? "All Categories (9 HS)" : opt.label}
-              </option>
-            ))}
-          </select>
+            <span className="truncate max-w-[155px]">{activeHsLabel}</span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${
+                isHsMenuOpen ? "rotate-180 text-[#C7F33C]" : ""
+              }`}
+            />
+          </button>
+
+          {isHsMenuOpen && (
+            <div
+              role="listbox"
+              aria-label="Product categories"
+              className="absolute right-0 mt-1.5 w-[310px] rounded-xl bg-[#1C1C1D] border border-[#4E4F50] p-1.5 z-50"
+            >
+              <div className="max-h-[320px] overflow-y-auto hide-scrollbar space-y-0.5">
+                {EXPORT_HS_OPTIONS.map((opt) => {
+                  const isActive = opt.code === selectedHsCode;
+                  const label =
+                    opt.code === "ALL" ? "All Categories (9 HS)" : opt.label;
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      role="option"
+                      aria-selected={isActive}
+                      onClick={() => {
+                        onChangeHsCode(opt.code);
+                        setIsHsMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors cursor-pointer ${
+                        isActive
+                          ? "bg-[#C7F33C]/12 text-[#C7F33C] font-semibold"
+                          : "text-slate-200 hover:bg-[#2A2C2E] hover:text-white"
+                      }`}
+                    >
+                      <span className="truncate">{label}</span>
+                      {isActive && (
+                        <Check className="w-3.5 h-3.5 text-[#C7F33C] shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Our Sales Border Toggle + Color Swatch Pill */}
@@ -343,13 +416,23 @@ export const TrackingMapToolbar = React.memo(function TrackingMapToolbar({
           title="Filter cards with unread customer replies"
           className={`h-8 px-2.5 rounded-full border inline-flex items-center gap-1.5 text-xs font-semibold tabular-nums transition-colors cursor-pointer shrink-0 ${
             onlyUnreadReplies
-              ? "bg-[#C7F33C] border-[#C7F33C] text-black"
+              ? "bg-[#1C1C1D] border-[#C7F33C] text-[#C7F33C]"
               : unreadRepliesCount > 0
                 ? "bg-[#252728] border-[#C7F33C]/60 text-[#C7F33C] hover:bg-[#C7F33C]/10"
                 : "bg-[#252728] border-[#3A3B3C] text-slate-400 hover:border-[#4E4F50] hover:text-slate-200"
           }`}
         >
-          <MailCheck className="w-3.5 h-3.5 shrink-0" />
+          <img
+            src="/gmail-icon.svg"
+            alt=""
+            className={`w-4 h-4 object-contain shrink-0 ${
+              unreadRepliesCount > 0 && !onlyUnreadReplies
+                ? "animate-gmail-bounce"
+                : unreadRepliesCount === 0
+                  ? "opacity-60"
+                  : ""
+            }`}
+          />
           <span>{unreadRepliesCount}</span>
         </button>
 
@@ -405,6 +488,28 @@ export const TrackingMapToolbar = React.memo(function TrackingMapToolbar({
             <ChevronUp className="w-3.5 h-3.5" />
           )}
         </button>
+
+        {/* Inbound Needs-Reply Inbox Pill (next to Manage) */}
+        {onOpenInbox && (
+          <button
+            type="button"
+            onClick={onOpenInbox}
+            title="Open Radar Inbound Inbox (Retail, Partner & Missed Leads needing reply + AI Playbook)"
+            className={`h-8 px-2.5 rounded-full border inline-flex items-center gap-1.5 text-[11.5px] font-semibold tabular-nums transition-colors cursor-pointer shrink-0 ${
+              inboxUnrepliedCount > 0
+                ? "bg-[#242D16] border-[#688523] text-[#C7F33C] hover:border-[#C7F33C]"
+                : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:border-[#4E4F50] hover:text-white"
+            }`}
+          >
+            <Inbox className="w-3.5 h-3.5 shrink-0" />
+            <span>Inbox</span>
+            {inboxUnrepliedCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-[#C7F33C] text-black text-[10px] font-bold leading-4">
+                {inboxUnrepliedCount}
+              </span>
+            )}
+          </button>
+        )}
 
         {/* Manage & Integrations Circular Pill (matching /pipeline Manage & Filters) */}
         <button

@@ -238,7 +238,7 @@ export const TrackingCardActionsDrawer = React.memo(
                 <span className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
                   CRM Pipeline
                 </span>
-                {card.crmCompanyId ? (
+                {card.linkedOpportunityId ? (
                   <Link
                     href="/pipeline"
                     className="w-full flex items-center justify-center gap-2 h-9 rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-xs font-bold hover:bg-emerald-500/25"

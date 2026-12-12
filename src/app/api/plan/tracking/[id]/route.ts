@@ -5,6 +5,7 @@ import {
   getTrackingStageLabel,
   isValidTrackingStage,
   normalizeHomeworkChecklist,
+  normalizeTrackingGoal,
   type HomeworkChecklistState,
 } from "@/lib/plan/core/tracking-types";
 
@@ -50,6 +51,7 @@ export async function PATCH(
       nextFollowUpAt?: string | null;
       homeworkChecklist?: HomeworkChecklistState;
       trackingNotes?: string | null;
+      trackingGoal?: string | null;
       tagIds?: string[];
       markReplyRead?: boolean;
     };
@@ -106,6 +108,10 @@ export async function PATCH(
         typeof body.trackingNotes === "string" ? body.trackingNotes.trim() || null : null;
     }
 
+    if (body.trackingGoal !== undefined && typeof body.trackingGoal === "string") {
+      updateData.trackingGoal = normalizeTrackingGoal(body.trackingGoal);
+    }
+
     if (body.markReplyRead === true) {
       updateData.hasUnreadReply = false;
     }
@@ -155,6 +161,8 @@ export async function PATCH(
           nextFollowUpAt: true,
           homeworkChecklistJson: true,
           trackingNotes: true,
+          trackingGoal: true,
+          linkedOpportunityId: true,
           hasUnreadReply: true,
           lastActivityAt: true,
           lastActivitySnippet: true,

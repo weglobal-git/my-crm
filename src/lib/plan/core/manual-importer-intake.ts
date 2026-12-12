@@ -99,6 +99,7 @@ export interface ManualImporterIntakeResult {
   queueStatus?: "QUEUED" | "IN_FLIGHT" | "SKIPPED";
   antigravityPrompt?: string;
   contactSaved?: boolean;
+  addedToTracking?: boolean;
   duplicate?: DuplicateEntityHit;
 }
 

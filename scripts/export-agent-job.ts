@@ -2464,6 +2464,7 @@ export async function ingestResearchPayload(
       countryMismatchCount: countryMismatchReasons.length,
       verifiedCitationsCount: verifiedCitations.length,
       isLowFitNonTarget:
+        payload.jobType !== "deep_company_research" &&
         item.factoryFit === "LOW" && item.obmFit === false && item.oemFit === false,
     });
     const targetReviewStatus = autoApproveDecision.autoApprove ? "APPROVED" : "REJECTED";

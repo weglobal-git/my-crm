@@ -223,19 +223,31 @@ export function NotificationDrawer({
                     className="border-b border-[#3A3B3C] px-2 py-4 transition-colors hover:bg-[#2A2C2D] flex flex-col gap-3"
                   >
                     <div className="flex items-start gap-3">
-                      {/* Sender Avatar */}
-                      <div className="w-9 h-9 rounded-full bg-[#252728] overflow-hidden shrink-0">
-                        <img
-                          src={
-                            notif.sender?.image ||
-                            `https://api.dicebear.com/7.x/notionists/svg?seed=${
-                              encodeURIComponent(notif.sender?.name || notif.senderId || "user")
-                            }`
-                          }
-                          alt={notif.sender?.name || "Sender"}
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
+                      {/* Sender Avatar (Gmail badge for Export Radar email alerts) */}
+                      {isExportPlanNotif ? (
+                        <div className="w-9 h-9 rounded-full bg-[#1C1C1D] border border-[#3A3B3C] flex items-center justify-center shrink-0">
+                          <img
+                            src="/gmail-icon.svg"
+                            alt="Gmail"
+                            className={`w-5 h-5 object-contain ${
+                              !notif.readAt ? "animate-gmail-bounce" : ""
+                            }`}
+                          />
+                        </div>
+                      ) : (
+                        <div className="w-9 h-9 rounded-full bg-[#252728] overflow-hidden shrink-0">
+                          <img
+                            src={
+                              notif.sender?.image ||
+                              `https://api.dicebear.com/7.x/notionists/svg?seed=${
+                                encodeURIComponent(notif.sender?.name || notif.senderId || "user")
+                              }`
+                            }
+                            alt={notif.sender?.name || "Sender"}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                      )}
 
                       {/* Content */}
                       <div className="flex-1 min-w-0">

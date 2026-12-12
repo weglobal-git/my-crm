@@ -1,11 +1,9 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import {
   Loader2,
-  Mail,
-  RefreshCw,
   Reply,
   ReplyAll,
   Sparkles,
@@ -29,6 +27,13 @@ import {
 import type { ExportImporterItem } from "@/lib/plan/plan-snapshot";
 import { TrackingGmailAiCoachCard } from "@/components/plan/tracking/TrackingGmailAiCoachCard";
 import { TrackingGmailReplyCard } from "@/components/plan/tracking/TrackingGmailReplyCard";
+import {
+  TrackingGmailInboxList,
+  TrackingGmailThreadHeader,
+  type GmailThreadViewMode,
+} from "@/components/plan/tracking/TrackingGmailThreadHeader";
+
+const GMAIL_VIEW_MODE_STORAGE_KEY = "radar_gmail_thread_view_mode";
 
 interface TrackingGmailHistoryTabProps {
   card: TrackingCardDto;
@@ -98,9 +103,31 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
     fetchGmailHistoryClient,
     {
       revalidateOnFocus: false,
-      dedupingInterval: 15_000,
+      revalidateOnReconnect: false,
+      dedupingInterval: 180_000,
     }
   );
+
+  const [viewMode, setViewMode] = useState<GmailThreadViewMode>("inbox");
+  const [inboxViewingThread, setInboxViewingThread] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const saved = window.localStorage.getItem(GMAIL_VIEW_MODE_STORAGE_KEY);
+    if (saved === "dropdown" || saved === "inbox") {
+      queueMicrotask(() => setViewMode(saved));
+    }
+  }, []);
+
+  const handleChangeViewMode = (next: GmailThreadViewMode) => {
+    setViewMode(next);
+    if (next === "inbox") {
+      setInboxViewingThread(false);
+    }
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(GMAIL_VIEW_MODE_STORAGE_KEY, next);
+    }
+  };
 
   const allMessages = useMemo(() => history?.messages ?? [], [history?.messages]);
   const threadGroups = useMemo(
@@ -193,7 +220,6 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
 
   const primaryReplyTarget =
     activeThread?.lastHumanMessage ?? activeThread?.lastMessage ?? null;
-  const threadSubject = activeThread?.subject || "Gmail";
 
   // Context preview for bottom action pills (Reply vs Follow up, Reply All availability)
   const defaultReplyCtx = useMemo(
@@ -252,6 +278,7 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
     setIsEditingSubject(isNew);
     setSendError(null);
     setIsComposerOpen(true);
+    setInboxViewingThread(true);
     scrollToBottom();
   };
 
@@ -335,7 +362,11 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
       <div className="flex-1 min-h-0 overflow-y-auto p-5 hide-scrollbar">
         <div className="rounded-2xl border border-[#3A3B3C] bg-[#1C1C1D] p-5 space-y-3 text-xs text-slate-300">
           <div className="flex items-center gap-2 font-semibold text-slate-100">
-            <Mail className="w-4 h-4 text-[#C7F33C]" />
+            <img
+              src="/gmail-icon.svg"
+              alt="Gmail"
+              className="w-4 h-4 object-contain shrink-0"
+            />
             <span>Connect Gmail</span>
           </div>
           <p className="text-slate-400 leading-relaxed">
@@ -346,7 +377,11 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
             href="/api/plan/gmail/auth"
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#C7F33C] text-black font-bold text-[11px]"
           >
-            <Mail className="w-3.5 h-3.5" />
+            <img
+              src="/gmail-icon.svg"
+              alt=""
+              className="w-3.5 h-3.5 object-contain shrink-0"
+            />
             <span>Connect Gmail</span>
           </a>
         </div>
@@ -354,105 +389,56 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
     );
   }
 
+  const showInboxList =
+    viewMode === "inbox" &&
+    threadGroups.length > 1 &&
+    !inboxViewingThread &&
+    !isComposerOpen &&
+    !isAiPanelOpen;
+
+  const handleSelectThread = (threadKey: string) => {
+    setSelectedThreadKey(threadKey);
+    setInboxViewingThread(true);
+    setIsComposerOpen(false);
+    setIsAiPanelOpen(false);
+    setSuggestion(null);
+  };
+
   return (
     <div className="flex flex-col flex-1 min-h-0">
-      {/* Single 44px Gmail Thread Subject Header */}
-      <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-[#1C1C1D] bg-[#252728] shrink-0 min-h-[44px]">
-        <div className="flex items-center gap-2 min-w-0">
-          <h3
-            className="text-[13px] font-medium text-slate-100 truncate"
-            title={threadSubject}
-          >
-            {threadSubject}
-          </h3>
-          {messages.length > 0 && (
-            <span className="px-1.5 py-0.5 rounded bg-[#3A3B3C] text-[10px] font-medium text-slate-300 tabular-nums shrink-0">
-              {messages.length}
-            </span>
-          )}
-        </div>
+      {/* Single 44px Gmail Header with 2-Mode Thread Switcher (Inbox List | Dropdown) */}
+      <TrackingGmailThreadHeader
+        threadGroups={threadGroups}
+        activeThread={activeThread}
+        viewMode={viewMode}
+        isShowingInboxList={showInboxList}
+        onChangeViewMode={handleChangeViewMode}
+        onBackToInbox={() => {
+          setInboxViewingThread(false);
+          setIsComposerOpen(false);
+          setIsAiPanelOpen(false);
+        }}
+        onSelectThread={handleSelectThread}
+        isValidating={isValidating}
+        connectedEmail={gmailStatus.emailAddress}
+        isAiPanelOpen={isAiPanelOpen}
+        onRefresh={() => void refreshHistory()}
+        onComposeNew={() => openInlineComposer({ mode: "new" })}
+        onToggleAiCoach={() => {
+          if (isAiPanelOpen) {
+            setIsAiPanelOpen(false);
+          } else if (suggestion) {
+            setInboxViewingThread(true);
+            setIsAiPanelOpen(true);
+            scrollToBottom();
+          } else {
+            setInboxViewingThread(true);
+            void handleSuggestReply();
+          }
+        }}
+      />
 
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            disabled={isValidating}
-            onClick={() => void refreshHistory()}
-            className="p-1.5 rounded-full text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C] transition-colors cursor-pointer disabled:opacity-40"
-            title={
-              gmailStatus.emailAddress
-                ? `Refresh (${gmailStatus.emailAddress})`
-                : "Refresh thread"
-            }
-            aria-label="Refresh Gmail history"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isValidating ? "animate-spin" : ""}`} />
-          </button>
-          <button
-            type="button"
-            onClick={() => openInlineComposer({ mode: "new" })}
-            className="p-1.5 rounded-full text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C] transition-colors cursor-pointer"
-            title="Compose new email"
-            aria-label="Compose new email"
-          >
-            <SquarePen className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (isAiPanelOpen) {
-                setIsAiPanelOpen(false);
-              } else if (suggestion) {
-                setIsAiPanelOpen(true);
-                scrollToBottom();
-              } else {
-                void handleSuggestReply();
-              }
-            }}
-            className={`p-1.5 rounded-full transition-colors cursor-pointer ${
-              isAiPanelOpen
-                ? "bg-[#C7F33C]/20 text-[#C7F33C]"
-                : "text-slate-400 hover:text-[#C7F33C] hover:bg-[#3A3B3C]"
-            }`}
-            title="AI Reply Coach"
-            aria-label="AI Reply Coach"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
-
-      {/* Compact Multi-Thread Switcher (only shown if company has 2+ distinct threads) */}
-      {threadGroups.length > 1 && (
-        <div className="flex items-center gap-1.5 px-4 py-1.5 border-b border-[#1C1C1D] bg-[#202223] overflow-x-auto hide-scrollbar shrink-0">
-          {threadGroups.map((group) => {
-            const isActive = group.threadKey === activeThread?.threadKey;
-            return (
-              <button
-                key={group.threadKey}
-                type="button"
-                onClick={() => {
-                  setSelectedThreadKey(group.threadKey);
-                  setIsComposerOpen(false);
-                  setSuggestion(null);
-                }}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium shrink-0 max-w-[210px] cursor-pointer transition-colors ${
-                  isActive
-                    ? "bg-[#3A3B3C] text-[#C7F33C]"
-                    : "text-slate-400 hover:text-slate-200 hover:bg-[#2A2C2D]"
-                }`}
-                title={group.subject}
-              >
-                <span className="truncate">{group.subject}</span>
-                <span className="text-[10px] opacity-70 tabular-nums shrink-0">
-                  {group.messages.length}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Scrollable Gmail Thread Body */}
+      {/* Scrollable Gmail Body (Inbox Thread List OR Single Thread Messages) */}
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-3 space-y-3 hide-scrollbar">
         {isLoading && messages.length === 0 ? (
           <div className="space-y-4 pt-2">
@@ -466,10 +452,19 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
               </div>
             ))}
           </div>
+        ) : showInboxList ? (
+          <TrackingGmailInboxList
+            threadGroups={threadGroups}
+            onOpenThread={handleSelectThread}
+          />
         ) : messages.length === 0 ? (
           <div className="py-10 text-center space-y-3">
-            <div className="w-10 h-10 rounded-full bg-[#3A3B3C] mx-auto flex items-center justify-center text-slate-400">
-              <Mail className="w-4 h-4" />
+            <div className="w-10 h-10 rounded-full bg-[#1C1C1D] border border-[#3A3B3C] mx-auto flex items-center justify-center">
+              <img
+                src="/gmail-icon.svg"
+                alt="Gmail"
+                className="w-5 h-5 object-contain opacity-85"
+              />
             </div>
             <div className="space-y-1">
               <p className="text-xs font-medium text-slate-200">
@@ -623,7 +618,7 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
         )}
 
         {/* Gmail Bottom-of-Thread Action Pills (Dynamic: Follow up vs Reply / Reply all) */}
-        {messages.length > 0 && !isComposerOpen && (
+        {!showInboxList && messages.length > 0 && !isComposerOpen && (
           <div className="sm:pl-[42px] pt-1 flex flex-wrap items-center gap-2">
             <button
               type="button"

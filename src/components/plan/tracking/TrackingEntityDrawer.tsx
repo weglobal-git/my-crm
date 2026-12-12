@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useSwipeToClose } from "@/hooks/useSwipeToClose";
 import {
+  doesCardNeedEmailReply,
   fetchGmailHistoryClient,
   fetchTrackingActivities,
   gmailHistoryKey,
@@ -26,6 +27,7 @@ import {
   type TrackingActivityDto,
   type TrackingActivityType,
   type TrackingCardDto,
+  type TrackingGoal,
   type TrackingOwnerDto,
   type TrackingStage,
   type TrackingTagDto,
@@ -39,6 +41,10 @@ import {
 import { TrackingGmailHistoryTab } from "./TrackingGmailHistoryTab";
 import { TrackingIntelTab } from "./TrackingIntelTab";
 import { TrackingCardActionsDrawer } from "./TrackingCardActionsDrawer";
+import {
+  PromoteToPipelineDrawer,
+  type PromoteToPipelinePayload,
+} from "./PromoteToPipelineDrawer";
 
 interface TrackingEntityDrawerProps {
   card: TrackingCardDto | null;
@@ -52,6 +58,7 @@ interface TrackingEntityDrawerProps {
     entityId: string,
     patch: {
       trackingStage?: TrackingStage;
+      trackingGoal?: TrackingGoal;
       trackingOwnerId?: string | null;
       nextFollowUpAt?: string | null;
       homeworkChecklist?: HomeworkChecklistState;
@@ -63,7 +70,10 @@ interface TrackingEntityDrawerProps {
   onRemoveFromTracking: (entityId: string) => Promise<void>;
   onCreateTag: (name: string, color: string) => Promise<TrackingTagDto | null>;
   onDeleteTag: (tagId: string) => Promise<void>;
-  onPromoteToPipeline: (entityId: string) => Promise<void>;
+  onPromoteToPipeline: (
+    entityId: string,
+    payload: PromoteToPipelinePayload
+  ) => Promise<void>;
   onOpenFullImporterProfile: (entityId: string) => void;
   onActivityCreated: () => Promise<void>;
 }
@@ -117,6 +127,7 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
   const [isSearchingActivity, setIsSearchingActivity] = useState(false);
   const [activitySearchQuery, setActivitySearchQuery] = useState("");
   const [isActionsOpen, setIsActionsOpen] = useState(false);
+  const [isPromoteDrawerOpen, setIsPromoteDrawerOpen] = useState(false);
   const [isPromoting, setIsPromoting] = useState(false);
 
   const { dragOffset, isDragging, isDismissed, swipeHandlers } =
@@ -135,6 +146,7 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
       const timer = setTimeout(() => {
         setMounted(false);
         setIsActionsOpen(false);
+        setIsPromoteDrawerOpen(false);
       }, 300);
       return () => clearTimeout(timer);
     }
@@ -143,13 +155,13 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isActionsOpen) {
+      if (e.key === "Escape" && !isActionsOpen && !isPromoteDrawerOpen) {
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, isActionsOpen, onClose]);
+  }, [isOpen, isActionsOpen, isPromoteDrawerOpen, onClose]);
 
   const entityId = card?.id ?? null;
 
@@ -245,11 +257,11 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
     void onActivityCreated();
   };
 
-  const handlePromote = async () => {
+  const handleConfirmPromote = async (payload: PromoteToPipelinePayload) => {
     if (!entityId || isPromoting) return;
     setIsPromoting(true);
     try {
-      await onPromoteToPipeline(entityId);
+      await onPromoteToPipeline(entityId, payload);
       await mutateActivities();
     } finally {
       setIsPromoting(false);
@@ -260,7 +272,8 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
 
   const stageLabel =
     TRACKING_STAGES.find((s) => s.id === card?.trackingStage)?.label ||
-    (card?.trackingStage === "DROPPED" ? "Hold" : "Sent Email");
+    (card?.trackingStage === "DROPPED" ? "Hold" : "Leads");
+  const cardNeedsEmailReply = card ? doesCardNeedEmailReply(card) : false;
 
   return (
     <>
@@ -318,6 +331,7 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
               {RAIL_TABS.map((tab) => {
                 const Icon = tab.icon;
                 const isActive = activeTab === tab.id;
+                const isGmailTab = tab.id === "gmail";
                 return (
                   <button
                     key={tab.id}
@@ -326,13 +340,37 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
                     onMouseEnter={() => preloadTab(tab.id)}
                     onFocus={() => preloadTab(tab.id)}
                     title={tab.label}
-                    className={`flex h-10 w-10 items-center justify-center rounded-full transition-all duration-200 cursor-pointer ${
-                      isActive
-                        ? "bg-[#C7F33C] text-black"
-                        : "text-slate-400 hover:bg-[#C7F33C] hover:text-[#111111]"
+                    className={`relative flex h-10 w-10 items-center justify-center rounded-full transition-all duration-200 cursor-pointer ${
+                      isGmailTab
+                        ? isActive
+                          ? "bg-[#1C1C1D] border-2 border-[#C7F33C]"
+                          : "bg-transparent hover:bg-[#3A3B3C]"
+                        : isActive
+                          ? "bg-[#C7F33C] text-black"
+                          : "text-slate-400 hover:bg-[#C7F33C] hover:text-[#111111]"
                     }`}
                   >
-                    <Icon className="h-5 w-5" strokeWidth={isActive ? 2.5 : 2} />
+                    {isGmailTab ? (
+                      <>
+                        <img
+                          src="/gmail-icon.svg"
+                          alt="Gmail History"
+                          className={`w-5 h-5 object-contain ${
+                            cardNeedsEmailReply && !isActive
+                              ? "animate-gmail-bounce"
+                              : ""
+                          }`}
+                        />
+                        {cardNeedsEmailReply && !isActive && (
+                          <span
+                            className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[#C7F33C]"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </>
+                    ) : (
+                      <Icon className="h-5 w-5" strokeWidth={isActive ? 2.5 : 2} />
+                    )}
                   </button>
                 );
               })}
@@ -384,7 +422,7 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {card.crmCompanyId ? (
+                      {card.linkedOpportunityId ? (
                         <Link
                           href="/pipeline"
                           className="relative w-8 h-8 rounded-lg border border-[#C7F33C] bg-[#C7F33C]/15 text-[#C7F33C] hover:bg-[#C7F33C]/25 flex items-center justify-center transition-colors"
@@ -398,7 +436,7 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
                         <button
                           type="button"
                           disabled={isPromoting}
-                          onClick={() => void handlePromote()}
+                          onClick={() => setIsPromoteDrawerOpen(true)}
                           className="w-8 h-8 rounded-lg border border-[#4E4F50] bg-[#3A3B3C] text-slate-300 hover:border-[#C7F33C] hover:text-[#C7F33C] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
                           title="Promote to CRM Pipeline"
                           aria-label="Promote to CRM Pipeline"
@@ -534,10 +572,17 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
                   {/* Active Tab Body (Inactive tabs unmount cleanly) */}
                   {activeTab === "activity" && (
                     <TrackingActivityTab
+                      entityId={card.id}
+                      trackingStage={card.trackingStage}
+                      trackingGoal={card.trackingGoal}
+                      hasUnreadReply={cardNeedsEmailReply}
                       subTab={activitySubTab}
                       searchQuery={activitySearchQuery}
                       activities={activities}
                       isLoadingActivities={isLoadingActivities}
+                      onChangeGoal={(nextGoal) =>
+                        onUpdateCard(card.id, { trackingGoal: nextGoal })
+                      }
                       onLogActivity={handleLogActivity}
                     />
                   )}
@@ -572,19 +617,36 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
             {RAIL_TABS.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
+              const isGmailTab = tab.id === "gmail";
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
                   title={tab.label}
-                  className={`flex items-center justify-center h-9 w-9 rounded-full transition-all duration-200 cursor-pointer ${
-                    isActive
-                      ? "bg-[#C7F33C] text-black"
-                      : "text-slate-400 hover:bg-[#3A3B3C]/50 hover:text-slate-200"
+                  className={`relative flex items-center justify-center h-9 w-9 rounded-full transition-all duration-200 cursor-pointer ${
+                    isGmailTab
+                      ? isActive
+                        ? "bg-[#1C1C1D] border-2 border-[#C7F33C]"
+                        : "hover:bg-[#3A3B3C]/50"
+                      : isActive
+                        ? "bg-[#C7F33C] text-black"
+                        : "text-slate-400 hover:bg-[#3A3B3C]/50 hover:text-slate-200"
                   }`}
                 >
-                  <Icon className="h-5 w-5" strokeWidth={isActive ? 2.5 : 2} />
+                  {isGmailTab ? (
+                    <img
+                      src="/gmail-icon.svg"
+                      alt="Gmail History"
+                      className={`w-5 h-5 object-contain ${
+                        cardNeedsEmailReply && !isActive
+                          ? "animate-gmail-bounce"
+                          : ""
+                      }`}
+                    />
+                  ) : (
+                    <Icon className="h-5 w-5" strokeWidth={isActive ? 2.5 : 2} />
+                  )}
                 </button>
               );
             })}
@@ -603,10 +665,21 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
           onUpdateCard={onUpdateCard}
           onCreateTag={onCreateTag}
           onDeleteTag={onDeleteTag}
-          onPromoteToPipeline={handlePromote}
+          onPromoteToPipeline={async () => {
+            setIsActionsOpen(false);
+            setIsPromoteDrawerOpen(true);
+          }}
           onRemoveFromTracking={() => onRemoveFromTracking(card.id)}
         />
       )}
+
+      <PromoteToPipelineDrawer
+        isOpen={isPromoteDrawerOpen}
+        card={card}
+        owners={owners}
+        onClose={() => setIsPromoteDrawerOpen(false)}
+        onConfirm={handleConfirmPromote}
+      />
     </>
   );
 });

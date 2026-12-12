@@ -13,9 +13,11 @@ import {
   type ExportTrackingSnapshot,
   type HomeworkChecklistState,
   type TrackingCardDto,
+  type TrackingGoal,
   type TrackingStage,
   type TrackingTagDto,
 } from "@/lib/plan/core/tracking-types";
+import type { PromoteToPipelinePayload } from "./PromoteToPipelineDrawer";
 import { TrackingWorldMap } from "./TrackingWorldMap";
 import { TrackingKanbanBoard } from "./TrackingKanbanBoard";
 
@@ -25,6 +27,11 @@ const TrackingEntityDrawer = dynamic(loadTrackingEntityDrawer, { ssr: false });
 
 const RadarManageDrawer = dynamic(
   () => import("./RadarManageDrawer").then((m) => m.RadarManageDrawer),
+  { ssr: false }
+);
+
+const RadarInboxDrawer = dynamic(
+  () => import("./RadarInboxDrawer").then((m) => m.RadarInboxDrawer),
   { ssr: false }
 );
 
@@ -93,6 +100,8 @@ export function PlanProgressTrackingView({
   const [hasOpenedDrawer, setHasOpenedDrawer] = useState(false);
   const [isManageDrawerOpen, setIsManageDrawerOpen] = useState(false);
   const [hasOpenedManageDrawer, setHasOpenedManageDrawer] = useState(false);
+  const [isInboxDrawerOpen, setIsInboxDrawerOpen] = useState(false);
+  const [hasOpenedInboxDrawer, setHasOpenedInboxDrawer] = useState(false);
   const [isApiConfigOpen, setIsApiConfigOpen] = useState(false);
   const [hasOpenedApiConfig, setHasOpenedApiConfig] = useState(false);
   const [isSyncingGmail, setIsSyncingGmail] = useState(false);
@@ -250,6 +259,7 @@ export function PlanProgressTrackingView({
     entityId: string,
     patch: {
       trackingStage?: TrackingStage;
+      trackingGoal?: TrackingGoal;
       trackingOwnerId?: string | null;
       nextFollowUpAt?: string | null;
       homeworkChecklist?: HomeworkChecklistState;
@@ -336,13 +346,24 @@ export function PlanProgressTrackingView({
     }
   };
 
-  const handlePromoteToPipeline = async (entityId: string) => {
+  const handlePromoteToPipeline = async (
+    entityId: string,
+    payload: PromoteToPipelinePayload
+  ) => {
     const res = await fetch(
       `/api/plan/importers/${encodeURIComponent(entityId)}/push-crm`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ createOpportunity: true }),
+        body: JSON.stringify({
+          createOpportunity: true,
+          accountMode: "ACTIVE",
+          topic: payload.topic,
+          ownerId: payload.ownerId,
+          opportunityType: payload.opportunityType,
+          accountType: payload.accountType,
+          teamMemberIds: payload.teamMemberIds,
+        }),
       }
     );
     const data = await res.json();
@@ -356,7 +377,7 @@ export function PlanProgressTrackingView({
     }
     toast({
       title: "Promoted to CRM Pipeline",
-      description: "Company & Pipeline Deal created with tracking activity summary.",
+      description: `Created "${payload.topic}" with full conversation handoff & contacts.`,
       type: "success",
     });
     await fetchTracking();
@@ -553,6 +574,11 @@ export function PlanProgressTrackingView({
         onSaveCountryTarget={handleSaveCountryTarget}
         onOpenPickCompanies={(code) => onSwitchToMarkets(code)}
         onOpenCountryInsights={onOpenCountryInsights}
+        inboxUnrepliedCount={tracking.inboxUnrepliedCount ?? 0}
+        onOpenInbox={() => {
+          setHasOpenedInboxDrawer(true);
+          setIsInboxDrawerOpen(true);
+        }}
         onOpenManage={() => {
           setHasOpenedManageDrawer(true);
           setIsManageDrawerOpen(true);
@@ -611,6 +637,16 @@ export function PlanProgressTrackingView({
         </div>
       )}
 
+      {hasOpenedInboxDrawer && (
+        <RadarInboxDrawer
+          isOpen={isInboxDrawerOpen}
+          onClose={() => setIsInboxDrawerOpen(false)}
+          onInboxChanged={async () => {
+            await Promise.all([onRefreshPlanSnapshot(), fetchTracking()]);
+          }}
+        />
+      )}
+
       {/* Unified Manage & Integrations Floating Drawer (Gmail, B/L CSV, MOC, API Keys) */}
       {hasOpenedManageDrawer && (
         <RadarManageDrawer
@@ -625,6 +661,7 @@ export function PlanProgressTrackingView({
           selectedCountryCode={selectedCountryCode}
           selectedHsCode={selectedHsCode}
           countries={planSnapshot.countries}
+          period={planSnapshot.period}
           apiStatus={planSnapshot.apiStatus}
           onOpenApiKeys={() => {
             if (isAdmin) {

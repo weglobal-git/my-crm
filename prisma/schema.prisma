@@ -1603,6 +1603,28 @@ model ExportEntity {
 
   // Bridge to Core CRM (non-unique: multi-subsidiary entities e.g. DKSH MY + SG may link 1 Company)
   crmCompanyId           String?
+
+  // Verified Financial Profile (Official Gov APIs & Uploaded Audited Financial Statements)
+  auditedRevenueUsd       Decimal?  @db.Decimal(16, 2)
+  auditedRevenueLocal     Decimal?  @db.Decimal(18, 2)
+  auditedNetProfitLocal   Decimal?  @db.Decimal(18, 2)
+  auditedTotalAssetsLocal Decimal?  @db.Decimal(18, 2)
+  auditedEquityLocal      Decimal?  @db.Decimal(18, 2)
+  revenueCurrency         String?
+  revenueFiscalYear       Int?
+  financialConfidence     String?   // AUDITED_GOV_FILING | GOV_REGISTRY_SIGNAL | CREDIT_BUREAU_REPORT
+  financialSource         String?   // PH_SEC_AFS | MY_SSM_EINFO | SG_ACRA_BIZFILE | KR_OPENDART | FR_INSEE_FINANCES | JP_GBIZINFO | TW_MOEA_GCIS | IN_MCA_TOFLER | CREDIT_REPORT_PDF | MANUAL_VERIFIED
+  financialHistoryJson    Json?
+  paidUpCapitalLocal      Decimal?  @db.Decimal(18, 2)
+  paidUpCapitalCurrency   String?
+  employeeCount           Int?
+  financialUpdatedAt      DateTime?
+
+  // Lead-Gen Origin, Relationship Goal & Pipeline Handoff Link
+  leadOrigin              String    @default("MARKET_INTELLIGENCE") // WEBFLOW_FORM | INBOUND_GMAIL | MARKET_INTELLIGENCE | MANUAL
+  trackingGoal            String    @default("OBM_DISTRIBUTOR")     // OBM_DISTRIBUTOR | OEM_ODM | SERVICE_PARTNER | RETAIL_MARKETPLACE
+  linkedOpportunityId     String?
+
   createdAt              DateTime  @default(now())
   updatedAt              DateTime  @updatedAt
 
@@ -1979,4 +2001,104 @@ model ExportCountryTarget {
 
   @@unique([countryCode, year])
   @@index([year])
+}
+
+/// 14. INBOUND GMAIL & WEBFLOW AI SCREENING RUN TELEMETRY (Token & Accuracy Audit)
+model ExportInboundScanRun {
+  id               String                  @id @default(cuid())
+  trigger          String                  @default("CRON") // CRON | MANUAL
+  emailsScanned    Int                     @default(0)
+  skippedZeroToken Int                     @default(0)
+  aiAnalyzedCount  Int                     @default(0)
+  leadsCreated     Int                     @default(0)
+  retailFiltered   Int                     @default(0)
+  partnersFound    Int                     @default(0)
+  spamIgnored      Int                     @default(0)
+  inputTokens      Int                     @default(0)
+  outputTokens     Int                     @default(0)
+  totalTokens      Int                     @default(0)
+  estimatedCostUsd Decimal                 @default(0) @db.Decimal(10, 6)
+  latencyMs        Int                     @default(0)
+  notes            String?                 @db.Text
+  createdAt        DateTime                @default(now())
+  emailLogs        ExportInboundEmailLog[]
+
+  @@index([createdAt(sort: Desc)])
+}
+
+/// 15. INBOUND GMAIL & WEBFLOW SCREENED EMAIL AUDIT LOG + HUMAN ACCURACY FEEDBACK + REPLY HYGIENE
+model ExportInboundEmailLog {
+  id                    String                @id @default(cuid())
+  runId                 String?
+  gmailMessageId        String                @unique
+  gmailThreadId         String?
+  gmailMessageIdHeader  String?
+  gmailReferencesHeader String?               @db.Text
+  sourceType            String                // WEBFLOW_FORM | INBOUND_GMAIL
+  fromEmail             String
+  senderName            String?
+  companyName           String?
+  countryCode           String?
+  phone                 String?
+  topic                 String?
+  subject               String
+  snippet               String                @db.Text
+  aiCategory            String                // B2B_BUYER_LEAD | PARTNER_SERVICE | RETAIL_SMALL_ORDER | SPAM_VENDOR | SKIPPED_PREFILTER | DEFERRED
+  aiScore               Int                   @default(0)
+  aiReasonTh            String                @db.Text
+  tokensUsed            Int                   @default(0)
+  modelUsed             String?
+  linkedEntityId        String?
+  crmCompanyId          String?
+  replyStatus           String                @default("NOT_NEEDED") // UNREPLIED | REPLIED_BY_SALES | MARKED_DONE | NOT_NEEDED
+  repliedAt             DateTime?
+  repliedByEmail        String?
+  aiDraftText           String?               @db.Text
+  finalSentText         String?               @db.Text
+  sentAt                DateTime?
+  prefilterRuleVersion  Int                   @default(1)
+  classifierVersion     Int                   @default(1)
+  isHumanLocked         Boolean               @default(false)
+  isBackfill            Boolean               @default(false)
+  humanFeedback         String?               // ACCURATE | FALSE_POSITIVE | FALSE_NEGATIVE | WRONG_CATEGORY
+  humanCorrectCategory  String?
+  humanNote             String?               @db.Text
+  reviewedAt            DateTime?
+  emailDate             DateTime?
+  createdAt             DateTime              @default(now())
+
+  run                   ExportInboundScanRun? @relation(fields: [runId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)])
+  @@index([aiCategory, createdAt(sort: Desc)])
+  @@index([sourceType, createdAt(sort: Desc)])
+  @@index([replyStatus, createdAt(sort: Desc)])
+  @@index([isBackfill, aiCategory])
+  @@index([gmailThreadId])
+  @@index([humanFeedback])
+}
+
+/// 16. DUAL-WATERMARK GMAIL SYNC & SELF-RETIRING HISTORICAL BACKFILL STATE
+model ExportInboxSyncState {
+  id                           String    @id @default("export_gmail_sync")
+  lastHistoryId                String?
+  lastForwardSyncAt            DateTime?
+  backfillStatus               String    @default("IDLE") // IDLE | RUNNING | PAUSED | COMPLETED
+  backfillMonths               Int       @default(12)
+  backfillCutoffDate           DateTime?
+  backfillNextPageToken        String?   @db.Text
+  backfillOldestDateReached    DateTime?
+  backfillProcessedThreads     Int       @default(0)
+  backfillTotalThreadsEstimate Int       @default(0)
+  backfillSkippedZeroToken     Int       @default(0)
+  backfillAiAnalyzed           Int       @default(0)
+  backfillLeadsFound           Int       @default(0)
+  backfillMissedUnreplied      Int       @default(0)
+  backfillTokensUsed           Int       @default(0)
+  backfillEstimatedCostUsd     Decimal   @default(0) @db.Decimal(10, 6)
+  backfillStartedAt            DateTime?
+  backfillCompletedAt          DateTime?
+  lastChunkAt                  DateTime?
+  lastError                    String?   @db.Text
+  updatedAt                    DateTime  @updatedAt
 }

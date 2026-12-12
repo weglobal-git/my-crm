@@ -8,9 +8,12 @@ import {
   getCachedMocRankingsByHs,
 } from "./plan-snapshot-cache";
 import {
+  doesCardNeedEmailReply,
   getDefaultTargetYear,
   isContactedStage,
   normalizeHomeworkChecklist,
+  normalizeLeadOrigin,
+  normalizeTrackingGoal,
   normalizeTrackingStage,
   TRACKING_ACTIVITY_TYPES,
   type ActiveTrackingStage,
@@ -52,6 +55,7 @@ export async function getExportTrackingSnapshot(options?: {
     gmailStatus,
     crmExportedCountries,
     mocRankingsByHs,
+    inboxUnrepliedCount,
   ] = await Promise.all([
       prisma.exportEntity.findMany({
         where: {
@@ -86,6 +90,9 @@ export async function getExportTrackingSnapshot(options?: {
           totalActiveFdaSkus: true,
           totalBlShipments24m: true,
           crmCompanyId: true,
+          linkedOpportunityId: true,
+          leadOrigin: true,
+          trackingGoal: true,
           latitude: true,
           longitude: true,
           city: true,
@@ -152,6 +159,16 @@ export async function getExportTrackingSnapshot(options?: {
       getGmailConnectionStatus(),
       getCachedCrmExportedCountries(),
       getCachedMocRankingsByHs(),
+      prisma.exportInboundEmailLog
+        .count({
+          where: {
+            replyStatus: "UNREPLIED",
+            aiCategory: {
+              in: ["B2B_BUYER_LEAD", "RETAIL_SMALL_ORDER", "PARTNER_SERVICE"],
+            },
+          },
+        })
+        .catch(() => 0),
     ]);
 
   // Aggregate exact human interaction count & latest human contact timestamp per card (ignores STAGE_CHANGE / SYSTEM)
@@ -213,7 +230,12 @@ export async function getExportTrackingSnapshot(options?: {
     lastActivitySnippet: e.lastActivitySnippet,
     lastEmailSentAt: e.lastEmailSentAt ? e.lastEmailSentAt.toISOString() : null,
     lastReplyAt: e.lastReplyAt ? e.lastReplyAt.toISOString() : null,
-    hasUnreadReply: e.hasUnreadReply,
+    hasUnreadReply: doesCardNeedEmailReply({
+      trackingStage: e.trackingStage,
+      hasUnreadReply: e.hasUnreadReply,
+      lastReplyAt: e.lastReplyAt ? e.lastReplyAt.toISOString() : null,
+      lastEmailSentAt: e.lastEmailSentAt ? e.lastEmailSentAt.toISOString() : null,
+    }),
     trackedAt: e.trackedAt ? e.trackedAt.toISOString() : null,
     activityCount: e._count.trackingActivities,
     interactionCount: humanStat?.count ?? 0,
@@ -257,6 +279,9 @@ export async function getExportTrackingSnapshot(options?: {
     totalActiveFdaSkus: e.totalActiveFdaSkus,
     totalBlShipments24m: e.totalBlShipments24m,
     crmCompanyId: e.crmCompanyId,
+    linkedOpportunityId: e.linkedOpportunityId,
+    leadOrigin: normalizeLeadOrigin(e.leadOrigin),
+    trackingGoal: normalizeTrackingGoal(e.trackingGoal),
     latitude: e.latitude,
     longitude: e.longitude,
     city: e.city,
@@ -373,6 +398,7 @@ export async function getExportTrackingSnapshot(options?: {
       totalUnreadReplies,
       targetCountriesCount,
     },
+    inboxUnrepliedCount,
     gmailStatus,
   };
 }
