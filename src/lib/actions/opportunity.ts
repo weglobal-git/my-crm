@@ -820,24 +820,16 @@ export async function getOpportunitySharedMedia(dealId: string): Promise<Opportu
   const { actor } = await requireOpportunityAccess(dealId, { capability: 'deal:view' });
   await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.sharedMedia']);
 
-  const [canSeeActivity, canSeeTeamChat] = await Promise.all([
-    hasAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']),
-    hasAnyMenuPermission(actor.id, actor.role, ['pipeline.teamChat']),
-  ]);
-
-  const allowedScopes: AttachmentScope[] = [];
-  if (canSeeActivity) allowedScopes.push(AttachmentScope.ACTIVITY);
-  if (canSeeTeamChat) allowedScopes.push(AttachmentScope.TEAM_CHAT);
-
-  if (allowedScopes.length === 0) {
+  const canSeeActivity = await hasAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+  if (!canSeeActivity) {
     return { attachments: [], links: [], availableScopes: [] };
   }
 
-  const [rawAttachments, rawActivityLogs, rawTeamChatLogs] = await Promise.all([
+  const [rawAttachments, rawActivityLogs] = await Promise.all([
     prisma.attachment.findMany({
       where: {
         opportunityId: dealId,
-        scope: { in: allowedScopes },
+        scope: AttachmentScope.ACTIVITY,
       },
       select: {
         id: true,
@@ -851,72 +843,46 @@ export async function getOpportunitySharedMedia(dealId: string): Promise<Opportu
       },
       orderBy: { createdAt: 'desc' },
     }),
-    canSeeActivity
-      ? prisma.activityLog.findMany({
-          where: {
-            opportunityId: dealId,
-            content: { contains: 'http' },
-          },
-          select: {
-            id: true,
-            content: true,
-            createdAt: true,
-          },
-          orderBy: { createdAt: 'desc' },
-          take: 100,
-        })
-      : Promise.resolve([]),
-    canSeeTeamChat
-      ? prisma.dealTeamChatMessage.findMany({
-          where: {
-            opportunityId: dealId,
-            content: { contains: 'http' },
-          },
-          select: {
-            id: true,
-            content: true,
-            createdAt: true,
-          },
-          orderBy: { createdAt: 'desc' },
-          take: 100,
-        })
-      : Promise.resolve([]),
+    prisma.activityLog.findMany({
+      where: {
+        opportunityId: dealId,
+        content: { contains: 'http' },
+      },
+      select: {
+        id: true,
+        content: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    }),
   ]);
 
   const urlRegex = /(https?:\/\/[^\s]+)/g;
   const links: OpportunitySharedLink[] = [];
 
-  const extractLinks = (
-    rows: Array<{ id: string; content: string; createdAt: Date }>,
-    scope: 'ACTIVITY' | 'TEAM_CHAT'
-  ) => {
-    rows.forEach((log) => {
-      if (!log.content) return;
-      const cleanContent = log.content.replace(/\[ATTACHMENT:[^\]]+\]/g, '');
-      const matches = cleanContent.match(urlRegex);
-      if (matches) {
-        matches.forEach((url) => {
-          links.push({
-            url: url.replace(/[),.]+$/, ''),
-            logId: `${scope.toLowerCase()}:${log.id}`,
-            date: log.createdAt,
-            scope,
-          });
-        });
-      }
-    });
-  };
-
-  extractLinks(rawActivityLogs, 'ACTIVITY');
-  extractLinks(rawTeamChatLogs, 'TEAM_CHAT');
+  for (const log of rawActivityLogs) {
+    if (!log.content) continue;
+    const cleanContent = log.content.replace(/\[ATTACHMENT:[^\]]+\]/g, '');
+    const matches = cleanContent.match(urlRegex);
+    if (!matches) continue;
+    for (const url of matches) {
+      links.push({
+        url: url.replace(/[),.]+$/, ''),
+        logId: `activity:${log.id}`,
+        date: log.createdAt,
+        scope: 'ACTIVITY',
+      });
+    }
+  }
 
   return {
     attachments: rawAttachments.map((a) => ({
       ...a,
       scope: a.scope as 'ACTIVITY' | 'TEAM_CHAT',
     })),
-    links: links.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()),
-    availableScopes: allowedScopes as Array<'ACTIVITY' | 'TEAM_CHAT'>,
+    links,
+    availableScopes: ['ACTIVITY'],
   };
 }
 
@@ -1113,29 +1079,40 @@ export async function updateDueDateWithLog(opportunityId: string, dueDate: Date 
 export async function getOpportunityActivityLogs(opportunityId: string, limit = 10, cursor?: string, type?: 'COMMENT' | 'SYSTEM_UPDATE') {
   const { actor } = await requireOpportunityAccess(opportunityId, { capability: 'deal:view' });
   await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
-  const data = await prisma.activityLog.findMany({
-      where: { 
-        opportunityId,
-        parentId: null,
-        ...(type ? { type } : {})
-      },
-      take: limit + 1, // Fetch one extra to check if there are more
-      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}), // Skip the cursor itself
-      include: {
-        user: { select: { id: true, name: true, email: true, image: true, role: true } },
-        replies: {
-          include: { user: { select: { id: true, name: true, email: true, image: true, role: true } } },
-          orderBy: { createdAt: 'asc' }
-        }
-      },
-      orderBy: { createdAt: 'desc' }
-    });
+
+  // System updates never have threaded replies — skip the nested replies query for SYSTEM_UPDATE
+  const includeReplies = type !== 'SYSTEM_UPDATE';
+  const rawRows = await prisma.activityLog.findMany({
+    where: {
+      opportunityId,
+      parentId: null,
+      ...(type ? { type } : {}),
+    },
+    take: limit + 1,
+    ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    include: {
+      user: { select: { id: true, name: true, email: true, image: true, role: true } },
+      ...(includeReplies
+        ? {
+            replies: {
+              include: { user: { select: { id: true, name: true, email: true, image: true, role: true } } },
+              orderBy: { createdAt: 'asc' as const },
+            },
+          }
+        : {}),
+    },
+    orderBy: { createdAt: 'desc' },
+  });
 
   let nextCursor: string | undefined = undefined;
-  if (data.length > limit) {
-    const nextItem = data.pop(); // Remove the extra item
+  if (rawRows.length > limit) {
+    const nextItem = rawRows.pop();
     nextCursor = nextItem?.id;
   }
+
+  const data = includeReplies
+    ? rawRows
+    : rawRows.map((row) => ({ ...row, replies: [] }));
 
   return { data, nextCursor };
 }

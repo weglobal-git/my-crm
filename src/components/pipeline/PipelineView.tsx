@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import dynamic from "next/dynamic";
 import { useSession } from "next-auth/react";
-import { SlidersHorizontal, Rows3, Rows2, GitBranch, Bot } from "lucide-react";
+import { SlidersHorizontal, Rows3, Rows2, GitBranch } from "lucide-react";
 import { isDealWaitingForDepartments } from "@/lib/progress/flow-engine";
 import { KanbanBoard } from "@/components/pipeline/KanbanBoard";
 import { PipelineSearch } from "@/components/pipeline/PipelineSearch";
@@ -17,9 +17,10 @@ import { OpportunityWithRelations } from "./KanbanCard";
 import type { OperationsCardDTO } from "@/lib/pipeline-card-dto";
 import { WorkspaceLayout } from "@/components/layout/WorkspaceLayout";
 import { useSidebar } from "@/components/layout/SidebarContext";
-import { getAllUsers } from "@/lib/actions/users";
+import { fetchCrmUsersDirectory } from "@/lib/pipeline-drawer-fetchers";
 import { preload } from "swr";
 import { usePermissions } from "@/providers/PermissionProvider";
+import { useDialog } from "@/providers/DialogProvider";
 import type { PendingAcceleratorInfo } from "@/lib/actions/ai-accelerator";
 import type { PipelineDepartmentOption, PipelineStageTitlesByDepartment } from "@/lib/pipeline-stage-titles";
 import type { UserLeaveDTO } from "@/lib/actions/holiday";
@@ -113,7 +114,37 @@ export function PipelineView({
   initialTab = 'workspace' 
 }: PipelineViewProps) {
   const searchParams = useSearchParams();
+  const { toast } = useDialog();
   const [tab, setTab] = useState(searchParams.get('tab') || initialTab);
+
+  useEffect(() => {
+    const gmailStatus = searchParams.get("gmail");
+    const gmailError = searchParams.get("gmail_error");
+    const slot = searchParams.get("slot");
+    if (!gmailStatus && !gmailError) return;
+
+    if (gmailStatus === "connected") {
+      toast({
+        title: slot === "secondary" ? "Secondary Gmail Connected" : "Primary Gmail Connected",
+        description: "Account-level Gmail Inbox & AI Advisor email lookup are now active.",
+        type: "success",
+      });
+    } else if (gmailError) {
+      toast({
+        title: "Gmail Connection Failed",
+        description: gmailError,
+        type: "error",
+      });
+    }
+
+    if (typeof window !== "undefined") {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete("gmail");
+      nextUrl.searchParams.delete("gmail_error");
+      nextUrl.searchParams.delete("slot");
+      window.history.replaceState({}, "", nextUrl.toString());
+    }
+  }, [searchParams, toast]);
   const [searchQuery, setSearchQuery] = useState(searchParams.get('search') || '');
   const [cardType, setCardType] = useState<CardTypeFilterValue>('ALL');
   const [ownerFilter, setOwnerFilter] = useState<string>('ALL');
@@ -145,10 +176,6 @@ export function PipelineView({
     total: initialOpportunities?.length || 0, 
     red: 0,
     yellow: 0,
-    aiPending:
-      initialOpportunities?.filter(
-        (d) => d.hasPendingAiPlan || d.aiRiskLevel === 'WARNING' || d.aiRiskLevel === 'CRITICAL'
-      ).length || 0,
     revenue: initialOpportunities?.reduce((sum, d) => sum + (d.value != null && Number(d.value) > 0 ? Number(d.value) : 0), 0) || 0,
   }));
 
@@ -189,7 +216,6 @@ export function PipelineView({
       total: number;
       red: number;
       yellow: number;
-      aiPending?: number;
       revenue?: number;
       opsPendingCount?: number;
     }) => {
@@ -199,13 +225,10 @@ export function PipelineView({
       setBoardStats((prev) => {
         const newRev =
           newStats.revenue !== undefined ? newStats.revenue : prev.revenue;
-        const newAiPending =
-          newStats.aiPending !== undefined ? newStats.aiPending : prev.aiPending;
         if (
           prev.total === newStats.total &&
           prev.red === newStats.red &&
           prev.yellow === newStats.yellow &&
-          prev.aiPending === newAiPending &&
           prev.revenue === newRev
         ) {
           return prev;
@@ -214,7 +237,6 @@ export function PipelineView({
           total: newStats.total,
           red: newStats.red,
           yellow: newStats.yellow,
-          aiPending: newAiPending,
           revenue: newRev,
         };
       });
@@ -297,10 +319,6 @@ export function PipelineView({
   const [hasValueFilter, setHasValueFilter] = useState(false);
   const [hasRedFilter, setHasRedFilter] = useState(false);
   const [hasYellowFilter, setHasYellowFilter] = useState(false);
-  const [hasAiPendingFilter, setHasAiPendingFilter] = useState(() => {
-    const f = searchParams.get("filter");
-    return f === "ai-risk" || f === "ai-pending";
-  });
 
   // Determine active department based on activeStageTitleDepartmentId
   const activeDept = stageTitleDepartments?.find(
@@ -384,15 +402,14 @@ export function PipelineView({
     [openPipelineQuotationModal]
   );
 
-  // Esc to clear active board filters (owner from ⌘+Click, card type, revenue, yellow, red, or AI pending)
+  // Esc to clear active board filters (owner from ⌘+Click, card type, revenue, yellow, or red)
   useEffect(() => {
     const hasBoardFilter =
       ownerFilter !== "ALL" ||
       cardType !== "ALL" ||
       hasValueFilter ||
       hasRedFilter ||
-      hasYellowFilter ||
-      hasAiPendingFilter;
+      hasYellowFilter;
     if (!hasBoardFilter) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -419,11 +436,10 @@ export function PipelineView({
       setHasValueFilter(false);
       setHasRedFilter(false);
       setHasYellowFilter(false);
-      setHasAiPendingFilter(false);
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [ownerFilter, cardType, hasValueFilter, hasRedFilter, hasYellowFilter, hasAiPendingFilter, isFiltersOpen, isLtcOpen, isManageModalOpen]);
+  }, [ownerFilter, cardType, hasValueFilter, hasRedFilter, hasYellowFilter, isFiltersOpen, isLtcOpen, isManageModalOpen]);
 
   const handleResetFilters = useCallback(() => {
     setCardType('ALL');
@@ -431,7 +447,6 @@ export function PipelineView({
     setHasValueFilter(false);
     setHasRedFilter(false);
     setHasYellowFilter(false);
-    setHasAiPendingFilter(false);
     handleSearchChange('');
     handleTabChange('workspace');
   }, [handleSearchChange, handleTabChange]);
@@ -441,8 +456,7 @@ export function PipelineView({
     (ownerFilter !== 'ALL' ? 1 : 0) +
     (hasValueFilter ? 1 : 0) +
     (hasRedFilter ? 1 : 0) +
-    (hasYellowFilter ? 1 : 0) +
-    (hasAiPendingFilter ? 1 : 0);
+    (hasYellowFilter ? 1 : 0);
 
   const hasFilters = activeFilterCount > 0;
   useEffect(() => {
@@ -746,33 +760,6 @@ export function PipelineView({
                 </button>
               </div>
 
-              {/* AI Pending / At Risk Radar Pill Filter */}
-              <button
-                type="button"
-                onClick={() => setHasAiPendingFilter((prev) => !prev)}
-                aria-pressed={hasAiPendingFilter}
-                title={
-                  hasAiPendingFilter
-                    ? `กำลังกรอง AI Pending / At Risk (${boardStats.aiPending}) — คลิกหรือกด Esc เพื่อล้าง`
-                    : `AI Pending / At Risk: ${boardStats.aiPending} การ์ด — คลิกเพื่อกรอง`
-                }
-                className={`h-8 px-2.5 rounded-full border flex items-center justify-center gap-1.5 text-xs font-semibold shrink-0 tabular-nums select-none transition-colors cursor-pointer ${
-                  hasAiPendingFilter
-                    ? "bg-rose-500/20 border-rose-500 text-rose-300"
-                    : boardStats.aiPending > 0
-                    ? "bg-[#252728] border-rose-500/60 text-rose-400 hover:bg-rose-500/10"
-                    : "bg-[#252728] border-[#3A3B3C] text-slate-400 hover:border-[#4E4F50] hover:text-slate-200"
-                }`}
-              >
-                <Bot className="w-3.5 h-3.5 shrink-0" />
-                <span>AI</span>
-                {boardStats.aiPending > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-bold leading-4">
-                    {boardStats.aiPending}
-                  </span>
-                )}
-              </button>
-
               {/* LTC (Long-Time Contact) Pill Button (Desktop - Sales Deal permission only) */}
               {canShowRevenuePill && (
                 <LtcPillButton 
@@ -859,7 +846,7 @@ export function PipelineView({
               <button
                 type="button"
                 onClick={() => setIsFiltersOpen(true)}
-                onMouseEnter={() => void preload("all-users", getAllUsers)}
+                onMouseEnter={() => void preload("all-users", fetchCrmUsersDirectory)}
                 aria-label="Filters & Manage"
                 className={`w-8 h-8 rounded-full flex items-center justify-center border transition-all cursor-pointer relative shrink-0 ${
                   activeFilterCount > 0
@@ -1007,7 +994,6 @@ export function PipelineView({
           hasValueFilter={hasValueFilter}
           hasRedFilter={hasRedFilter}
           hasYellowFilter={hasYellowFilter}
-          hasAiPendingFilter={hasAiPendingFilter}
           cardDensity={cardDensity}
           onOwnerFilterChange={setOwnerFilter}
           onSearchChange={handleSearchChange}

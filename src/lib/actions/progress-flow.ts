@@ -24,6 +24,11 @@ import {
   supersedeOpportunitySaleReadyAlerts,
 } from "@/lib/progress/sale-ready-ack-server";
 import { getCompanyHolidaysAction } from "@/lib/actions/holiday";
+import {
+  CRM_CACHE_TAGS,
+  cachedQuery,
+  invalidateCrmProgressTemplateTags,
+} from "@/lib/cache/crm-cache";
 import { addBusinessDays } from "@/lib/business-days";
 import {
   DEFAULT_PRODUCTION_FLOW_DESCRIPTION,
@@ -116,111 +121,12 @@ function resolveActorDeptGroup(actor: FlowActor): "SALE" | "OPS" | "ADMIN" {
   return "SALE";
 }
 
-function formatLogDate(dateStr?: string | null): string {
-  if (!dateStr) return "-";
-  const trimmed = dateStr.trim();
-  const d = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
-    ? new Date(`${trimmed}T00:00:00+07:00`)
-    : new Date(trimmed);
-  if (Number.isNaN(d.getTime())) return trimmed;
-  return new Intl.DateTimeFormat("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    timeZone: "Asia/Bangkok",
-  }).format(d);
-}
-
-function parseJsonObject<T>(val: unknown, fallback: T): T {
-  if (val && typeof val === "object" && !Array.isArray(val)) {
-    return val as T;
-  }
-  return fallback;
-}
-
-function parseStepConfig(val: unknown): ProgressStepConfig {
-  const raw = parseJsonObject<Partial<ProgressStepConfig>>(val, {});
-  return {
-    kind: raw.kind || "SIMPLE_CHECK",
-    syncField: raw.syncField ?? null,
-    equipmentOptions: Array.isArray(raw.equipmentOptions)
-      ? raw.equipmentOptions
-      : undefined,
-    ingredientOptions: Array.isArray(raw.ingredientOptions)
-      ? raw.ingredientOptions
-      : undefined,
-    factoryDepartmentId: raw.factoryDepartmentId ?? null,
-    warehouseDepartmentId: raw.warehouseDepartmentId ?? null,
-    factoryDeptName: raw.factoryDeptName,
-    warehouseDeptName: raw.warehouseDeptName,
-    customFields: Array.isArray(raw.customFields)
-      ? raw.customFields
-      : undefined,
-  };
-}
-
-function parseStepData(val: unknown): ProgressStepData {
-  const raw = parseJsonObject<Partial<ProgressStepData>>(val, {});
-  return {
-    note: typeof raw.note === "string" ? raw.note : undefined,
-    reserveId: raw.reserveId !== undefined ? raw.reserveId : undefined,
-    invoiceId: raw.invoiceId !== undefined ? raw.invoiceId : undefined,
-    codeName:
-      typeof raw.codeName === "string"
-        ? raw.codeName
-        : raw.codeName === null
-        ? null
-        : undefined,
-    desiredLoadingMonth:
-      typeof raw.desiredLoadingMonth === "string"
-        ? raw.desiredLoadingMonth
-        : raw.desiredLoadingMonth === null
-        ? null
-        : undefined,
-    confirmedLoadingDate:
-      typeof raw.confirmedLoadingDate === "string"
-        ? raw.confirmedLoadingDate
-        : raw.confirmedLoadingDate === null
-        ? null
-        : undefined,
-    customValues:
-      raw.customValues && typeof raw.customValues === "object"
-        ? raw.customValues
-        : undefined,
-    factoryDecision: raw.factoryDecision ?? null,
-    estimatedReadyDate: raw.estimatedReadyDate ?? null,
-    pendingReason:
-      typeof raw.pendingReason === "string" ? raw.pendingReason : null,
-    pendingItems: Array.isArray(raw.pendingItems)
-      ? raw.pendingItems
-      : undefined,
-    confirmedReadyDate: raw.confirmedReadyDate ?? null,
-    firstConfirmedAt:
-      typeof raw.firstConfirmedAt === "string" ? raw.firstConfirmedAt : null,
-    revisions: Array.isArray(raw.revisions) ? raw.revisions : undefined,
-    postponeRounds: Array.isArray(raw.postponeRounds)
-      ? raw.postponeRounds
-      : undefined,
-  };
-}
-
-function sanitizePendingItems(
-  items?: PendingMaterialItem[]
-): PendingMaterialItem[] {
-  return (items || [])
-    .map((item, idx) => ({
-      id: item.id || `item-${Date.now()}-${idx}`,
-      category:
-        item.category === "INGREDIENT"
-          ? ("INGREDIENT" as const)
-          : ("EQUIPMENT" as const),
-      itemName: (item.itemName || "").trim(),
-      detail: item.detail?.trim() || "",
-      etaDate: item.etaDate?.trim() || null,
-      received: Boolean(item.received),
-    }))
-    .filter((item) => item.itemName.length > 0);
-}
+import {
+  formatLogDate,
+  parseStepConfig,
+  parseStepData,
+  sanitizePendingItems,
+} from "@/lib/progress/flow-parsers";
 
 async function ensureDefaultProgressTemplate() {
   const count = await prisma.progressFlowTemplate.count();
@@ -271,6 +177,7 @@ async function ensureDefaultProgressTemplate() {
       },
     },
   });
+  invalidateCrmProgressTemplateTags();
 }
 
 function buildBoardFlowSnapshot(flow: DealProgressFlowDTO) {
@@ -300,7 +207,7 @@ function buildBoardFlowSnapshot(flow: DealProgressFlowDTO) {
 // DEAL PROGRESS RUNTIME ACTIONS (Pipeline Progress Tab)
 // ============================================================================
 
-const DEAL_PROGRESS_FLOW_INCLUDE = {
+const DEAL_PROGRESS_FLOW_BASE_INCLUDE = {
   startedBy: { select: { id: true, name: true } },
   closedBy: { select: { id: true, name: true } },
   steps: {
@@ -311,6 +218,10 @@ const DEAL_PROGRESS_FLOW_INCLUDE = {
       updatedBy: { select: { id: true, name: true } },
     },
   },
+} as const;
+
+const DEAL_PROGRESS_FLOW_INCLUDE = {
+  ...DEAL_PROGRESS_FLOW_BASE_INCLUDE,
   logs: {
     orderBy: { createdAt: "desc" as const },
     take: 200,
@@ -320,9 +231,16 @@ const DEAL_PROGRESS_FLOW_INCLUDE = {
   },
 } as const;
 
-type RawFlowWithSteps = Prisma.DealProgressFlowGetPayload<{
-  include: typeof DEAL_PROGRESS_FLOW_INCLUDE;
-}>;
+type RawFlowWithSteps = Omit<
+  Prisma.DealProgressFlowGetPayload<{
+    include: typeof DEAL_PROGRESS_FLOW_INCLUDE;
+  }>,
+  "logs"
+> & {
+  logs?: Prisma.DealProgressFlowGetPayload<{
+    include: typeof DEAL_PROGRESS_FLOW_INCLUDE;
+  }>["logs"];
+};
 
 function parseClosedHistory(val: unknown): ClosedProgressFlowArchive[] {
   if (!Array.isArray(val)) return [];
@@ -490,12 +408,14 @@ export interface DealProgressResponse {
 }
 
 export async function getDealProgressFlow(
-  opportunityId: string
+  opportunityId: string,
+  options?: { includeLogs?: boolean }
 ): Promise<DealProgressResponse> {
   const { actor } = await requireOpportunityAccess(opportunityId, {
     capability: "deal:view",
   });
   await requireAnyMenuPermission(actor.id, actor.role, ["pipeline.progress"]);
+  const includeLogs = options?.includeLogs ?? true;
 
   const [opp, templates, companyHolidays, hasSaleInfoMenu, freshDepts] =
     await Promise.all([
@@ -518,21 +438,28 @@ export async function getDealProgressFlow(
           factoryConfirmedReadyDate: true,
           factoryReadyDateAcknowledgedAt: true,
           progressFlow: {
-            include: DEAL_PROGRESS_FLOW_INCLUDE,
+            include: includeLogs
+              ? DEAL_PROGRESS_FLOW_INCLUDE
+              : DEAL_PROGRESS_FLOW_BASE_INCLUDE,
           },
         },
       }),
-      prisma.progressFlowTemplate.findMany({
-        where: { isActive: true },
-        orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
-        select: {
-          id: true,
-          name: true,
-          description: true,
-          isDefault: true,
-          _count: { select: { groups: true } },
-        },
-      }),
+      cachedQuery(
+        () =>
+          prisma.progressFlowTemplate.findMany({
+            where: { isActive: true },
+            orderBy: [{ isDefault: "desc" }, { updatedAt: "desc" }],
+            select: {
+              id: true,
+              name: true,
+              description: true,
+              isDefault: true,
+              _count: { select: { groups: true } },
+            },
+          }),
+        ["crm-progress-flow-templates-v1"],
+        { revalidate: 600, tags: [CRM_CACHE_TAGS.progressTemplates] }
+      ),
       getCompanyHolidaysAction(),
       hasAnyMenuPermission(actor.id, actor.role, ["pipeline.information"]),
       resolveFreshActorDepartments(

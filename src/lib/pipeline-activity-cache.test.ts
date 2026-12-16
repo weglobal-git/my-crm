@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   activityFeedKey,
+  buildInitialActivityFallback,
+  dealInboxKey,
   dealQuotationHistoryKey,
   dealSummaryKey,
   sharedMediaKey,
 } from './pipeline-activity-cache';
+import { getAccountOverviewKey } from './contact/account-cache-keys';
 
 test('standalone Summary and other right-menu views do not fetch Activity/System logs', () => {
   for (const view of ['summary', 'collaborate', 'information', 'notes', 'sharedMedia', 'quotation']) {
@@ -49,5 +52,40 @@ test('dealQuotationHistoryKey: only fetches on-demand when viewing quotation -> 
     'deal-quotation-history',
     'comp-1',
   ]);
+});
+
+test('dealInboxKey: strictly on-demand — returns null unless Inbox tab is active & open with companyId', () => {
+  assert.equal(dealInboxKey('comp-1', 'activity', true), null);
+  assert.equal(dealInboxKey('comp-1', 'progress', true), null);
+  assert.equal(dealInboxKey('comp-1', 'inbox', false), null);
+  assert.equal(dealInboxKey(null, 'inbox', true), null);
+  assert.deepEqual(dealInboxKey('comp-1', 'inbox', true), ['account-gmail-inbox', 'comp-1', '']);
+  assert.deepEqual(dealInboxKey('comp-1', 'inbox', true, '  PI 2026 '), [
+    'account-gmail-inbox',
+    'comp-1',
+    'pi 2026',
+  ]);
+});
+
+test('getAccountOverviewKey is shared cleanly across Contact and Pipeline drawers', () => {
+  assert.equal(getAccountOverviewKey(null), null);
+  assert.deepEqual(getAccountOverviewKey('comp-1'), ['account-overview', 'comp-1']);
+});
+
+test('buildInitialActivityFallback builds instant 0ms activity page from card DTO', () => {
+  assert.equal(buildInitialActivityFallback('deal-1', undefined), undefined);
+  const createdAt = new Date('2026-12-16T06:00:00.000Z');
+  const pages = buildInitialActivityFallback('deal-1', [
+    {
+      id: 'log-1',
+      content: 'Sent quotation',
+      type: 'COMMENT',
+      createdAt,
+      user: { name: 'YUI', image: null },
+    },
+  ]);
+  assert.equal(pages?.length, 1);
+  assert.equal(pages?.[0].data[0].id, 'log-1');
+  assert.equal(pages?.[0].data[0].user.name, 'YUI');
 });
 

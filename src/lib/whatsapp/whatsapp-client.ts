@@ -266,3 +266,77 @@ export async function downloadWhatsAppMedia(
     clearTimeout(timeout);
   }
 }
+
+export interface ChakraHistoryApiResponse {
+  ok: boolean;
+  messages: Array<Record<string, unknown>>;
+  error?: string;
+}
+
+/**
+ * Fetches historical WhatsApp Coexistence messages for a specific customer phone number
+ * from ChakraHQ (`POST /v1/ext/plugin/whatsapp/list-chat-messages-for-phone-number`).
+ * Returns newest-first messages stored in ChakraHQ (up to 180-day coexistence history).
+ */
+export async function fetchChakraWhatsAppMessagesForPhone(
+  phoneE164: string,
+  limit: number = 60
+): Promise<ChakraHistoryApiResponse> {
+  const cfg = getWhatsAppConfig();
+  if (!cfg.chakraApiKey) {
+    return { ok: false, messages: [], error: 'CHAKRA_API_KEY is not configured' };
+  }
+
+  const digits = phoneE164.replace(/\D/g, '');
+  if (digits.length < 8) {
+    return { ok: false, messages: [], error: 'Invalid customer phone number' };
+  }
+
+  const safeLimit = Math.max(10, Math.min(limit, 100));
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5_500);
+
+  try {
+    const res = await fetch(`${CHAKRA_API_BASE}/list-chat-messages-for-phone-number`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.chakraApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        customerPhoneNumber: digits,
+        limit: safeLimit,
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return {
+        ok: false,
+        messages: [],
+        error: `Chakra history API ${res.status}: ${errText.slice(0, 180)}`,
+      };
+    }
+
+    const parsed = (await res.json()) as { _data?: unknown; data?: unknown };
+    const rawList = Array.isArray(parsed._data)
+      ? parsed._data
+      : Array.isArray(parsed.data)
+        ? parsed.data
+        : [];
+
+    return {
+      ok: true,
+      messages: rawList as Array<Record<string, unknown>>,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      messages: [],
+      error: err instanceof Error ? err.message : 'Chakra history fetch failed',
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}

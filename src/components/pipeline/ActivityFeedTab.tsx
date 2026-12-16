@@ -1,27 +1,33 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback, useContext, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { useSWRConfig, type KeyedMutator } from 'swr';
+import dynamic from 'next/dynamic';
+import { useSWRConfig } from 'swr';
 import { useDropzone } from 'react-dropzone';
-import imageCompression from 'browser-image-compression';
 import {
   BellRing,
-  Sparkles,
   Send,
   Loader2,
   X,
   Paperclip,
-  ListTodo,
 } from 'lucide-react';
+import { GeminiIcon } from '@/components/ui/GeminiIcon';
+import { ScrollableOverviewViewport } from '@/components/ui/ScrollableOverviewViewport';
 import type { Session } from 'next-auth';
-import { PendingTodosContext, type OpportunityWithRelations } from '@/components/pipeline/KanbanCard';
-import type { DealSummaryResponse } from '@/lib/actions/deal-summary';
+import type { OpportunityWithRelations } from '@/components/pipeline/KanbanCard';
 import type {
   AiAdvisorActionType,
+  AiOverviewSourceKind,
   DealAiOverviewDTO,
 } from '@/lib/ai-agent/types';
 import { DealAiOverviewCard } from './DealAiOverviewCard';
+import type { AiAdvisorLaunchRequest } from './DealAiAdvisorDrawer';
+
+const ActivityRewritePanel = dynamic(
+  () => import('./ActivityRewritePanel').then((m) => m.ActivityRewritePanel),
+  { ssr: false }
+);
 import { matchesSmartSearch, prepareSmartSearchQuery } from '@/lib/smart-search';
 import { addActivityLog, updateDueDateWithLog } from '@/lib/actions/opportunity';
 import {
@@ -74,25 +80,25 @@ export interface ActivityFeedTabProps {
   isLoadingMore?: boolean;
   lastLogElementRef?: (node: HTMLDivElement | null) => void;
   rawLocalActivityPages?: ActivityLogPage[];
-  mutateDealSummary?: KeyedMutator<DealSummaryResponse>;
   aiOverview?: DealAiOverviewDTO | null;
   isLoadingAiOverview?: boolean;
   canDecideAiPlan?: boolean;
   onRefreshAiOverview?: () => Promise<void>;
   onMarkAiHandled?: () => Promise<void>;
   onOverviewUpdated?: (next: DealAiOverviewDTO) => void;
+  onOpenAdvisor?: (req: Omit<AiAdvisorLaunchRequest, 'id'>) => void;
+  advisorTurnCount?: number;
+  onSelectSource?: (source: AiOverviewSourceKind) => void;
   onAdvisorActionExecuted?: (result: {
     actionType: AiAdvisorActionType;
     createdActivityLog?: unknown;
     createdNote?: unknown;
     updatedDeal?: unknown;
   }) => void;
-  setActiveTab: (tab: 'notes') => void;
   session: Session | null;
   activitySearchQuery?: string;
   canEditDueDate: boolean;
   onOpenPreview?: (url: string, index?: number, allUrls?: string[]) => void;
-  onShowRewriteModal?: () => void;
   toast: (options: { title: string; description: string; type: 'success' | 'error' | 'warning' | 'info' }) => void;
 }
 
@@ -127,27 +133,23 @@ export function ActivityFeedTab({
   isLoadingMore = false,
   lastLogElementRef,
   rawLocalActivityPages,
-  mutateDealSummary,
   aiOverview = null,
   isLoadingAiOverview = false,
   canDecideAiPlan = false,
   onRefreshAiOverview,
   onMarkAiHandled,
   onOverviewUpdated,
+  onOpenAdvisor,
+  advisorTurnCount = 0,
+  onSelectSource,
   onAdvisorActionExecuted,
-  setActiveTab,
   session,
   activitySearchQuery = '',
   canEditDueDate,
   onOpenPreview,
-  onShowRewriteModal,
   toast,
 }: ActivityFeedTabProps) {
   const { mutate } = useSWRConfig();
-
-  // Zero-fetch To-Do count read directly from board PendingTodosContext
-  const pendingTodosMap = useContext(PendingTodosContext);
-  const pendingTodosCount = pendingTodosMap[deal.id]?.length ?? 0;
 
   // In-Memory Draft Preservation Hook
   const { draft, updateDraft, syncDraftSilent, clearCurrentDraft } = useDealDraft(deal.id, 'activity');
@@ -163,7 +165,19 @@ export function ActivityFeedTab({
   const [selectedPopupDate, setSelectedPopupDate] = useState<Date | null>(null);
 
   const [isSubmittingLog, setIsSubmittingLog] = useState(false);
+  const [scrollBottomTick, setScrollBottomTick] = useState(0);
   const [dockEl, setDockEl] = useState<HTMLElement | null>(null);
+
+  // Slide-in Rewrite Drawer (AI Advisor Drawer is hosted in EditDealPanel so Gmail/WhatsApp/LINE share it too)
+  const [hasOpenedRewrite, setHasOpenedRewrite] = useState(false);
+  const [showRewritePanel, setShowRewritePanel] = useState(false);
+
+  const [prevRewriteDealId, setPrevRewriteDealId] = useState(deal.id);
+  if (deal.id !== prevRewriteDealId) {
+    setPrevRewriteDealId(deal.id);
+    setHasOpenedRewrite(false);
+    setShowRewritePanel(false);
+  }
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -193,17 +207,25 @@ export function ActivityFeedTab({
 
   // Leak-free ObjectURL management for pending image attachments
   useEffect(() => {
+    let cancelled = false;
     if (pendingAttachments.length === 0) {
-      setAttachmentPreviewUrls([]);
-      return;
+      queueMicrotask(() => {
+        if (!cancelled) setAttachmentPreviewUrls([]);
+      });
+      return () => {
+        cancelled = true;
+      };
     }
     const createdUrls = pendingAttachments.map((file) =>
       file.type.startsWith('image/') && typeof URL !== 'undefined' && URL.createObjectURL
         ? URL.createObjectURL(file)
         : null
     );
-    setAttachmentPreviewUrls(createdUrls);
+    queueMicrotask(() => {
+      if (!cancelled) setAttachmentPreviewUrls(createdUrls);
+    });
     return () => {
+      cancelled = true;
       createdUrls.forEach((url) => {
         if (url && typeof URL !== 'undefined' && URL.revokeObjectURL) {
           URL.revokeObjectURL(url);
@@ -383,25 +405,13 @@ export function ActivityFeedTab({
       );
     }
 
-    // Notify AI Summary
-    void mutateDealSummary?.(
-      (current) => {
-        if (!current?.data) return current;
-        return {
-          ...current,
-          isOutdated: true,
-          newerActivitiesCount: (current.newerActivitiesCount || 0) + 1,
-        };
-      },
-      { revalidate: false }
-    );
-
     // 3. Clear UI instantly for snappy feel, show coaching feedback, and wipe in-memory draft
     setNewLog('');
     setPendingDueDate(null);
     setPendingAttachments([]);
     setShowCalendar(false);
     clearCurrentDraft();
+    setScrollBottomTick((n) => n + 1);
     if (inputRef.current) {
       inputRef.current.value = '';
       adjustTextareaHeight(inputRef.current);
@@ -434,6 +444,7 @@ export function ActivityFeedTab({
 
             if (isCompressibleRaster) {
               try {
+                const { default: imageCompression } = await import('browser-image-compression');
                 fileToUpload = await imageCompression(file, {
                   maxSizeMB: 0.35,
                   maxWidthOrHeight: 1600,
@@ -638,19 +649,22 @@ export function ActivityFeedTab({
       );
     }
 
-    const grouped = list.reduce((acc, log) => {
+    // Chronological chat order (oldest at top -> latest at bottom right above Write an update...)
+    const orderedList = [...list].reverse();
+
+    const grouped = orderedList.reduce((acc, log) => {
       const year = toBangkokDateParts(new Date(log.createdAt)).year;
       if (!acc[year]) acc[year] = [];
       acc[year].push(log);
       return acc;
-    }, {} as Record<number, typeof list>);
+    }, {} as Record<number, typeof orderedList>);
 
     const years = Object.keys(grouped)
       .map(Number)
-      .sort((a, b) => b - a);
+      .sort((a, b) => a - b);
 
     return {
-      comments: list,
+      comments: orderedList,
       latestDueDateLogId: latestDueId,
       postponedCountByLogId: postponedMap,
       bubbleBadgesByLogId: bubbleBadgesMap,
@@ -708,64 +722,58 @@ export function ActivityFeedTab({
   const isDueValid = isDuePending ? dueReasonCurrentLen >= effectiveDueReasonMinLen : true;
   const hasSubmitContent = isDuePending ? true : newLog.trim().length > 0 || pendingAttachments.length > 0;
 
+  const activityOverviewNode =
+    (aiOverview || isLoadingAiOverview) && onRefreshAiOverview && onOverviewUpdated ? (
+      <DealAiOverviewCard
+        dealId={deal.id}
+        companyId={deal.company?.id ?? null}
+        companyName={deal.company?.displayName || deal.company?.name || null}
+        overview={aiOverview}
+        isLoading={isLoadingAiOverview}
+        canDecide={canDecideAiPlan}
+        hasPendingAiPlan={Boolean(deal.hasPendingAiPlan)}
+        activityCount={localActivityLogs.length}
+        advisorTurnCount={advisorTurnCount}
+        onOpenAdvisor={(req) => onOpenAdvisor?.(req)}
+        onMarkHandled={onMarkAiHandled}
+        onRefreshOverview={onRefreshAiOverview}
+        onOverviewUpdated={onOverviewUpdated}
+        onSelectSource={onSelectSource}
+        toast={(opts) =>
+          toast({
+            title: opts.title,
+            description: opts.description || '',
+            type: opts.type || 'info',
+          })
+        }
+      />
+    ) : null;
+
   return (
     <div className="flex-1 flex flex-col min-h-0 h-full">
-      {/* Sticky/Pinned Top Announcements Container */}
-      {pendingTodosCount > 0 && (
-        <div className="px-2 pt-2 pb-1 flex flex-col gap-1 shrink-0 bg-[#252728] z-20">
-          {/* To-Do Announcement Bar */}
-          <div
-            onClick={() => setActiveTab('notes')}
-            className="bg-[#C7F33C]/10 border border-[#C7F33C]/30 rounded-xl px-3 py-2 flex items-center justify-between gap-3 text-[#C7F33C] hover:bg-[#C7F33C]/15 transition cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5 min-w-0 overflow-hidden">
-              <ListTodo className="w-3.5 h-3.5 text-[#C7F33C] shrink-0" />
-              <span className="font-bold text-xs text-[#C7F33C] shrink-0">To-Do Tasks</span>
-              <span className="text-xs px-2 py-0.5 rounded-full bg-[#C7F33C]/20 text-[#C7F33C] font-bold border border-[#C7F33C]/30 shrink-0">
-                {pendingTodosCount} Pending
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setActiveTab('notes');
-              }}
-              className="px-2.5 py-1 rounded-lg bg-[#C7F33C] text-slate-950 text-xs font-bold shrink-0 hover:bg-[#b8e42f] transition cursor-pointer"
-            >
-              View To-Do
-            </button>
-          </div>
+      {/* Chat-First Split Timeline Container (docked fixed-height AI Overview on top, unobstructed feed below) */}
+      <ScrollableOverviewViewport
+        topOverview={activityOverviewNode}
+        scrollClassName="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-3 custom-scrollbar"
+        contentClassName="flex flex-col gap-5 min-w-0"
+        initialScrollToBottom={true}
+        contentLength={comments.length}
+        scrollToBottomTrigger={scrollBottomTick}
+        preserveScrollOnPrepend={true}
+        warpBottomLabel="Jump to latest update"
+        resetKey={`${deal.id}:activity`}
+      >
+
+      {/* Earlier Updates Infinite Scroll Loader (at TOP since oldest is at top) */}
+      {hasMoreLogs && (
+        <div ref={lastLogElementRef} className="py-3 flex justify-center">
+          {isLoadingMore ? (
+            <Loader2 className="w-5 h-5 animate-spin text-[#C7F33C]" />
+          ) : (
+            <span className="text-xs text-slate-400">Scroll up for earlier updates</span>
+          )}
         </div>
       )}
-
-      {/* Scrollable Feed Timeline Container */}
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-2 flex flex-col gap-5 custom-scrollbar">
-        {/* Google-Style AI Overview + Ask Anything Sales Advisor */}
-        {(aiOverview || isLoadingAiOverview) && onRefreshAiOverview && onOverviewUpdated && (
-          <div className="shrink-0 w-full">
-            <DealAiOverviewCard
-              dealId={deal.id}
-              companyId={deal.company?.id ?? null}
-              companyName={deal.company?.displayName || deal.company?.name || null}
-              overview={aiOverview}
-              isLoading={isLoadingAiOverview}
-              canDecide={canDecideAiPlan}
-              hasPendingAiPlan={Boolean(deal.hasPendingAiPlan)}
-              onMarkHandled={onMarkAiHandled}
-              onRefreshOverview={onRefreshAiOverview}
-              onOverviewUpdated={onOverviewUpdated}
-              onActionExecuted={onAdvisorActionExecuted}
-              toast={(opts) =>
-                toast({
-                  title: opts.title,
-                  description: opts.description || '',
-                  type: opts.type || 'info',
-                })
-              }
-            />
-          </div>
-        )}
 
       {/* Feed List */}
       <div className="flex flex-col gap-6 shrink-0">
@@ -782,8 +790,8 @@ export function ActivityFeedTab({
             ))}
           </div>
         ) : comments.length === 0 ? (
-          <div className="text-center py-10 bg-[#3A3B3C] rounded-2xl border border-[#4E4F50]">
-            <p className="text-xs text-slate-300 font-medium">
+          <div className="text-center py-10">
+            <p className="text-[13px] text-slate-200 font-medium">
               {activitySearchQuery.trim() ? 'No updates found.' : 'No updates yet.'}
             </p>
             <p className="text-xs text-slate-400 mt-1">
@@ -835,18 +843,7 @@ export function ActivityFeedTab({
           ))
         )}
       </div>
-
-      {/* Infinite Scroll Loader */}
-      {hasMoreLogs && (
-        <div ref={lastLogElementRef} className="py-4 flex justify-center mt-2">
-          {isLoadingMore ? (
-            <Loader2 className="w-6 h-6 animate-spin text-[#C7F33C]" />
-          ) : (
-            <span className="text-xs text-slate-400">Scroll for more</span>
-          )}
-        </div>
-      )}
-      </div>
+      </ScrollableOverviewViewport>
 
       {/* Sticky Bottom Input Bar (docked in deal-panel-activity-dock for full width) */}
       {(() => {
@@ -1081,7 +1078,7 @@ export function ActivityFeedTab({
               ? 'border-[#C7F33C] bg-[#292e21]'
               : isDragActive
               ? 'border-[#C7F33C] bg-[#4E4F50]'
-              : 'border-[#4E4F50]'
+              : 'border-[#4E4F50] focus-within:border-[#C7F33C]'
           }`}
         >
           <input {...getInputProps()} />
@@ -1120,15 +1117,22 @@ export function ActivityFeedTab({
                 ) : null}
               </button>
             )}
-            {/* Rewriter Button */}
-            {onShowRewriteModal && (
+            {canDecideAiPlan && (
               <button
                 type="button"
-                onClick={onShowRewriteModal}
-                title="AI Rewriter (Summarize & polish update)"
-                className="h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer w-7 px-0 hover:bg-[#4E4F50] text-slate-300"
+                onClick={() => {
+                  setHasOpenedRewrite(true);
+                  setShowRewritePanel(true);
+                }}
+                title="Open Rewrite to Activity drawer"
+                className={`h-7 px-2 rounded-full flex items-center gap-1 transition-colors cursor-pointer text-[11px] font-medium ml-0.5 ${
+                  showRewritePanel
+                    ? 'bg-[#23437D] text-[#E8F0FE]'
+                    : 'bg-[#28292C] hover:bg-[#4E4F50] text-slate-200'
+                }`}
               >
-                <Sparkles className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                <GeminiIcon className="w-3 h-3 text-[#8AB4F8] shrink-0" />
+                <span>Rewrite</span>
               </button>
             )}
           </div>
@@ -1252,6 +1256,37 @@ export function ActivityFeedTab({
     );
     return dockEl ? createPortal(bar, dockEl) : bar;
   })()}
+
+  {/* Slide-in Full-Height Rewrite to Activity Drawer */}
+  {hasOpenedRewrite && (
+    <ActivityRewritePanel
+      isOpen={showRewritePanel}
+      dealId={deal.id}
+      dealTopic={deal.topic}
+      companyName={deal.company?.displayName || deal.company?.name || null}
+      initialRawText={newLog.trim()}
+      onClose={() => setShowRewritePanel(false)}
+      onPostSuccess={(persistedLog) => {
+        if (newLog.trim()) {
+          setNewLog('');
+          clearCurrentDraft();
+          if (inputRef.current) inputRef.current.style.height = 'auto';
+        }
+        onAdvisorActionExecuted?.({
+          actionType: 'LOG_ACTIVITY',
+          createdActivityLog: persistedLog,
+        });
+        setScrollBottomTick((n) => n + 1);
+      }}
+      toast={(opts) =>
+        toast({
+          title: opts.title,
+          description: opts.description || '',
+          type: opts.type || 'info',
+        })
+      }
+    />
+  )}
 </div>
 );
 }

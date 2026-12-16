@@ -65,7 +65,7 @@ export function AddressTypeSelect({
         type="button"
         disabled={disabled}
         onClick={() => setIsOpen((prev) => !prev)}
-        className={`w-full bg-[#252728] rounded-xl px-3 py-2 text-xs text-slate-100 border border-[#4E4F50]/40 hover:border-[#4E4F50] focus:outline-none focus:ring-1 focus:ring-[#C7F33C] transition-colors flex items-center justify-between cursor-pointer ${
+        className={`w-full bg-[#2C2E30] rounded-lg px-2.5 py-1.5 text-[13px] text-slate-100 border border-[#3A3B3C]/80 hover:border-[#4E4F50] focus:outline-none focus:border-[#C7F33C] transition-colors flex items-center justify-between cursor-pointer ${
           disabled ? "opacity-50 cursor-not-allowed" : ""
         }`}
       >
@@ -79,7 +79,7 @@ export function AddressTypeSelect({
 
       {/* Dropdown Menu (Strictly positioned below the field, never covering it) */}
       {isOpen && (
-        <div className="absolute left-0 top-full mt-1.5 z-50 w-full bg-[#252728] border border-[#4E4F50] rounded-xl shadow-2xl overflow-hidden p-1 animate-in fade-in-50 duration-100">
+        <div className="absolute left-0 top-full mt-1.5 z-50 w-full bg-[#252728] border border-[#4E4F50] rounded-xl overflow-hidden p-1 animate-in fade-in-50 duration-100">
           <div className="space-y-0.5">
             {ADDRESS_TYPE_OPTIONS.map((opt) => {
               const isSelected = opt.value === value;

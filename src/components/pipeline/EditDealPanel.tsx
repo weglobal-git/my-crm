@@ -1,61 +1,79 @@
 "use client";
 
-import { MessageSquare, RefreshCw, Copy, Check, Bot, UserPlus, Save, Image as ImageIcon, Link2, FileText, ArrowRightLeft, ListTodo, Brain } from "lucide-react";
+import { MessageSquare, Save } from "lucide-react";
+import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import { OpportunityWithRelations } from "./KanbanCard";
 
-import { deleteActivityLog, getOpportunityActivityLogs, updateOpportunity, getOpportunitySharedMedia } from "@/lib/actions/opportunity";
-import { getNotes } from "@/lib/actions/notes";
-import { getAccountOverview } from "@/lib/actions/contact";
+import { deleteActivityLog, updateOpportunity } from "@/lib/actions/opportunity";
 import { getAccountOverviewKey } from "@/lib/contact/account-cache-keys";
-import type { TeamMemberItem } from "./DealTeamMembersSection";
-import { useDealMembersMutation } from "@/hooks/useDealMembersMutation";
-import { getLatestDealSummary, generateDealSummary } from "@/lib/actions/deal-summary";
-import { getDealAiOverview, markDealAiHandled } from "@/lib/actions/ai-agent";
+import { useDealMembersMutation, type TeamMemberItem } from "@/hooks/useDealMembersMutation";
 import {
-  dealAiOverviewKey,
+  markDealAiHandled,
+  toggleOpportunityAiEnabled,
+} from "@/lib/actions/ai-agent";
+import {
+  dealScopedAiOverviewKey,
   type AiAdvisorActionType,
+  type AiOverviewScope,
   type DealAiOverviewDTO,
 } from "@/lib/ai-agent/types";
+import { dealChannelSummaryKey } from "@/lib/inbox/account-inbox-core";
 import dynamic from "next/dynamic";
 import { requestDealTransfer } from "@/lib/actions/notification";
-import { useEffect, useState, useRef, useCallback, useMemo, Fragment } from "react";
+import { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import useSWR, { useSWRConfig, preload } from "swr";
 import useSWRInfinite from "swr/infinite";
 import { useSession } from "next-auth/react";
-import { getAllUsers } from "@/lib/actions/users";
-import { OpportunityType, Role } from "@prisma/client";
+import { OpportunityType } from "@prisma/client";
 import { usePermissions } from "@/providers/PermissionProvider";
 import { IconMap } from "@/lib/menu-registry";
 import { useDialog } from "@/providers/DialogProvider";
 import type { CustomerTabRef } from "./CustomerTab";
 import { EditDealMainBar } from "./EditDealMainBar";
-import { EditDealSubBar, SubBarTab, SubBarActionItem } from "./EditDealSubBar";
+import { EditDealSubBar, SubBarActionItem } from "./EditDealSubBar";
 import { ActivityFeedTab } from "./ActivityFeedTab";
-
-import { CustomerTab } from "./CustomerTab";
-import { applyTeamChatEvent } from "@/lib/deal-team-chat-sync";
-import { getDealTeamChatMessages, type DealTeamChatMessageDTO } from "@/lib/actions/team-chat";
-import { getDealProgressFlow, startDealProgressFlow } from "@/lib/actions/progress-flow";
+import { startDealProgressFlow, type DealProgressResponse } from "@/lib/actions/progress-flow";
+import {
+  buildStartedFlowOpportunityPatch,
+  fetchAccountOverviewGet,
+  fetchCrmUsersDirectory,
+  fetchDealActivityLogs,
+  fetchDealAiOverview,
+  fetchDealChannelSummaryGet,
+  fetchDealProgressFlowGet,
+  fetchDealSharedMediaGet,
+  mapSelectedDrawerUsersToTeamMembers,
+  patchDealFromProgressUpdateEvent,
+  patchProgressFlowFromOpportunityUpdate,
+} from "@/lib/pipeline-drawer-fetchers";
 import type { StartFlowUserItem } from "./StartProductionFlowDrawer";
 
-const loadDealCardInfoTab = () => import("./DealCardInfoTab").then((m) => m.DealCardInfoTab);
-const DealCardInfoTab = dynamic(loadDealCardInfoTab, { ssr: false });
+const loadCustomerTab = () => import("./CustomerTab").then((m) => m.CustomerTab);
+const CustomerTab = dynamic(loadCustomerTab, { ssr: false });
+const loadAccountUnifiedTab = () =>
+  import("@/components/contact/AccountUnifiedTab").then((m) => m.AccountUnifiedTab);
+const AccountUnifiedTab = dynamic(loadAccountUnifiedTab, { ssr: false });
 const loadDealProgressTab = () => import("./DealProgressTab").then((m) => m.DealProgressTab);
 const DealProgressTab = dynamic(loadDealProgressTab, { ssr: false });
-const loadDealProgressSystemTab = () => import("./DealProgressSystemTab").then((m) => m.DealProgressSystemTab);
-const DealProgressSystemTab = dynamic(loadDealProgressSystemTab, { ssr: false });
-const loadDealTeamChatTab = () => import("./DealTeamChatTab").then((m) => m.DealTeamChatTab);
-const DealTeamChatTab = dynamic(loadDealTeamChatTab, { ssr: false });
-const loadNotesTab = () => import("./NotesTab").then((m) => m.NotesTab);
-const NotesTab = dynamic(loadNotesTab, { ssr: false });
+const DealProgressSystemTab = dynamic(
+  () => import("./DealProgressSystemTab").then((m) => m.DealProgressSystemTab),
+  { ssr: false }
+);
 const loadSharedMediaTab = () => import("./SharedMediaTab").then((m) => m.SharedMediaTab);
 const SharedMediaTab = dynamic(loadSharedMediaTab, { ssr: false });
-const loadDealSummaryTab = () => import("./DealSummaryTab").then((m) => m.DealSummaryTab);
-const DealSummaryTab = dynamic(loadDealSummaryTab, { ssr: false });
 const loadDealSystemLogsTab = () => import("./DealSystemLogsTab").then((m) => m.DealSystemLogsTab);
 const DealSystemLogsTab = dynamic(loadDealSystemLogsTab, { ssr: false });
-const loadDealCollaborateTab = () => import("./DealCollaborateTab").then((m) => m.DealCollaborateTab);
-const DealCollaborateTab = dynamic(loadDealCollaborateTab, { ssr: false });
+import {
+  buildActivityWorkspaceSubTabs,
+  buildChatHelpMeReplyLaunch,
+  buildGmailHelpMeReplyLaunch,
+} from "./DealInboxTab";
+import type { AiAdvisorLaunchRequest, AiAdvisorTurn } from "./DealAiAdvisorDrawer";
+const loadDealInboxTab = () => import("./DealInboxTab").then((m) => m.DealInboxTab);
+const DealInboxTab = dynamic(loadDealInboxTab, { ssr: false });
+const DealAiAdvisorDrawer = dynamic(() => import("./DealAiAdvisorDrawer").then((m) => m.DealAiAdvisorDrawer), { ssr: false });
+const loadDealMembersDrawer = () => import("./DealMembersDrawer").then((m) => m.DealMembersDrawer);
+const DealMembersDrawer = dynamic(loadDealMembersDrawer, { ssr: false });
 
 const MemberSelectDrawer = dynamic(() => import("./MemberSelectDrawer").then((m) => m.MemberSelectDrawer), {
   ssr: false,
@@ -66,20 +84,12 @@ const StartProductionFlowDrawer = dynamic(() => import("./StartProductionFlowDra
 const DealActionsDrawer = dynamic(() => import("./DealActionsDrawer").then((m) => m.DealActionsDrawer), {
   ssr: false,
 });
-const RewriteCommentModal = dynamic(() => import("./RewriteCommentModal").then((m) => m.RewriteCommentModal), {
-  ssr: false,
-});
 const DealImageLightbox = dynamic(() => import("./DealImageLightbox").then((m) => m.DealImageLightbox), {
-  ssr: false,
-});
-const loadDealQuotationTab = () => import("./DealQuotationTab").then((m) => m.DealQuotationTab);
-const DealQuotationTab = dynamic(loadDealQuotationTab, {
   ssr: false,
 });
 import { clearAllDraftsForDeal } from "@/lib/deal-draft-store";
 import { applyOptimisticTopicPatch, rollbackTopicPatch, shouldAcceptRevision, normalizeRevision } from "@/lib/deal-topic-sync";
 import { rollbackDeletedPageItem } from "@/lib/pipeline-delete-rollback";
-import { dealSummaryKey } from "@/lib/pipeline-activity-cache";
 import { isDueDateFulfilled } from "@/lib/business-days";
 import { renderCommentText } from "@/components/ui/HighlightText";
 export { renderCommentText };
@@ -89,21 +99,12 @@ import { useSwipeToClose } from "@/hooks/useSwipeToClose";
 import {
   applyActivityEvent,
   activityFeedKey,
+  buildInitialActivityFallback,
   type ActivityLogWithRelations,
   type ActivityUpdateEvent,
 } from "@/lib/pipeline-activity-cache";
 
-const formatDateTime = (date: Date | string) => {
-  return new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(new Date(date));
-};
-
-export type TabType = 'activity' | 'system' | 'collaborate' | 'information' | 'cardInfo' | 'progress' | 'teamChat' | 'notes' | 'sharedMedia' | 'summary' | 'quotation';
+export type TabType = 'activity' | 'gmail' | 'whatsapp' | 'line' | 'system' | 'inbox' | 'information' | 'cardInfo' | 'progress' | 'sharedMedia';
 
 interface EditDealPanelProps {
   deal: OpportunityWithRelations;
@@ -121,23 +122,38 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   });
   const { mutate } = useSWRConfig();
   const [activitySearchQuery, setActivitySearchQuery] = useState("");
-  const [teamChatSearchQuery, setTeamChatSearchQuery] = useState("");
-  const [isSearchingTeamChat, setIsSearchingTeamChat] = useState(false);
   const { visibleRightMenus, canSee, isAdmin: isPermAdmin } = usePermissions();
   const canUseSalesDeal = canSee("pipeline.information");
+  const canUseAccountTab = isPermAdmin || canSee("contact") || canUseSalesDeal;
   const canSeeActivity = isPermAdmin || canSee("pipeline.activity");
   const rawRightMenus = visibleRightMenus("pipeline");
-  const rightMenus = rawRightMenus.filter(m => {
-    if (m.key === 'pipeline.information' || m.key === 'pipeline.cardInfo' || m.key === 'pipeline.progress') {
-      return deal.type === 'SALES_DEAL';
-    }
-    return true;
-  });
+  const canShowInboxSubTabs = (deal.type === 'SALES_DEAL' || Boolean(deal.company?.id)) && canSeeActivity;
+  const rightMenus = useMemo(() => {
+    return rawRightMenus
+      .filter((m) => {
+        if (m.key === 'pipeline.summary' || m.key === 'pipeline.notes' || m.key === 'pipeline.quotation' || m.key === 'pipeline.teamChat' || m.key === 'pipeline.collaborate' || m.key === 'pipeline.inbox') return false;
+        if (m.key === 'pipeline.information' || m.key === 'pipeline.progress') return deal.type === 'SALES_DEAL';
+        // Unified Account tab is strictly restricted from Factory/Warehouse (requires Contact or Sale Deal permission)
+        if (m.key === 'pipeline.cardInfo') return canUseAccountTab && (deal.type === 'SALES_DEAL' || Boolean(deal.company?.id));
+        // Shared Media is scoped to Activity attachments (retired Team Chat) — hide empty tab from Factory/Warehouse
+        if (m.key === 'pipeline.sharedMedia') return canSeeActivity;
+        return true;
+      })
+      .map((m) =>
+        m.key === 'pipeline.cardInfo'
+          ? { ...m, label: 'Account', iconName: 'Building2' }
+          : m
+      );
+  }, [rawRightMenus, deal.type, deal.company?.id, canSeeActivity, canUseAccountTab]);
 
-  // Try to find the initial tab matching a visible right menu, fallback cleanly (never 'activity' if hidden)
+  // Normalize legacy 'inbox' initialTab -> 'gmail' sub-tab inside Activity workspace
+  const normalizedInitialTab: TabType =
+    initialTab === 'inbox' ? (canShowInboxSubTabs ? 'gmail' : 'activity') : initialTab;
+  const isActivityWorkspaceInitial =
+    canShowInboxSubTabs && (normalizedInitialTab === 'gmail' || normalizedInitialTab === 'whatsapp' || normalizedInitialTab === 'line');
   const allowedInitialTab: TabType =
-    rightMenus.find(m => m.key.endsWith(`.${initialTab}`))
-      ? initialTab
+    isActivityWorkspaceInitial || rightMenus.find(m => m.key.endsWith(`.${normalizedInitialTab}`))
+      ? normalizedInitialTab
       : (rightMenus.find(m => m.key === 'pipeline.progress')
           ? 'progress'
           : (rightMenus[0]?.key.split('.').pop() as TabType || (canSeeActivity ? 'activity' : 'cardInfo')));
@@ -148,8 +164,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   }, [activeTab, onActiveTabChange]);
 
   const { toast } = useDialog();
-  const [showRewriteModal, setShowRewriteModal] = useState(false);
-  // Removed legacy copy-paste AI modal; Channels, Brief & Memory live inside the Bot tab
 
   // Lightbox Preview State (Supports multi-image gallery with Next/Prev)
   const [previewLightbox, setPreviewLightbox] = useState<{
@@ -288,19 +302,32 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   const canCloseDeal = (isAdmin || isOwner || isManagerOfOwner) && deal.status === "OPEN" && (isAdmin || canSeeActivity);
   const canConvert = deal.status === "OPEN" && dealType === 'INTERNAL_TASK' && (isOwner || isAdmin || isManagerOfOwner) && (canUseSalesDeal || isAdmin);
   const canConvertToInternal = isAdmin && deal.status === "OPEN" && dealType === 'SALES_DEAL';
-  const hasCardActions = Boolean(canCloseDeal || canConvert || canConvertToInternal || canDelete);
-  const canEditDueDate = (isOwner || isAdmin || userRole === "MANAGEMENT") && (isAdmin || canSeeActivity);
-  const canEditTopic = isOwner || isAdmin || (isTeamMember && canSeeActivity);
   const isAiVirtualOwner = Boolean(deal.owner?.isAiSystemUser);
   const canDecideAiPlan = Boolean(
     canSeeActivity &&
       (isAdmin || isOwner || isTeamMember || isManagerOfOwner || isAiVirtualOwner)
   );
+  const canManageChannels = Boolean(
+    isAdmin ||
+      userRole === "MANAGEMENT" ||
+      isOwner ||
+      isAiVirtualOwner
+  );
   const canManageAiMemory = Boolean(isAdmin || userRole === "MANAGEMENT");
+  const hasCardActions = Boolean(
+    canCloseDeal ||
+      canConvert ||
+      canConvertToInternal ||
+      canDelete ||
+      canManageAiMemory
+  );
+  const canEditDueDate = (isOwner || isAdmin || userRole === "MANAGEMENT") && (isAdmin || canSeeActivity);
+  const canEditTopic = isOwner || isAdmin || (isTeamMember && canSeeActivity);
 
 
   // Card Actions Drawer State (Standard Component)
   const [isActionsDrawerOpen, setIsActionsDrawerOpen] = useState(false);
+  const [actionsDrawerInitialTab, setActionsDrawerInitialTab] = useState<'deal' | 'ai'>('deal');
   const [isStartFlowDrawerOpen, setIsStartFlowDrawerOpen] = useState(false);
   const [isStartingProductionFlow, setIsStartingProductionFlow] = useState(false);
   const [localFlowStatus, setLocalFlowStatus] = useState<string | null>(
@@ -328,13 +355,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
 
   // Tab Sub-States
   const [sharedMediaSubTab, setSharedMediaSubTab] = useState<"images" | "links" | "files">("images");
-  const [notesSubTab, setNotesSubTab] = useState<'todo' | 'completed'>('todo');
-  const [noteSearchQuery, setNoteSearchQuery] = useState("");
-  const [quotationSubTab, setQuotationSubTab] = useState<'builder' | 'history'>('builder');
-  const [showQuotationMemory, setShowQuotationMemory] = useState(false);
-  const [quotationMemoryCount, setQuotationMemoryCount] = useState(0);
-  const [quotationOpenBlankTick, setQuotationOpenBlankTick] = useState(0);
-  const [isSearchingNotes, setIsSearchingNotes] = useState(false);
   const [progressSubTab, setProgressSubTab] = useState<'progress' | 'system'>('progress');
   const [progressSystemSearchQuery, setProgressSystemSearchQuery] = useState("");
   const [isSearchingProgressSystem, setIsSearchingProgressSystem] = useState(false);
@@ -353,44 +373,48 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   }, [isOpen, deal.id]);
 
 
-  // Intent-based Tab Data Preloading:
-  // Preload a tab's server data only when the user hovers/focuses/touches that tab icon,
-  // avoiding a 5-query Server Action storm every time a card is opened for a quick comment.
+  // Intent-debounced Tab Data Preloading (120ms hover delay prevents prefetch storms
+  // when sweeping cursor across sidebar icons; uses parallel HTTP GET fetchers).
+  const hoverPreloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const preloadDealTab = useCallback((tabId: TabType) => {
-    if (!deal?.id) return;
-    if (tabId === 'notes') {
-      void loadNotesTab();
-      void preload(['deal-notes', deal.id], () => getNotes(deal.id)).catch(() => {});
-    } else if (tabId === 'information' || tabId === 'cardInfo') {
-      if (tabId === 'cardInfo') void loadDealCardInfoTab();
+    if (!deal.id) return;
+    if (tabId === 'information') {
+      void loadCustomerTab();
+    } else if (tabId === 'cardInfo') {
+      void loadAccountUnifiedTab();
       if (deal.company?.id) {
         const companyId = deal.company.id;
-        void preload(getAccountOverviewKey(companyId), () =>
-          getAccountOverview(companyId, { includeAddresses: true, includeLogs: false })
-        ).catch(() => {});
+        void preload(getAccountOverviewKey(companyId), () => fetchAccountOverviewGet(companyId)).catch(() => {});
       }
     } else if (tabId === 'sharedMedia') {
       void loadSharedMediaTab();
-      void preload(['opportunity-shared-media', deal.id], () => getOpportunitySharedMedia(deal.id)).catch(() => {});
-    } else if (tabId === 'summary') {
-      void loadDealSummaryTab();
-      void preload(['deal-summary-on-demand', deal.id], () => getLatestDealSummary(deal.id)).catch(() => {});
-    } else if (tabId === 'collaborate') {
-      void loadDealCollaborateTab();
-      void preload('all-users', () => getAllUsers()).catch(() => {});
-    } else if (tabId === 'teamChat') {
-      void loadDealTeamChatTab();
-      void preload(['deal-team-chat', deal.id], () => getDealTeamChatMessages(deal.id, 50)).catch(() => {});
+      void preload(['opportunity-shared-media', deal.id], () => fetchDealSharedMediaGet(deal.id)).catch(() => {});
     } else if (tabId === 'progress') {
       void loadDealProgressTab();
-      void loadDealProgressSystemTab();
-      void preload(['deal-progress-flow', deal.id], () => getDealProgressFlow(deal.id)).catch(() => {});
-    } else if (tabId === 'quotation') {
-      void loadDealQuotationTab();
+      void preload(['deal-progress-flow', deal.id], () => fetchDealProgressFlowGet(deal.id, { includeLogs: false })).catch(() => {});
     } else if (tabId === 'system') {
       void loadDealSystemLogsTab();
+    } else if (tabId === 'gmail' || tabId === 'whatsapp' || tabId === 'line' || tabId === 'inbox') {
+      void loadDealInboxTab();
     }
-  }, [deal?.id, deal?.company?.id]);
+  }, [deal.id, deal.company]);
+
+  const schedulePreloadDealTab = useCallback((tabId: TabType) => {
+    if (hoverPreloadTimerRef.current) clearTimeout(hoverPreloadTimerRef.current);
+    hoverPreloadTimerRef.current = setTimeout(() => {
+      hoverPreloadTimerRef.current = null;
+      preloadDealTab(tabId);
+    }, 120);
+  }, [preloadDealTab]);
+
+  const cancelPreloadDealTab = useCallback(() => {
+    if (hoverPreloadTimerRef.current) {
+      clearTimeout(hoverPreloadTimerRef.current);
+      hoverPreloadTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => cancelPreloadDealTab(), [cancelPreloadDealTab]);
 
   // Team Members State & Mutation Hook
   const {
@@ -415,39 +439,10 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   };
 
   // Optimistic initial fallback from card's latest activity logs so the tab renders in 0ms without skeleton delay
-  const initialActivityFallback = useMemo(() => {
-    if (!deal.activityLogs) return undefined;
-    const items: ActivityLogWithRelations[] = deal.activityLogs.map((l) => ({
-      id: l.id,
-      content: l.content,
-      type: l.type,
-      createdAt: l.createdAt,
-      user: {
-        id: '',
-        name: l.user?.name ?? null,
-        email: null,
-        emailVerified: null,
-        image: l.user?.image ?? null,
-        role: 'GENERAL' as Role,
-        isAiSystemUser: false,
-        lineUserId: null,
-        lineDisplayName: null,
-        lineNotifyEnabled: false,
-        lineLinkCode: null,
-        lineLinkCodeExpiresAt: null,
-        createdAt: l.createdAt,
-        updatedAt: l.createdAt,
-        lastActive: l.createdAt,
-      },
-      replies: [],
-      isEdited: false,
-      parentId: null,
-      opportunityId: deal.id,
-      userId: '',
-      updatedAt: l.createdAt,
-    }));
-    return [{ data: items, nextCursor: undefined }];
-  }, [deal.id, deal.activityLogs]);
+  const initialActivityFallback = useMemo(
+    () => buildInitialActivityFallback(deal.id, deal.activityLogs),
+    [deal.id, deal.activityLogs]
+  );
 
   const {
     data: rawLocalActivityPages,
@@ -459,13 +454,12 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     getKey,
     async ([, id, typeFilter, cursor]: [string, string, string, string]) => {
       try {
-        const res = await getOpportunityActivityLogs(
+        return await fetchDealActivityLogs(
           id,
           10,
           cursor || undefined,
           typeFilter as 'COMMENT' | 'SYSTEM_UPDATE',
         );
-        return res as { data: ActivityLogWithRelations[], nextCursor?: string };
       } catch (err) {
         if (err instanceof Error && err.message === 'Forbidden') {
           return { data: [], nextCursor: undefined };
@@ -481,33 +475,73 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   );
 
   const allLogs = rawLocalActivityPages ? rawLocalActivityPages.flatMap(page => page.data) : [];
-  const {
-    data: dealSummaryResponse,
-    mutate: mutateDealSummary,
-    isLoading: isLoadingDealSummary,
-  } = useSWR(
-    dealSummaryKey(deal.id, activeTab, isOpen),
-    ([, id]) => getLatestDealSummary(id),
-    { revalidateOnFocus: false, dedupingInterval: 30000 }
-  );
-
-  const [isGeneratingSummary, setIsGeneratingSummary] = useState(false);
-  const [summaryError, setSummaryError] = useState<string | null>(null);
-  const [isCopiedSummary, setIsCopiedSummary] = useState(false);
 
   // Google-Style AI Overview State (on-demand ONLY when Activity tab is active AND AI is enabled/pending)
   const [forceShowOverviewDealId, setForceShowOverviewDealId] = useState<string | null>(null);
-  const shouldLoadAiOverview = Boolean(
-    deal.aiEnabled || deal.hasPendingAiPlan || forceShowOverviewDealId === deal.id
-  );
+  const [localAiEnabled, setLocalAiEnabled] = useState<boolean>(Boolean(deal.aiEnabled));
+  const [isTogglingAi, setIsTogglingAi] = useState(false);
 
-  const {
-    data: aiOverviewResponse,
-    isLoading: isLoadingAiOverview,
-    mutate: mutateAiOverview,
-  } = useSWR(
-    dealAiOverviewKey(deal.id, activeTab, isOpen, shouldLoadAiOverview),
-    ([, id]) => getDealAiOverview(id),
+  const [prevAiKey, setPrevAiKey] = useState(`${deal.id}:${Boolean(deal.aiEnabled)}`);
+  const nextAiKey = `${deal.id}:${Boolean(deal.aiEnabled)}`;
+  if (nextAiKey !== prevAiKey) {
+    setPrevAiKey(nextAiKey);
+    setLocalAiEnabled(Boolean(deal.aiEnabled));
+  }
+
+  const handleToggleAiEnabled = async () => {
+    if (isTogglingAi || !canManageChannels) return;
+    const nextEnabled = !localAiEnabled;
+    const prevEnabled = localAiEnabled;
+    setIsTogglingAi(true);
+    setLocalAiEnabled(nextEnabled);
+    if (!nextEnabled && forceShowOverviewDealId === deal.id) {
+      setForceShowOverviewDealId(null);
+    }
+
+    void mutate(
+      (key) => Array.isArray(key) && key[0] === "pipeline-deals",
+      (currentDeals: OpportunityWithRelations[] | undefined) =>
+        currentDeals?.map((d) => (d.id === deal.id ? { ...d, aiEnabled: nextEnabled } : d)),
+      { revalidate: false }
+    );
+
+    try {
+      await toggleOpportunityAiEnabled(deal.id, nextEnabled);
+      toast({
+        title: nextEnabled ? "AI Overview enabled" : "AI Overview paused",
+        description: nextEnabled
+          ? "AI Overview will assist on this deal card."
+          : "AI Overview is paused for this deal card.",
+        type: "success",
+      });
+    } catch (e) {
+      setLocalAiEnabled(prevEnabled);
+      void mutate(
+        (key) => Array.isArray(key) && key[0] === "pipeline-deals",
+        (currentDeals: OpportunityWithRelations[] | undefined) =>
+          currentDeals?.map((d) => (d.id === deal.id ? { ...d, aiEnabled: prevEnabled } : d)),
+        { revalidate: false }
+      );
+      const msg = e instanceof Error ? e.message : "Failed to update AI setting";
+      toast({ title: "Error", description: msg, type: "error" });
+    } finally {
+      setIsTogglingAi(false);
+    }
+  };
+
+  const activeOverviewScope: AiOverviewScope =
+    activeTab === 'gmail' || activeTab === 'whatsapp' || activeTab === 'line' ? activeTab : 'activity';
+  const shouldLoadAiOverview = Boolean(
+    localAiEnabled || deal.hasPendingAiPlan || forceShowOverviewDealId === deal.id
+  );
+  const { data: channelSummary } = useSWR(
+    dealChannelSummaryKey(deal.id, deal.company?.id ?? null, isOpen && canShowInboxSubTabs),
+    ([, id, cid]) => fetchDealChannelSummaryGet({ dealId: id, companyId: cid || null }),
+    { revalidateOnFocus: false, dedupingInterval: 15_000 }
+  );
+  const { data: aiOverviewResponse, isLoading: isLoadingAiOverview, mutate: mutateAiOverview } = useSWR(
+    dealScopedAiOverviewKey(deal.id, activeTab, isOpen, shouldLoadAiOverview),
+    ([, id, scope]) => fetchDealAiOverview(id, { scope }),
     { revalidateOnFocus: false, dedupingInterval: 10_000 }
   );
   const aiOverview: DealAiOverviewDTO | null = aiOverviewResponse?.data ?? null;
@@ -515,13 +549,12 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
 
   const handleRefreshAiOverview = async () => {
     setForceShowOverviewDealId(deal.id);
-    const res = await getDealAiOverview(deal.id, { forceRefresh: true });
+    const res = await fetchDealAiOverview(deal.id, { forceRefresh: true, scope: activeOverviewScope });
     if (res.success && res.data) {
-      void mutate(['deal-ai-overview', deal.id], res, false);
+      void mutate(['deal-ai-overview', deal.id, activeOverviewScope], res, false);
       void mutateAiOverview(res, false);
-      // Viewing / refreshing AI Overview does NOT clear `hasPendingAiPlan` (Viewing ≠ Handling)
       const nextRisk = res.data.riskLevel === 'NONE' ? null : res.data.riskLevel ?? null;
-      if (nextRisk) {
+      if (nextRisk && activeOverviewScope === 'activity') {
         void mutate(
           (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
           (current: OpportunityWithRelations[] | undefined) =>
@@ -530,11 +563,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
         );
       }
     } else if (res.error) {
-      toast({
-        title: 'AI Overview error',
-        description: res.error,
-        type: 'error',
-      });
+      toast({ title: 'AI Overview error', description: res.error, type: 'error' });
     }
   };
 
@@ -580,8 +609,29 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     }
   };
 
+  const [hasOpenedAdvisor, setHasOpenedAdvisor] = useState(false);
+  const [isAdvisorOpen, setIsAdvisorOpen] = useState(false);
+  const [advisorTurns, setAdvisorTurns] = useState<AiAdvisorTurn[]>([]);
+  const [advisorLaunch, setAdvisorLaunch] = useState<AiAdvisorLaunchRequest | null>(null);
+  const advisorLaunchSeqRef = useRef(0);
+  const [prevAdvisorDealId, setPrevAdvisorDealId] = useState(deal.id);
+  if (deal.id !== prevAdvisorDealId) {
+    setPrevAdvisorDealId(deal.id);
+    setHasOpenedAdvisor(false);
+    setIsAdvisorOpen(false);
+    setAdvisorTurns([]);
+    setAdvisorLaunch(null);
+  }
+  const openAiAdvisor = (req: Omit<AiAdvisorLaunchRequest, 'id'>) => {
+    advisorLaunchSeqRef.current += 1;
+    setHasOpenedAdvisor(true);
+    setAdvisorLaunch({ ...req, id: advisorLaunchSeqRef.current });
+    setIsAdvisorOpen(true);
+  };
+
   const handleAdvisorActionExecuted = (result: {
     actionType: AiAdvisorActionType;
+    channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | 'EMAIL' | null;
     createdActivityLog?: unknown;
     createdNote?: unknown;
     updatedDeal?: unknown;
@@ -596,106 +646,57 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
         { revalidate: false }
       );
     }
-    if (result.createdNote) {
-      void mutate(['deal-notes', deal.id]);
-    }
-    // Approving ANY Advisor action (/reply, /activity, /todo, /due) clears the unread red border immediately
+    // Approving ANY Advisor action (reply, activity, due) clears the unread red border immediately
     const updated = result.updatedDeal as OpportunityWithRelations | undefined;
+    const postedLog = result.createdActivityLog as ActivityLogWithRelations | undefined;
     void mutate(
       (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
       (current: OpportunityWithRelations[] | undefined) =>
-        current?.map((d) =>
-          d.id === deal.id
-            ? { ...d, ...(updated ?? {}), hasPendingAiPlan: false }
-            : d
-        ),
+        current?.map((d) => {
+          if (d.id !== deal.id) return d;
+          const nextDueDate =
+            postedLog && d.dueDate && isDueDateFulfilled(d.dueDate, postedLog.createdAt)
+              ? null
+              : (updated?.dueDate ?? d.dueDate);
+          return {
+            ...d,
+            ...(updated ?? {}),
+            dueDate: nextDueDate,
+            ...(postedLog ? { activityLogs: [postedLog, ...(d.activityLogs || [])] } : {}),
+            hasPendingAiPlan: false,
+          };
+        }),
       { revalidate: false }
     );
     if (result.actionType === 'LOG_ACTIVITY') {
       void mutate((key) => Array.isArray(key) && key[0] === 'dashboard:leaderboard');
     }
-  };
-
-  // Deal Summary View Mode State ('summary' | 'prompt')
-  const [summaryViewMode, setSummaryViewMode] = useState<'summary' | 'memory' | 'prompt'>('summary');
-
-  const handleGenerateSummary = async () => {
-    setIsGeneratingSummary(true);
-    setSummaryError(null);
-    try {
-      const res = await generateDealSummary(deal.id);
-      if (res.success && res.data) {
-        await mutateDealSummary(res, false);
-        void mutate('deals-with-summary', (prev: Record<string, boolean> | undefined) => ({ ...(prev || {}), [deal.id]: true }), false);
-        toast({ title: 'AI Summary Ready', description: 'Deal summary generated successfully.', type: 'success' });
-      } else {
-        const errorMsg = res.message || 'Unable to generate summary.';
-        setSummaryError(errorMsg);
-        toast({ title: 'Error', description: errorMsg, type: 'error' });
+    if (result.actionType === 'SEND_EXTERNAL_REPLY' && deal.company?.id) {
+      const cid = deal.company.id;
+      void mutate(dealChannelSummaryKey(deal.id, cid, true));
+      if (result.channel === 'EMAIL') {
+        void mutate((key) => Array.isArray(key) && key[0] === 'account-gmail-inbox' && key[1] === cid);
+      } else if (result.channel === 'WHATSAPP_COEX') {
+        void mutate((key) => Array.isArray(key) && key[0] === 'account-chat-inbox' && key[1] === cid);
       }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Connection error occurred.';
-      setSummaryError(msg);
-      toast({ title: 'Error', description: msg, type: 'error' });
-    } finally {
-      setIsGeneratingSummary(false);
     }
-  };
-
-  const handleCopySummary = () => {
-    if (!dealSummaryResponse?.data) return;
-    const { overview, keyHighlights, blockers, nextSteps } = dealSummaryResponse.data;
-
-    // Additional custom fields from JSON schema
-    const extraSections = Object.entries(dealSummaryResponse.data)
-      .filter(([k, v]) => !['overview', 'keyHighlights', 'blockers', 'nextSteps'].includes(k) && v)
-      .map(([k, v]) => {
-        const title = k.replace(/([A-Z])/g, ' $1').replace(/[_-]/g, ' ').toUpperCase().trim();
-        if (Array.isArray(v)) {
-          return `[${title}]\n${v.map(item => `• ${item}`).join('\n')}\n`;
-        }
-        return `[${title}]\n${typeof v === 'object' ? JSON.stringify(v, null, 2) : v}\n`;
-      });
-
-    const text = [
-      `📌 Deal Summary: ${deal.topic}`,
-      dealSummaryResponse.generatedAt ? `(As of: ${formatDateTime(dealSummaryResponse.generatedAt)})` : '',
-      '',
-      overview ? `[CURRENT STATUS]\n${overview}\n` : '',
-      keyHighlights?.length ? `[KEY HIGHLIGHTS]\n${keyHighlights.map(k => `• ${k}`).join('\n')}\n` : '',
-      blockers?.length ? `[BLOCKERS & RISKS]\n${blockers.map(b => `• ${b}`).join('\n')}\n` : '',
-      nextSteps?.length ? `[RECOMMENDED NEXT STEPS]\n${nextSteps.map((s, i) => `${i + 1}. ${s}`).join('\n')}\n` : '',
-      ...extraSections,
-    ].filter(Boolean).join('\n');
-
-    navigator.clipboard.writeText(text);
-    setIsCopiedSummary(true);
-    toast({ title: 'Copied', description: 'Summary copied to clipboard.', type: 'success' });
-    setTimeout(() => setIsCopiedSummary(false), 2000);
   };
 
   useEffect(() => {
     if (!isOpen) return;
     if (!session?.user?.id) return;
     const channelName = `private-pipeline-${session.user.id}`;
-    console.log(`[PANEL-PUSHER] Acquiring channel: "${channelName}" for deal (id=${deal.id})`);
     return acquireChannelWhenConnected(channelName, (channel) => {
 
-    const onSubSucceeded = () => {
-      console.log(`[PANEL-PUSHER] Subscribed successfully to: "${channelName}"`);
-    };
     const onSubError = (status: unknown) => {
       console.warn(`[PANEL-PUSHER] Subscription issue for channel "${channelName}":`, status);
     };
-    channel.bind('pusher:subscription_succeeded', onSubSucceeded);
     channel.bind('pusher:subscription_error', onSubError);
 
     const handleUpdate = (data?: ActivityUpdateEvent & {
       dealId?: string;
       action?: string;
       hasPendingAiPlan?: boolean;
-      message?: DealTeamChatMessageDTO;
-      messageId?: string;
       summary?: {
         progressBoardBucket?: string;
         progressCurrentStepTitle?: string | null;
@@ -724,10 +725,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
         email: string | null;
         image: string | null;
       }>;
-      clientMessageId?: string;
-      mentionedUserIds?: string[];
-      likes?: { userId: string; userName: string | null }[];
-      requiresRefetch?: boolean;
       reserveId?: string | null;
       invoiceId?: string | null;
       goodsLoadingDate?: string | null;
@@ -735,31 +732,10 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       factoryReadyDateAcknowledgedAt?: string | null;
       deal?: Partial<OpportunityWithRelations>;
     }) => {
-      console.log(`[PANEL-PUSHER] Received event: action="${data?.action}" dealId="${data?.dealId}" (current deal.id="${deal.id}")`);
       if (data?.dealId === deal.id) {
         if (data?.action?.startsWith('ACTIVITY_')) {
           loadActivityLogs(pages => applyActivityEvent(pages, data as ActivityUpdateEvent), { revalidate: false });
           void mutate(['opportunity-shared-media', deal.id]);
-        } else if (data?.action?.startsWith('TEAM_CHAT_')) {
-          if (data.requiresRefetch) {
-            void mutate(['deal-team-chat', deal.id]);
-          } else {
-            void mutate(
-              ['deal-team-chat', deal.id],
-              (current: { data: DealTeamChatMessageDTO[]; nextCursor?: string } | undefined) =>
-                applyTeamChatEvent(current, {
-                  action: data.action,
-                  message: data.message,
-                  messageId: data.messageId,
-                  clientMessageId: data.clientMessageId,
-                  likes: data.likes,
-                }),
-              { revalidate: false }
-            );
-          }
-          if (data.message?.content?.includes('[ATTACHMENT:') || data.message?.content?.includes('http')) {
-            void mutate(['opportunity-shared-media', deal.id]);
-          }
         } else if (data?.action === 'PROGRESS_UPDATED') {
           if (data.progressFlow?.status) {
             setLocalFlowStatus(data.progressFlow.status);
@@ -778,138 +754,30 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
             });
           }
           void mutate(['deal-progress-flow', deal.id]);
+          void mutate(['deal-progress-flow-logs', deal.id]);
           if (data.summary) {
             void mutate(
               (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
               (deals: OpportunityWithRelations[] | undefined) =>
-                deals?.map((d) =>
-                  d.id === deal.id
-                    ? {
-                        ...d,
-                        progressBoardBucket: data.summary?.progressBoardBucket ?? d.progressBoardBucket,
-                        progressCurrentStepTitle: data.summary?.progressCurrentStepTitle ?? d.progressCurrentStepTitle,
-                        progressCompletedSteps: data.summary?.progressCompletedSteps ?? d.progressCompletedSteps,
-                        progressTotalSteps: data.summary?.progressTotalSteps ?? d.progressTotalSteps,
-                        progressSlaDueAt: data.summary?.progressSlaDueAt
-                          ? new Date(data.summary.progressSlaDueAt)
-                          : null,
-                        ...(data.progressFlow
-                          ? {
-                              progressFlow: {
-                                id: data.progressFlow.id,
-                                status: data.progressFlow.status || 'ACTIVE',
-                                steps: data.progressFlow.steps.map((s) => ({
-                                  ...s,
-                                  status: s.status as "LOCKED" | "ACTIVE" | "PENDING" | "COMPLETED" | "SKIPPED",
-                                  slaDueAt: s.slaDueAt ? new Date(s.slaDueAt) : null,
-                                  completedAt: s.completedAt ? new Date(s.completedAt) : null,
-                                  dataJson: (s.dataJson ?? null) as never,
-                                })),
-                              },
-                            }
-                          : {}),
-                        ...(data.reserveId !== undefined ? { reserveId: data.reserveId } : {}),
-                        ...(data.invoiceId !== undefined ? { invoiceId: data.invoiceId } : {}),
-                        ...(data.goodsLoadingDate !== undefined
-                          ? {
-                              goodsLoadingDate: data.goodsLoadingDate
-                                ? new Date(data.goodsLoadingDate)
-                                : null,
-                            }
-                          : {}),
-                        ...(data.factoryConfirmedReadyDate !== undefined
-                          ? {
-                              factoryConfirmedReadyDate: data.factoryConfirmedReadyDate
-                                ? new Date(data.factoryConfirmedReadyDate)
-                                : null,
-                            }
-                          : {}),
-                        ...(data.factoryReadyDateAcknowledgedAt !== undefined
-                          ? {
-                              factoryReadyDateAcknowledgedAt: data.factoryReadyDateAcknowledgedAt
-                                ? new Date(data.factoryReadyDateAcknowledgedAt)
-                                : null,
-                            }
-                          : {}),
-                      }
-                    : d
-                ),
+                deals?.map((d) => (d.id === deal.id ? patchDealFromProgressUpdateEvent(d, data) : d)),
               { revalidate: false }
             );
           }
-        } else if (data?.action === 'DEAL_SUMMARY_UPDATED') {
-          void mutate(['deal-summary-on-demand', deal.id]);
         } else if (data?.action === 'AI_ACTION_PLAN_UPDATED') {
           if (data?.hasPendingAiPlan === true) {
             void mutateAiOverview();
           }
+        } else if (data?.action === 'EXTERNAL_CHAT_UPDATED') {
+          void mutate((key) => Array.isArray(key) && (key[0] === 'account-chat-inbox' || key[0] === 'deal-channel-summary'));
         } else if (data?.action === 'MEMBERS_ADDED' || data?.action === 'MEMBER_ADDED' || data?.action === 'MEMBER_REMOVED') {
           applyPusherMemberEvent(data);
         } else if (data?.action === 'OPPORTUNITY_UPDATED') {
-          void mutate(
-            ['deal-summary-on-demand', deal.id],
-            (current: { success?: boolean; data?: unknown; isOutdated?: boolean } | undefined) => {
-              if (!current?.data) return current;
-              return { ...current, isOutdated: true };
-            },
-            { revalidate: false }
-          );
           if (data.deal) {
             const incomingDeal = data.deal;
             void mutate(
               ['deal-progress-flow', deal.id],
-              (current: Awaited<ReturnType<typeof getDealProgressFlow>> | undefined) => {
-                if (!current) return current;
-                const nextReserveId =
-                  incomingDeal.reserveId !== undefined
-                    ? (incomingDeal.reserveId ?? null)
-                    : current.opportunityReserveId;
-                const nextInvoiceId =
-                  incomingDeal.invoiceId !== undefined
-                    ? (incomingDeal.invoiceId ?? null)
-                    : current.opportunityInvoiceId;
-                const nextLoadingIso =
-                  incomingDeal.goodsLoadingDate !== undefined
-                    ? incomingDeal.goodsLoadingDate
-                      ? new Date(incomingDeal.goodsLoadingDate).toISOString()
-                      : null
-                    : current.flow?.goodsLoadingDate ?? null;
-                const nextReadyIso =
-                  incomingDeal.goodsReadyDate !== undefined
-                    ? incomingDeal.goodsReadyDate
-                      ? new Date(incomingDeal.goodsReadyDate).toISOString()
-                      : null
-                    : current.flow?.goodsReadyDate ?? null;
-                return {
-                  ...current,
-                  opportunityReserveId: nextReserveId,
-                  opportunityInvoiceId: nextInvoiceId,
-                  flow: current.flow
-                    ? {
-                        ...current.flow,
-                        opportunityReserveId: nextReserveId,
-                        opportunityInvoiceId: nextInvoiceId,
-                        goodsReadyDate: nextReadyIso,
-                        goodsLoadingDate: nextLoadingIso,
-                        steps:
-                          current.flow.status === 'ACTIVE'
-                            ? current.flow.steps.map((step) =>
-                                step.config.kind === 'RESERVE_BOOKING'
-                                  ? {
-                                      ...step,
-                                      data: {
-                                        ...step.data,
-                                        reserveId: nextReserveId,
-                                        invoiceId: nextInvoiceId,
-                                      },
-                                    }
-                                  : step
-                              )
-                            : current.flow.steps,
-                      }
-                    : null,
-                };
-              },
+              (current: DealProgressResponse | undefined) =>
+                patchProgressFlowFromOpportunityUpdate(current, incomingDeal),
               { revalidate: false }
             );
           }
@@ -926,7 +794,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     window.addEventListener(PIPELINE_REALTIME_BRIDGE_EVENT, handleBridgeEvent);
 
     return () => {
-      channel.unbind('pusher:subscription_succeeded', onSubSucceeded);
       channel.unbind('pusher:subscription_error', onSubError);
       channel.unbind('pipeline-updated', handleUpdate);
       window.removeEventListener(PIPELINE_REALTIME_BRIDGE_EVENT, handleBridgeEvent);
@@ -1013,7 +880,24 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   const [mounted, setMounted] = useState(false);
 
   const [showTransferDrawer, setShowTransferDrawer] = useState(false);
-  const [showInviteDrawer, setShowInviteDrawer] = useState(false);
+  const [showMembersDrawer, setShowMembersDrawer] = useState(false);
+  const [openedSubDrawers, setOpenedSubDrawers] = useState<{
+    actions?: boolean;
+    startFlow?: boolean;
+    members?: boolean;
+    transfer?: boolean;
+  }>({});
+  const markSubDrawerOpened = useCallback((key: 'actions' | 'startFlow' | 'members' | 'transfer') => {
+    setOpenedSubDrawers((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+  }, []);
+  const totalMemberCount = useMemo(() => {
+    const ids = new Set<string>();
+    if (deal.ownerId) ids.add(deal.ownerId);
+    for (const tm of localTeamMembers || []) {
+      if (tm?.id) ids.add(tm.id);
+    }
+    return ids.size;
+  }, [deal.ownerId, localTeamMembers]);
 
   useEffect(() => {
     const timeout = setTimeout(() => setMounted(true), 0);
@@ -1051,6 +935,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     const handleKeyDown = (e: KeyboardEvent) => {
       // 1. ESCAPE key: close panel or sub-modals
       if (e.key === 'Escape') {
+        if (document.querySelector('[data-deal-slide-open="true"]')) return;
         e.preventDefault();
         if (previewLightbox) {
           setPreviewLightbox(null);
@@ -1060,8 +945,8 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           setIsActionsDrawerOpen(false);
           return;
         }
-        if (showInviteDrawer) {
-          setShowInviteDrawer(false);
+        if (showMembersDrawer) {
+          setShowMembersDrawer(false);
           return;
         }
         if (showTransferDrawer) {
@@ -1104,12 +989,16 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           return;
         }
 
-        // Sub-tabs for Activity/System
-        const isActivityGroup = activeTab === 'activity' || activeTab === 'system';
-        if (isActivityGroup) {
+        // Sub-tabs for Activity workspace (only connected channels + Activity & System)
+        const activitySubTabs = buildActivityWorkspaceSubTabs({
+          canShowInboxSubTabs,
+          hasPendingAiPlan: Boolean(deal.hasPendingAiPlan),
+          channelSummary,
+          activeTab,
+        }).map((t) => t.id as TabType);
+        if (activitySubTabs.includes(activeTab)) {
           e.preventDefault();
           if (isInputFocused) target?.blur();
-          const activitySubTabs: TabType[] = ['activity', 'system'];
           const currentIdx = activitySubTabs.indexOf(activeTab);
           const nextIdx = e.shiftKey
             ? (currentIdx - 1 + activitySubTabs.length) % activitySubTabs.length
@@ -1130,19 +1019,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           setSharedMediaSubTab(mediaTabs[nextIdx]);
           return;
         }
-
-        // Sub-tabs for AI Agent / Summary
-        if (activeTab === 'summary') {
-          e.preventDefault();
-          if (isInputFocused) target?.blur();
-          const summaryTabs: ('summary' | 'memory' | 'prompt')[] = isAdmin
-            ? ['summary', 'memory', 'prompt']
-            : ['summary', 'memory'];
-          const currentIdx = summaryTabs.indexOf(summaryViewMode);
-          const nextIdx = (currentIdx + 1) % summaryTabs.length;
-          setSummaryViewMode(summaryTabs[nextIdx]);
-          return;
-        }
       }
 
       // 4. ARROW UP / ARROW DOWN: Switch Tab Sidebar menu
@@ -1155,8 +1031,11 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
         const sidebarTabs: TabType[] = rightMenus.map(m => m.key.split('.').pop() as TabType);
         if (sidebarTabs.length === 0) return;
 
-        // Current tab in sidebar (if system, mapped to activity in sidebar)
-        const currentSidebarTab = activeTab === 'system' ? 'activity' : activeTab;
+        // Current tab in sidebar (gmail/whatsapp/line/system all belong to the Activity workspace)
+        const currentSidebarTab =
+          activeTab === 'system' || activeTab === 'gmail' || activeTab === 'whatsapp' || activeTab === 'line'
+            ? 'activity'
+            : activeTab;
         const currentIdx = sidebarTabs.indexOf(currentSidebarTab);
 
         const nextIdx = e.key === 'ArrowDown'
@@ -1176,14 +1055,15 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     activeTab,
     rightMenus,
     sharedMediaSubTab,
-    summaryViewMode,
-    isAdmin,
     previewLightbox,
     isActionsDrawerOpen,
-    showInviteDrawer,
+    showMembersDrawer,
     showTransferDrawer,
     onClose,
     preloadDealTab,
+    canShowInboxSubTabs,
+    channelSummary,
+    deal.hasPendingAiPlan,
   ]);
 
   if (!isOpen && !mounted) return null;
@@ -1229,35 +1109,35 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
         }
         className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[600px] md:max-w-[calc(100vw-32px)] z-[101] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${internalIsOpen && !isDismissed ? "opacity-100 translate-y-0 md:translate-x-0 scale-100" : "opacity-0 translate-y-4 md:translate-y-0 md:translate-x-8 scale-[0.97] pointer-events-none"}`}
       >
-        <div className="flex flex-col w-full h-full rounded-none md:rounded-2xl overflow-hidden border-0 md:border border-[#3A3B3C]">
+        <div id="deal-panel-slide-host" className="relative flex flex-col w-full h-full rounded-none md:rounded-2xl overflow-hidden border-0 md:border border-[#3A3B3C]">
           {/* Top Row: Tab Sidebar + Main Panel Content */}
           <div className="flex flex-col md:flex-row w-full flex-1 min-h-0 overflow-hidden">
             {/* Tab Sidebar (desktop only) */}
             <div className="hidden md:flex w-16 bg-[#252728] border-r border-[#1C1C1D] flex-col items-center py-3 gap-3 z-10 shrink-0 overflow-y-auto hide-scrollbar">
           {rightMenus.map(menu => {
             const tabId = menu.key.split('.').pop() as TabType;
-            const isNotes = tabId === 'notes' || menu.key === 'pipeline.notes';
-            const Icon = tabId === 'summary' || menu.key === 'pipeline.summary' 
-              ? Bot 
-              : isNotes
-              ? ListTodo
-              : (menu.iconName ? IconMap[menu.iconName] || MessageSquare : MessageSquare);
-            const label = isNotes ? 'To-Do' : menu.label;
+            const iconName = tabId === 'progress' ? 'GitBranch' : menu.iconName;
+            const Icon = iconName ? IconMap[iconName] || MessageSquare : MessageSquare;
+            const isActivityRailActive =
+              tabId === 'activity' &&
+              (activeTab === 'activity' || activeTab === 'gmail' || activeTab === 'whatsapp' || activeTab === 'line' || activeTab === 'system');
+            const isRailActive = activeTab === tabId || isActivityRailActive;
             return (
               <button
                 key={menu.key}
-                onMouseEnter={() => preloadDealTab(tabId)}
+                onMouseEnter={() => schedulePreloadDealTab(tabId)}
+                onMouseLeave={cancelPreloadDealTab}
                 onFocus={() => preloadDealTab(tabId)}
                 onClick={() => setActiveTab(tabId)}
-                title={label}
+                title={menu.label}
                 className={`
                   flex h-10 w-10 items-center justify-center rounded-full transition-all duration-200
-                  ${activeTab === tabId || (activeTab === 'system' && tabId === 'activity')
+                  ${isRailActive
                     ? "bg-[#C7F33C] text-black "
                     : "text-slate-400 hover:bg-[#C7F33C] hover:text-[#111111]"}
                 `}
               >
-                <Icon className="h-5 w-5" strokeWidth={activeTab === tabId || (activeTab === 'system' && tabId === 'activity') ? 2.5 : 2} />
+                <Icon className="h-5 w-5" strokeWidth={isRailActive ? 2.5 : 2} />
               </button>
             )
           })}
@@ -1274,6 +1154,10 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
             companyName={deal.company?.name}
             companyDisplayName={deal.company?.displayName}
             hasActions={hasCardActions}
+            canToggleAi={canManageChannels}
+            aiEnabled={localAiEnabled}
+            isTogglingAi={isTogglingAi}
+            onToggleAi={() => void handleToggleAiEnabled()}
             showProductionFlowButton={canManageProductionFlow || (dealType === 'SALES_DEAL' && isProductionFlowActive)}
             isProductionFlowActive={isProductionFlowActive}
             onProductionFlowClick={() => {
@@ -1281,12 +1165,24 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                 setProgressSubTab('progress');
                 setActiveTab('progress');
               } else {
-                void preload('all-users', getAllUsers);
+                void preload('all-users', fetchCrmUsersDirectory);
+                markSubDrawerOpened('startFlow');
                 setIsStartFlowDrawerOpen(true);
               }
             }}
+            memberCount={totalMemberCount}
+            onPreloadMembers={() => {
+              void loadDealMembersDrawer();
+              void preload('all-users', fetchCrmUsersDirectory).catch(() => {});
+            }}
+            onOpenMembers={() => {
+              void preload('all-users', fetchCrmUsersDirectory).catch(() => {});
+              markSubDrawerOpened('members');
+              setShowMembersDrawer(true);
+            }}
             onOpenActions={() => {
-              preloadDealTab('notes');
+              setActionsDrawerInitialTab('deal');
+              markSubDrawerOpened('actions');
               setIsActionsDrawerOpen(true);
             }}
             onClose={onClose}
@@ -1295,41 +1191,39 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           {/* Sub Bar (Tab-specific navigation & actions) */}
           {(() => {
             if (activeTab === 'activity' || activeTab === 'system') {
-              const subTabs: SubBarTab[] = [
-                {
-                  id: 'activity',
-                  label: 'Activity',
-                  badge: deal.hasPendingAiPlan ? (
-                    <span className="ml-1.5 w-2 h-2 rounded-full bg-rose-500 animate-pulse inline-block" />
-                  ) : undefined,
-                },
-                { id: 'system', label: 'System' },
-              ];
-
+              const activityWorkspaceSubTabs = buildActivityWorkspaceSubTabs({
+                canShowInboxSubTabs,
+                hasPendingAiPlan: Boolean(deal.hasPendingAiPlan),
+                channelSummary,
+                activeTab,
+              });
               const actions: SubBarActionItem[] = [];
               if (canDecideAiPlan) {
                 actions.push({
                   id: 'ai-agent-plan',
                   label: isGeneratingAiPlan ? 'Updating AI Overview...' : 'AI Overview',
-                  icon: Bot,
+                  icon: GeminiIcon,
                   loading: isGeneratingAiPlan,
                   disabled: isGeneratingAiPlan,
                   onClick: () => void handlePrepareAiPlanFromContext(),
                 });
               }
-              actions.push({
-                id: 'ai-agent-channels',
-                label: 'ช่องทาง AI & Brief',
-                icon: Link2,
-                onClick: () => {
-                  setSummaryViewMode('summary');
-                  setActiveTab('summary');
-                },
-              });
+              if (canManageAiMemory || canManageChannels) {
+                actions.push({
+                  id: 'ai-agent-memory',
+                  label: 'AI & Channels',
+                  icon: GeminiIcon,
+                  onClick: () => {
+                    setActionsDrawerInitialTab('ai');
+                    markSubDrawerOpened('actions');
+                    setIsActionsDrawerOpen(true);
+                  },
+                });
+              }
 
               return (
                 <EditDealSubBar
-                  tabs={subTabs}
+                  tabs={activityWorkspaceSubTabs}
                   activeTab={activeTab}
                   onTabChange={(tabId) => setActiveTab(tabId as TabType)}
                   actions={actions.length > 0 ? actions : undefined}
@@ -1341,39 +1235,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                     onChange: setActivitySearchQuery,
                     onClear: () => setActivitySearchQuery(''),
                   }}
-                />
-              );
-            }
-
-            if (activeTab === 'collaborate') {
-              const collaborateActions: SubBarActionItem[] = [];
-              if (canInvite) {
-                collaborateActions.push({
-                  id: 'add',
-                  label: 'Add',
-                  icon: UserPlus,
-                  onClick: () => {
-                    setShowInviteDrawer(true);
-                    setShowTransferDrawer(false);
-                  },
-                });
-              }
-              if (isOwner || isAdmin) {
-                collaborateActions.push({
-                  id: 'transfer',
-                  label: 'Transfer',
-                  icon: ArrowRightLeft,
-                  onClick: () => {
-                    setShowTransferDrawer(true);
-                    setShowInviteDrawer(false);
-                  },
-                });
-              }
-
-              return (
-                <EditDealSubBar
-                  leftContent={<div />}
-                  actions={collaborateActions.length > 0 ? collaborateActions : undefined}
                 />
               );
             }
@@ -1398,18 +1259,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                       },
                     }
                   ]}
-                />
-              );
-            }
-
-            if (activeTab === 'cardInfo') {
-              return (
-                <EditDealSubBar
-                  leftContent={
-                    <span className="text-xs font-semibold text-slate-200 px-1">
-                      Card Info (Read-Only)
-                    </span>
-                  }
                 />
               );
             }
@@ -1445,137 +1294,16 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               );
             }
 
-            if (activeTab === 'teamChat') {
-              return (
-                <EditDealSubBar
-                  leftContent={
-                    <span className="text-xs font-semibold text-slate-200 px-1">
-                      Team Chat
-                    </span>
-                  }
-                  search={{
-                    isActive: isSearchingTeamChat,
-                    query: teamChatSearchQuery,
-                    placeholder: 'Search team chat...',
-                    onToggle: () => setIsSearchingTeamChat((prev) => !prev),
-                    onChange: setTeamChatSearchQuery,
-                    onClear: () => setTeamChatSearchQuery(''),
-                  }}
-                />
-              );
-            }
-
-            if (activeTab === 'notes') {
-              return (
-                <EditDealSubBar
-                  tabs={[
-                    { id: 'todo', label: 'To-Do' },
-                    { id: 'completed', label: 'Completed' },
-                  ]}
-                  activeTab={notesSubTab}
-                  onTabChange={(tabId) => setNotesSubTab(tabId as 'todo' | 'completed')}
-                  search={{
-                    isActive: isSearchingNotes,
-                    query: noteSearchQuery,
-                    placeholder: notesSubTab === 'todo' ? 'Search to-do...' : 'Search completed...',
-                    onToggle: () => setIsSearchingNotes((prev) => !prev),
-                    onChange: setNoteSearchQuery,
-                    onClear: () => setNoteSearchQuery(''),
-                  }}
-                />
-              );
-            }
-
             if (activeTab === 'sharedMedia') {
               return (
                 <EditDealSubBar
                   tabs={[
-                    { id: 'images', label: 'Photos', icon: ImageIcon },
-                    { id: 'links', label: 'Links', icon: Link2 },
-                    { id: 'files', label: 'Files', icon: FileText },
+                    { id: 'images', label: 'Photos' },
+                    { id: 'links', label: 'Links' },
+                    { id: 'files', label: 'Files' },
                   ]}
                   activeTab={sharedMediaSubTab}
                   onTabChange={(tabId) => setSharedMediaSubTab(tabId as "images" | "links" | "files")}
-                />
-              );
-            }
-
-            if (activeTab === 'quotation') {
-              return (
-                <EditDealSubBar
-                  tabs={[
-                    { id: 'builder', label: 'Builder' },
-                    { id: 'history', label: 'History' },
-                  ]}
-                  activeTab={showQuotationMemory ? '' : quotationSubTab}
-                  onTabChange={(tabId) => {
-                    setShowQuotationMemory(false);
-                    setQuotationSubTab(tabId as 'builder' | 'history');
-                  }}
-                  customActionSlot={
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setShowQuotationMemory((prev) => !prev)}
-                        className={`h-7 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                          showQuotationMemory
-                            ? 'bg-[#C7F33C] text-black'
-                            : 'bg-[#1C1C1D] text-slate-300 hover:text-white hover:bg-[#3A3B3C]'
-                        }`}
-                        title="Manage AI Product Memory & Nicknames"
-                      >
-                        <Brain className="w-3.5 h-3.5" />
-                        {quotationMemoryCount > 0 && (
-                          <span className="text-[10px] tabular-nums">{quotationMemoryCount}</span>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setQuotationOpenBlankTick((n) => n + 1)}
-                        className="h-7 px-2.5 rounded-lg bg-[#1C1C1D] hover:bg-[#3A3B3C] text-[11px] font-semibold text-slate-200 hover:text-[#C7F33C] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                        title="Open blank Quotation Builder"
-                      >
-                        <FileText className="w-3 h-3" />
-                        <span>Open Builder</span>
-                      </button>
-                    </div>
-                  }
-                />
-              );
-            }
-
-            if (activeTab === 'summary') {
-              const summaryActions: SubBarActionItem[] = [
-                {
-                  id: 'copy',
-                  label: isCopiedSummary ? 'Copied' : 'Copy',
-                  icon: isCopiedSummary ? Check : Copy,
-                  onClick: handleCopySummary,
-                },
-                {
-                  id: 'resummarize',
-                  label: isGeneratingSummary ? 'Re-summarizing...' : 'Re-Summarize',
-                  icon: RefreshCw,
-                  loading: isGeneratingSummary,
-                  disabled: isGeneratingSummary,
-                  onClick: handleGenerateSummary,
-                },
-              ];
-
-              const summaryTabs: SubBarTab[] = [
-                { id: 'summary', label: 'Brief' },
-                { id: 'memory', label: 'Memory' },
-              ];
-              if (isAdmin) {
-                summaryTabs.push({ id: 'prompt', label: 'Prompt' });
-              }
-
-              return (
-                <EditDealSubBar
-                  tabs={summaryTabs}
-                  activeTab={summaryViewMode}
-                  onTabChange={(tabId) => setSummaryViewMode(tabId as 'summary' | 'memory' | 'prompt')}
-                  actions={summaryViewMode === 'summary' ? summaryActions : undefined}
                 />
               );
             }
@@ -1593,7 +1321,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               isLoadingMore={isLoadingMore}
               lastLogElementRef={lastLogElementRef}
               rawLocalActivityPages={rawLocalActivityPages}
-              mutateDealSummary={mutateDealSummary}
               aiOverview={aiOverview}
               isLoadingAiOverview={shouldLoadAiOverview && isLoadingAiOverview}
               canDecideAiPlan={canDecideAiPlan}
@@ -1602,31 +1329,51 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               onOverviewUpdated={(next) => {
                 void mutateAiOverview({ success: true, data: next }, false);
               }}
+              onOpenAdvisor={openAiAdvisor}
+              advisorTurnCount={advisorTurns.length}
+              onSelectSource={(src) => {
+                if (!canShowInboxSubTabs) return;
+                if (src === 'EMAIL') setActiveTab('gmail');
+                else if (src === 'WHATSAPP') setActiveTab('whatsapp');
+                else if (src === 'LINE') setActiveTab('line');
+              }}
               onAdvisorActionExecuted={handleAdvisorActionExecuted}
-              setActiveTab={setActiveTab}
               session={session}
               activitySearchQuery={activitySearchQuery}
               canEditDueDate={canEditDueDate}
               onOpenPreview={handleOpenPreview}
-              onShowRewriteModal={() => setShowRewriteModal(true)}
               toast={toast}
             />
-          ) : activeTab === 'quotation' ? (
-            <DealQuotationTab
+          ) : activeTab === 'gmail' || activeTab === 'whatsapp' || activeTab === 'line' ? (
+            <DealInboxTab
               deal={deal}
-              subTab={quotationSubTab}
-              showMemory={showQuotationMemory}
-              openBlankBuilderTick={quotationOpenBlankTick}
+              channel={activeTab}
               isOpen={isOpen}
-              onMemoryCountChange={setQuotationMemoryCount}
-            />
-          ) : activeTab === 'teamChat' ? (
-            <DealTeamChatTab
-              deal={deal}
-              session={session}
-              searchQuery={teamChatSearchQuery}
-              onOpenPreview={handleOpenPreview}
+              canManageMailboxes={isAdmin || userRole === "MANAGEMENT"}
+              subBarTabs={buildActivityWorkspaceSubTabs({ canShowInboxSubTabs, hasPendingAiPlan: Boolean(deal.hasPendingAiPlan), channelSummary, activeTab })}
+              activeSubBarTab={activeTab}
+              onSubBarTabChange={(tabId) => setActiveTab(tabId as TabType)}
+              aiOverview={aiOverview}
+              isLoadingAiOverview={shouldLoadAiOverview && isLoadingAiOverview}
+              canDecideAiPlan={canDecideAiPlan}
+              advisorTurnCount={advisorTurns.length}
+              onOpenAdvisor={openAiAdvisor}
+              onRefreshAiOverview={handleRefreshAiOverview}
+              onMarkAiHandled={handleMarkAiHandled}
+              onOverviewUpdated={(next) => void mutateAiOverview({ success: true, data: next }, false)}
+              onSelectSource={(src) => {
+                if (src === 'EMAIL') setActiveTab('gmail');
+                else if (src === 'WHATSAPP') setActiveTab('whatsapp');
+                else if (src === 'LINE') setActiveTab('line');
+              }}
+              onHelpMeReplyGmail={canDecideAiPlan ? (ctx) => openAiAdvisor(buildGmailHelpMeReplyLaunch(ctx, topic)) : undefined}
+              onHelpMeReplyChat={canDecideAiPlan ? (ctx) => openAiAdvisor(buildChatHelpMeReplyLaunch(ctx, topic)) : undefined}
               toast={toast}
+            />
+          ) : activeTab === 'cardInfo' && canUseAccountTab ? (
+            <AccountUnifiedTab
+              companyId={deal.company?.id ?? null}
+              currentDealId={deal.id}
             />
           ) : activeTab === 'progress' && progressSubTab === 'progress' ? (
             <DealProgressTab
@@ -1635,7 +1382,8 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                 canUseSalesDeal || isAdmin ? () => setActiveTab('information') : undefined
               }
               onOpenStartFlowDrawer={() => {
-                void preload('all-users', getAllUsers);
+                void preload('all-users', fetchCrmUsersDirectory);
+                markSubDrawerOpened('startFlow');
                 setIsStartFlowDrawerOpen(true);
               }}
               onFlowStatusChange={(status) => setLocalFlowStatus(status)}
@@ -1644,41 +1392,11 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           ) : (
             <div className="flex-1 overflow-y-auto overflow-x-hidden p-2 flex flex-col gap-8 custom-scrollbar">
 
-              {activeTab === 'cardInfo' && (
-                <DealCardInfoTab deal={deal} />
-              )}
-
               {activeTab === 'progress' && progressSubTab === 'system' && (
                 <DealProgressSystemTab
                   dealId={deal.id}
                   searchQuery={progressSystemSearchQuery}
                   isAdmin={isAdmin}
-                  toast={toast}
-                />
-              )}
-
-              {activeTab === 'summary' && (
-                <DealSummaryTab
-                  dealId={deal.id}
-                  companyId={deal.company?.id ?? null}
-                  companyName={deal.company?.displayName || deal.company?.name || null}
-                  summaryViewMode={summaryViewMode}
-                  dealSummaryResponse={dealSummaryResponse}
-                  isLoadingDealSummary={isLoadingDealSummary}
-                  isGeneratingSummary={isGeneratingSummary}
-                  isGeneratingAiPlan={isGeneratingAiPlan}
-                  summaryError={summaryError}
-                  isAdmin={isAdmin}
-                  canManageChannels={Boolean(
-                    isAdmin ||
-                      userRole === 'MANAGEMENT' ||
-                      deal.ownerId === session?.user?.id ||
-                      isAiVirtualOwner
-                  )}
-                  canManageAiMemory={canManageAiMemory}
-                  canDecideAiPlan={canDecideAiPlan}
-                  onGenerateSummary={handleGenerateSummary}
-                  onPrepareActionPlan={handlePrepareAiPlanFromContext}
                   toast={toast}
                 />
               )}
@@ -1694,31 +1412,13 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                 />
               )}
 
-            {activeTab === 'collaborate' && (
-              <DealCollaborateTab
-                deal={deal}
-                teamMembers={localTeamMembers}
-                isOwner={isOwner}
-                isAdmin={isAdmin}
-                hasActiveProgressFlow={isProductionFlowActive}
-                currentUserId={session?.user?.id}
-                currentUserEmail={session?.user?.email}
-                isRemovingId={isRemovingId}
-                onRemoveMember={handleRemoveMember}
-              />
-            )}
-
             {activeTab === 'information' && (
               <CustomerTab
-                ref={customerTabRef}
+                saveHandleRef={customerTabRef}
                 deal={deal}
                 onClose={onClose}
                 canEditDealDates={isOwner || isAdmin || userRole === "MANAGEMENT"}
               />
-            )}
-
-            {activeTab === 'notes' && (
-              <NotesTab deal={deal} searchQuery={noteSearchQuery} subTab={notesSubTab} />
             )}
 
             {['sharedMedia'].includes(activeTab) && (
@@ -1739,21 +1439,17 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           {/* Activity Tab Bottom Dock (Full width across bottom of panel) */}
           <div id="deal-panel-activity-dock" className="w-full shrink-0 z-10 empty:hidden" />
 
-          {/* Team Chat Tab Bottom Dock (Full width across bottom of panel) */}
-          <div id="deal-panel-teamchat-dock" className="w-full shrink-0 z-10 empty:hidden" />
-
-          {/* Notes Tab Bottom Dock (Full width across bottom of panel) */}
-          <div id="deal-panel-notes-dock" className="w-full shrink-0 z-10 empty:hidden" />
-
           {/* Mobile Bottom Tab Bar (Icons only - no text) */}
           {rightMenus.length > 0 && (
             <div className="flex md:hidden w-full h-12 border-t border-[#1C1C1D] bg-[#252728] items-center justify-around p-3 shrink-0 z-10">
               {rightMenus.map(menu => {
                 const tabId = menu.key.split('.').pop() as TabType;
-                const Icon = tabId === 'summary' || menu.key === 'pipeline.summary' 
-                  ? Bot 
-                  : (menu.iconName ? IconMap[menu.iconName] || MessageSquare : MessageSquare);
-                const isActive = activeTab === tabId || (activeTab === 'system' && tabId === 'activity');
+                const iconName = tabId === 'progress' ? 'GitBranch' : menu.iconName;
+                const Icon = iconName ? IconMap[iconName] || MessageSquare : MessageSquare;
+                const isActive =
+                  activeTab === tabId ||
+                  (tabId === 'activity' &&
+                    (activeTab === 'system' || activeTab === 'gmail' || activeTab === 'whatsapp' || activeTab === 'line'));
                 return (
                   <button
                     key={menu.key}
@@ -1781,218 +1477,174 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
 
 
 
-      {/* Lightbox Overlay */}
-      <DealImageLightbox
-        lightbox={previewLightbox}
-        onClose={() => setPreviewLightbox(null)}
-        onNavigate={(idx) => setPreviewLightbox(prev => prev ? { ...prev, currentIndex: idx } : null)}
-      />
+      {/* Slide-in Omnichannel AI Advisor (shared across Activity / Gmail / WhatsApp / LINE) */}
+      {hasOpenedAdvisor && (
+        <DealAiAdvisorDrawer
+          isOpen={isAdvisorOpen}
+          onClose={() => setIsAdvisorOpen(false)}
+          dealId={deal.id}
+          dealTopic={topic}
+          companyId={deal.company?.id ?? null}
+          companyName={deal.company?.displayName || deal.company?.name || null}
+          overview={aiOverview}
+          canDecide={canDecideAiPlan}
+          hasPendingAiPlan={Boolean(deal.hasPendingAiPlan)}
+          isEmptyNewCard={localActivityLogs.length === 0 && (aiOverview?.sourcePreviews.length ?? 0) === 0 && !deal.hasPendingAiPlan}
+          turns={advisorTurns}
+          setTurns={setAdvisorTurns}
+          launchRequest={advisorLaunch}
+          onLaunchHandled={() => setAdvisorLaunch(null)}
+          onRefreshOverview={handleRefreshAiOverview}
+          onOverviewUpdated={(next) => void mutateAiOverview({ success: true, data: next }, false)}
+          onActionExecuted={handleAdvisorActionExecuted}
+          toast={(opts) => toast({ title: opts.title, description: opts.description || '', type: opts.type || 'info' })}
+        />
+      )}
 
-      {/* Standard Deal Actions Drawer (Won, Lost, Convert, Delete) */}
-      <DealActionsDrawer
-        isOpen={isActionsDrawerOpen && hasCardActions}
-        onClose={() => setIsActionsDrawerOpen(false)}
-        deal={deal}
-        canCloseDeal={canCloseDeal}
-        canConvert={canConvert}
-        canConvertToInternal={canConvertToInternal}
-        canDelete={canDelete}
-        onNavigateToInformation={() => setActiveTab('information')}
-        onNavigateToNotes={() => setActiveTab('notes')}
-        onDealClosed={(dealId, status) => {
-          setIsActionsDrawerOpen(false);
-          onDealClosed?.(dealId, status);
-          onClose();
-        }}
-        onDealConverted={(newType) => {
-          const targetType = (newType as OpportunityType) || (dealType === 'INTERNAL_TASK' ? OpportunityType.SALES_DEAL : OpportunityType.INTERNAL_TASK);
-          setDealType(targetType);
-          setIsActionsDrawerOpen(false);
-          if (targetType === OpportunityType.SALES_DEAL) {
-            setActiveTab('information');
-          } else {
-            setActiveTab('activity');
-          }
-        }}
-        onDealDeleted={(dealId) => {
-          setIsActionsDrawerOpen(false);
-          onDealClosed?.(dealId, "LOST");
-          onClose();
-        }}
-      />
+      {/* Lightbox Overlay (mounted strictly when previewing an image) */}
+      {previewLightbox && (
+        <DealImageLightbox
+          lightbox={previewLightbox}
+          onClose={() => setPreviewLightbox(null)}
+          onNavigate={(idx) => setPreviewLightbox(prev => prev ? { ...prev, currentIndex: idx } : null)}
+        />
+      )}
 
-      {/* Start Production Flow Drawer (requires >= 1 Factory & >= 1 Warehouse member) */}
-      <StartProductionFlowDrawer
-        isOpen={isStartFlowDrawerOpen}
-        onClose={() => setIsStartFlowDrawerOpen(false)}
-        dealTopic={topic}
-        currentOwnerId={deal.ownerId}
-        existingTeamMemberIds={localTeamMembers?.map((tm) => tm.id) || []}
-        isRestart={localFlowStatus === "CLOSED"}
-        isSubmitting={isStartingProductionFlow}
-        onConfirmStart={async (selectedNewUserIds: string[], drawerUsers: StartFlowUserItem[]) => {
-          setIsStartingProductionFlow(true);
-          try {
-            const res = await startDealProgressFlow(deal.id, {
-              memberUserIds: selectedNewUserIds,
-            });
-            setLocalFlowStatus("ACTIVE");
-            void mutate(
-              ['deal-progress-flow', deal.id],
-              (prev: Awaited<ReturnType<typeof getDealProgressFlow>> | undefined) =>
-                prev ? { ...prev, flow: res.flow } : prev,
-              { revalidate: true }
-            );
-            // Update local team members immediately with newly assigned Factory/Warehouse members
-            const userById = new Map(drawerUsers.map((u) => [u.id, u]));
-            const addedUsersList: TeamMemberItem[] = selectedNewUserIds
-              .map((uid) => userById.get(uid))
-              .filter((u): u is StartFlowUserItem => Boolean(u))
-              .map((u) => ({
-                id: u.id,
-                name: u.name,
-                email: u.email,
-                image: u.image,
-                role: u.role || 'GENERAL',
-                departments: (u.departments || []).map((d, idx) => ({
-                  id: d.id || `dept-${idx}`,
-                  name: d.name,
-                })),
-              }));
-            if (addedUsersList.length > 0) {
-              applyPusherMemberEvent({
-                action: 'MEMBERS_ADDED',
-                dealId: deal.id,
-                users: addedUsersList,
+      {/* Standard Deal Actions Drawer (lazily mounted on first open) */}
+      {(openedSubDrawers.actions || isActionsDrawerOpen) && hasCardActions && (
+        <DealActionsDrawer
+          isOpen={isActionsDrawerOpen && hasCardActions}
+          initialTab={actionsDrawerInitialTab}
+          onClose={() => setIsActionsDrawerOpen(false)}
+          deal={deal}
+          isAdmin={isAdmin}
+          canCloseDeal={canCloseDeal}
+          canConvert={canConvert}
+          canConvertToInternal={canConvertToInternal}
+          canDelete={canDelete}
+          canManageAiMemory={canManageAiMemory}
+          canManageChannels={canManageChannels}
+          canManageMailboxes={isAdmin || userRole === "MANAGEMENT"}
+          onNavigateToInformation={() => setActiveTab('information')}
+          onNavigateToAccount={canUseAccountTab ? () => setActiveTab('cardInfo') : undefined}
+          onDealClosed={(dealId, status) => { setIsActionsDrawerOpen(false); onDealClosed?.(dealId, status); onClose(); }}
+          onDealConverted={(newType) => {
+            const targetType = (newType as OpportunityType) || (dealType === 'INTERNAL_TASK' ? OpportunityType.SALES_DEAL : OpportunityType.INTERNAL_TASK);
+            setDealType(targetType);
+            setIsActionsDrawerOpen(false);
+            setActiveTab(targetType === OpportunityType.SALES_DEAL ? 'information' : 'activity');
+          }}
+          onDealDeleted={(dealId) => { setIsActionsDrawerOpen(false); onDealClosed?.(dealId, "LOST"); onClose(); }}
+        />
+      )}
+
+      {/* Start Production Flow Drawer (lazily mounted on first open) */}
+      {(openedSubDrawers.startFlow || isStartFlowDrawerOpen) && (
+        <StartProductionFlowDrawer
+          isOpen={isStartFlowDrawerOpen}
+          onClose={() => setIsStartFlowDrawerOpen(false)}
+          dealTopic={topic}
+          currentOwnerId={deal.ownerId}
+          existingTeamMemberIds={localTeamMembers?.map((tm) => tm.id) || []}
+          isRestart={localFlowStatus === "CLOSED"}
+          isSubmitting={isStartingProductionFlow}
+          onConfirmStart={async (selectedNewUserIds: string[], drawerUsers: StartFlowUserItem[]) => {
+            setIsStartingProductionFlow(true);
+            try {
+              const res = await startDealProgressFlow(deal.id, {
+                memberUserIds: selectedNewUserIds,
               });
+              setLocalFlowStatus("ACTIVE");
+              void mutate(
+                ['deal-progress-flow', deal.id],
+                (prev: DealProgressResponse | undefined) =>
+                  prev ? { ...prev, flow: res.flow } : prev,
+                { revalidate: true }
+              );
+              const addedUsersList: TeamMemberItem[] = mapSelectedDrawerUsersToTeamMembers(selectedNewUserIds, drawerUsers);
+              if (addedUsersList.length > 0) {
+                applyPusherMemberEvent({ action: 'MEMBERS_ADDED', dealId: deal.id, users: addedUsersList });
+              }
+              void mutate(
+                (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
+                (deals: OpportunityWithRelations[] | undefined) =>
+                  deals?.map((d) =>
+                    d.id === deal.id
+                      ? ({ ...d, ...buildStartedFlowOpportunityPatch(res) } as OpportunityWithRelations)
+                      : d
+                  ),
+                { revalidate: false }
+              );
+              setIsStartFlowDrawerOpen(false);
+              setProgressSubTab('progress');
+              setActiveTab('progress');
+              toast({
+                title: 'Production Flow Started',
+                description: `Started "${res.flow.templateName}" and assigned team members.`,
+                type: 'success',
+              });
+            } catch (err) {
+              toast({
+                title: 'Cannot start Production Flow',
+                description: err instanceof Error ? err.message : 'Please try again.',
+                type: 'error',
+              });
+            } finally {
+              setIsStartingProductionFlow(false);
             }
-            void mutate(
-              (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
-              (deals: OpportunityWithRelations[] | undefined) =>
-                deals?.map((d) =>
-                  d.id === deal.id
-                    ? {
-                        ...d,
-                        teamMembers: res.teamMembers,
-                        progressBoardBucket: res.summary.progressBoardBucket,
-                        progressCurrentStepTitle: res.summary.progressCurrentStepTitle,
-                        progressCompletedSteps: res.summary.progressCompletedSteps,
-                        progressTotalSteps: res.summary.progressTotalSteps,
-                        progressSlaDueAt: res.summary.progressSlaDueAt
-                          ? new Date(res.summary.progressSlaDueAt)
-                          : null,
-                        progressFlow: {
-                          id: res.flow.id,
-                          status: 'ACTIVE',
-                          steps: res.flow.steps.map((s) => ({
-                            order: s.order,
-                            code: s.code,
-                            title: s.title,
-                            status: s.status as "LOCKED" | "ACTIVE" | "PENDING" | "COMPLETED" | "SKIPPED",
-                            isOptional: s.isOptional,
-                            slaDueAt: s.slaDueAt ? new Date(s.slaDueAt) : null,
-                            completedAt: s.completedAt ? new Date(s.completedAt) : null,
-                            dataJson:
-                              s.code === "WAREHOUSE_PLAN"
-                                ? { codeName: s.data?.codeName ?? null }
-                                : null,
-                            ownerDepartment: s.ownerDepartmentId
-                              ? { id: s.ownerDepartmentId, name: s.ownerDepartmentName || '' }
-                              : null,
-                          })),
-                        },
-                      }
-                    : d
-                ),
-              { revalidate: false }
-            );
-            setIsStartFlowDrawerOpen(false);
-            setProgressSubTab('progress');
-            setActiveTab('progress');
-            toast({
-              title: 'Production Flow Started',
-              description: `Started "${res.flow.templateName}" and assigned team members.`,
-              type: 'success',
-            });
-          } catch (err) {
-            toast({
-              title: 'Cannot start Production Flow',
-              description: err instanceof Error ? err.message : 'Please try again.',
-              type: 'error',
-            });
-          } finally {
-            setIsStartingProductionFlow(false);
+          }}
+        />
+      )}
+
+      {/* Department-grouped Team Members Drawer (lazily mounted on first open) */}
+      {(openedSubDrawers.members || showMembersDrawer) && (
+        <DealMembersDrawer
+          isOpen={showMembersDrawer}
+          onClose={() => setShowMembersDrawer(false)}
+          dealTopic={topic}
+          owner={deal.owner}
+          ownerId={deal.ownerId}
+          teamMembers={localTeamMembers}
+          isOwner={isOwner}
+          isAdmin={isAdmin}
+          canInvite={canInvite}
+          hasActiveProgressFlow={isProductionFlowActive}
+          currentUserId={session?.user?.id}
+          currentUserEmail={session?.user?.email}
+          isAddingMembers={isAddingMembers}
+          isRemovingId={isRemovingId}
+          onAddMembers={async (selectedIds, drawerUsers) => {
+            await handleAddMembers(selectedIds, drawerUsers);
+          }}
+          onRemoveMember={handleRemoveMember}
+          onOpenTransfer={
+            isOwner || isAdmin
+              ? () => {
+                  markSubDrawerOpened('transfer');
+                  setShowTransferDrawer(true);
+                }
+              : undefined
           }
-        }}
-      />
+        />
+      )}
 
-      {/* Invite Members Drawer (Multi-select) */}
-      <MemberSelectDrawer
-        isOpen={showInviteDrawer}
-        onClose={() => setShowInviteDrawer(false)}
-        title="Invite Team Members"
-        subtitle="Select department or individual members to add to this card."
-        mode="multiple"
-        dealId={deal.id}
-        currentOwnerId={deal.ownerId}
-        excludeUserIds={[deal.ownerId, ...(localTeamMembers?.map(tm => tm.id) || [])]}
-        onConfirmMultiple={async (selectedIds, drawerUsers) => {
-          await handleAddMembers(selectedIds, (drawerUsers || []) as unknown as TeamMemberItem[]);
-          setShowInviteDrawer(false);
-        }}
-        isSubmitting={isAddingMembers}
-      />
-
-      {/* Transfer Ownership Drawer (Single-select) */}
-      <MemberSelectDrawer
-        isOpen={showTransferDrawer}
-        onClose={() => setShowTransferDrawer(false)}
-        title="Transfer Ownership"
-        subtitle="Select a new deal owner. You will remain on the deal as a collaborator."
-        mode="single"
-        dealId={deal.id}
-        currentOwnerId={deal.ownerId}
-        excludeUserIds={[deal.ownerId]}
-        onConfirmSingle={async (selectedId) => {
-          void handleTransfer(selectedId);
-        }}
-        isSubmitting={isTransferring}
-      />
-
-      {/* AI Rewriter Modal */}
-      <RewriteCommentModal
-        isOpen={showRewriteModal}
-        onClose={() => setShowRewriteModal(false)}
-        dealId={deal.id}
-        dealTopic={deal.topic}
-        isAdmin={isAdmin}
-        onPostSuccess={(persistedLog) => {
-          setActiveTab('activity');
-          void loadActivityLogs();
-          if (persistedLog) {
-            void mutate(
-              (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
-              (currentData: OpportunityWithRelations[] | undefined) => {
-                if (!currentData) return currentData;
-                return currentData.map((opp) => {
-                  if (opp.id !== deal.id) return opp;
-                  const nextDueDate =
-                    opp.dueDate && isDueDateFulfilled(opp.dueDate, persistedLog.createdAt)
-                      ? null
-                      : opp.dueDate;
-                  return {
-                    ...opp,
-                    dueDate: nextDueDate,
-                    activityLogs: [persistedLog, ...(opp.activityLogs || [])],
-                  };
-                });
-              },
-              { revalidate: false }
-            );
-          }
-          void mutate((key) => Array.isArray(key) && key[0] === 'dashboard:leaderboard');
-        }}
-      />
+      {/* Transfer Ownership Drawer (lazily mounted on first open) */}
+      {(openedSubDrawers.transfer || showTransferDrawer) && (
+        <MemberSelectDrawer
+          isOpen={showTransferDrawer}
+          onClose={() => setShowTransferDrawer(false)}
+          title="Transfer Ownership"
+          subtitle="Select a new deal owner. You will remain on the deal as a collaborator."
+          mode="single"
+          dealId={deal.id}
+          currentOwnerId={deal.ownerId}
+          excludeUserIds={[deal.ownerId]}
+          onConfirmSingle={async (selectedId) => {
+            void handleTransfer(selectedId);
+          }}
+          isSubmitting={isTransferring}
+        />
+      )}
     </>
   );
 }

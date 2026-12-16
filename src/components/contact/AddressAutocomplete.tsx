@@ -132,7 +132,7 @@ export function AddressAutocomplete({
           }}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
-          className="w-full bg-[#1C1C1D] text-slate-100 placeholder-slate-500 rounded-xl pl-10 pr-24 py-2.5 text-xs border border-[#3A3B3C] focus:outline-none focus:border-[#C7F33C] focus:ring-1 focus:ring-[#C7F33C] transition-all shadow-inner"
+          className="w-full bg-[#2C2E30] text-slate-100 placeholder-slate-500 rounded-lg pl-9 pr-24 py-1.5 text-[13px] border border-[#3A3B3C]/80 focus:outline-none focus:border-[#C7F33C] transition-colors"
         />
 
         <div className="absolute right-3 flex items-center gap-1.5">
@@ -156,7 +156,7 @@ export function AddressAutocomplete({
 
       {/* Autocomplete Dropdown */}
       {isOpen && predictions.length > 0 && (
-        <div className="absolute top-full left-0 right-0 mt-1.5 bg-[#1C1C1D] border border-[#3A3B3C] rounded-2xl shadow-2xl z-50 overflow-hidden max-h-64 overflow-y-auto animate-in fade-in slide-in-from-top-1 duration-150">
+        <div className="absolute top-full left-0 right-0 mt-1.5 bg-[#252728] border border-[#4E4F50] rounded-xl z-50 overflow-hidden max-h-64 overflow-y-auto animate-in fade-in slide-in-from-top-1 duration-150">
           <div className="p-1.5 space-y-0.5">
             {predictions.map((pred, index) => {
               const isSelected = index === selectedIndex;

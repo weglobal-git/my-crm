@@ -7,6 +7,7 @@ export interface SubBarTab {
   id: string;
   label: string;
   icon?: React.ComponentType<{ className?: string }>;
+  iconNode?: React.ReactNode;
   badge?: React.ReactNode;
 }
 
@@ -118,11 +119,12 @@ export function EditDealSubBar({
   return (
     <div className={className ? `flex items-center justify-between ${className}` : "flex items-center justify-between px-4 py-2 border-b border-[#1C1C1D] bg-[#252728] shrink-0 min-h-[44px]"}>
       {/* Left: Sub-tabs or custom content */}
-      <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-center gap-2 min-w-0 overflow-x-auto hide-scrollbar">
         {tabs && tabs.length > 0 && onTabChange ? (
-          <div className="flex items-center gap-1 bg-[#1C1C1D] p-0.5 rounded-lg" role="tablist">
+          <div className="flex items-center gap-0.5 bg-[#1C1C1D] p-0.5 rounded-lg shrink-0" role="tablist">
             {tabs.map((tab) => {
               const isCurrent = activeTab === tab.id;
+              const compactPadding = tabs.length >= 4 ? "px-2.5" : "px-3";
               return (
                 <button
                   key={tab.id}
@@ -130,12 +132,13 @@ export function EditDealSubBar({
                   onClick={() => onTabChange(tab.id)}
                   role="tab"
                   aria-selected={isCurrent}
-                  className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors flex items-center cursor-pointer ${
+                  className={`${compactPadding} py-1 rounded-md text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                     isCurrent
                       ? "bg-[#3A3B3C] text-[#C7F33C]"
                       : "text-slate-400 hover:text-slate-200"
                   }`}
                 >
+                  {tab.iconNode}
                   <span>{tab.label}</span>
                   {tab.badge}
                 </button>

@@ -465,9 +465,13 @@ export function buildScopedAdvisorDirective(params: {
 - ใน replyText เขียนสั้นๆ 1 บรรทัดว่าเตรียมวันนัดหมายให้ตรวจสอบก่อนกด Approve แล้ว`;
   }
 
-  // General Consultative Sales Advisor mode (no slash command)
-  return `โหมดที่ปรึกษาการขาย (General Sales Advisor):
-- ตอบตรงประเด็นใน replyText พร้อมสเปกสำคัญจาก Catalog ครบในทีเดียว (ขนาด, ชิ้น/ลัง, สูตร, ราคาที่มี) และส่ง draftAction = null (เว้นแต่ผู้ใช้สั่งชัดเจนในประโยคให้ช่วยร่าง/ลง Activity/สร้าง To-Do/ตั้ง Due Date)
+  // General Consultative Sales Advisor mode (Natural Language Auto-Intent — no slash commands needed)
+  return `โหมดที่ปรึกษาการขายอัจฉริยะ (Natural Language Auto-Intent Sales Advisor):
+- วิเคราะห์เจตนาจากประโยคภาษาธรรมชาติของทีมขายโดยไม่ต้องรอคำสั่ง "/":
+  * หากทีมขายต้องการให้ตอบ/บอก/ร่างข้อความส่งลูกค้า (เช่น "บอกลูกค้าว่า...", "ตอบเค้าว่า...", "ร่างข้อความ...", "reply...") → สร้าง draftAction ด้วย actionType="SEND_EXTERNAL_REPLY" ในภาษาของลูกค้า (ไทย/อังกฤษ/จีนตามแชทหรือ Account Profile) โดยใช้สเปกจริงจาก Catalog เท่านั้น
+  * หากทีมขายต้องการบันทึก/สรุปลง Activity หรือวางแชท/โน้ตดิบมาให้ช่วยเรียบเรียง → สร้าง draftAction ด้วย actionType="LOG_ACTIVITY" เป็นบันทึกธุรกิจกระชับ 1-2 ประโยค
+  * หากทีมขายระบุวันนัดติดตามงาน/Due Date (หรือเตือนความจำนัดติดตาม) → สร้าง draftAction ด้วย actionType="SET_DUE_DATE" พร้อม dueDateIso (YYYY-MM-DD ที่มากกว่า ${todayBangkokIso}) และ dueDateReason
+  * หากเป็นคำถามปรึกษา/เช็คข้อมูล/วิเคราะห์เฉยๆ → ตอบตรงประเด็นใน replyText พร้อมสเปกสำคัญจาก Catalog ครบในทีเดียว และส่ง draftAction = null
 - ตรวจดูรายการ "[ ] Open Customer Questions" ที่ยังค้างอยู่เทียบกับสิ่งที่ทีมขายเพิ่งบอก:
   * ถ้ายังมีจุดตัดสินใจสำคัญที่ขาดก่อนตอบลูกค้าได้ → ใส่คำถามสั้นๆ 1-2 ข้อใน clarifyingQuestions
   * ห้ามถามซ้ำสิ่งที่มีคำตอบอยู่แล้วใน "[✓]" หรือแชท/Catalog/ประวัติ และส่ง clarifyingQuestions: [] ทันทีหากข้อมูลครบแล้วหรือเป็นคำถามเช็กข้อมูลธรรมดา

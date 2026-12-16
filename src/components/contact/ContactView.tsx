@@ -27,10 +27,10 @@ import {
   getCompanyCountries,
   getCompanyTypes,
   updateCompanyStarRatingSafe,
-  getAccountOverview,
   CompanyMasterItem,
   AccountOverviewResult,
 } from "@/lib/actions/contact";
+import { fetchAccountOverviewGet } from "@/lib/pipeline-drawer-fetchers";
 
 import { AccountFilterSidebar } from "./AccountFilterSidebar";
 import { AccountCardList } from "./AccountCardList";
@@ -45,9 +45,9 @@ const loadCreateAccountPanel = () =>
   import("./CreateAccountPanel").then((mod) => mod.CreateAccountPanel);
 const CreateAccountPanel = dynamic(loadCreateAccountPanel, { ssr: false });
 
-// Canonical fetcher for account overview
+// Canonical parallel HTTP GET fetcher for account overview
 const fetchAccountOverview = ([, compId]: readonly [string, string] | [string, string]) =>
-  getAccountOverview(compId, { includeAddresses: true, includeLogs: false });
+  fetchAccountOverviewGet(compId);
 
 interface ContactViewProps {
   initialCompanies: CompanyMasterItem[];
@@ -465,10 +465,10 @@ export function ContactView({
     void loadEditAccountPanel();
   }, []);
 
-  // Robot icon click -> lights up in lime + opens EditAccountPanel directly to AI Summary tab
+  // AI badge click -> opens EditAccountPanel directly to unified Account Profile (with AI Living Profile strip)
   const handleOpenAISummary = useCallback((companyId: string) => {
     setSelectedAccountId(companyId);
-    setEditAccountInitialTab("ai_analysis");
+    setEditAccountInitialTab("account");
     setIsEditAccountOpen(true);
     void loadEditAccountPanel();
   }, []);
@@ -547,6 +547,7 @@ export function ContactView({
       maskedOpportunityCount: 0,
       topContributors: [],
       businessSummary: null,
+      aiLivingProfile: null,
       metrics: {
         totalPipelineValue: 0,
         totalWonValue: 0,

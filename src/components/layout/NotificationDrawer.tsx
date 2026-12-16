@@ -198,7 +198,6 @@ export function NotificationDrawer({
                 const isRequestType = ["DEAL_TRANSFER_REQUEST", "TEAM_INVITE_REQUEST"].includes(notif.type);
                 const isCalendarReminder = notif.type === 'CALENDAR_REMINDER';
                 const isOperationsPipelineNotif = [
-                  'TEAM_CHAT_MESSAGE',
                   'PROGRESS_HANDOFF',
                   'PROGRESS_DATE_CONFIRMED',
                 ].includes(notif.type);
@@ -323,11 +322,7 @@ export function NotificationDrawer({
                         <Link
                           href={
                             notif.referenceId
-                              ? `/pipeline?dealId=${encodeURIComponent(notif.referenceId)}&tab=${
-                                  notif.type === "TEAM_CHAT_MESSAGE"
-                                    ? "teamChat"
-                                    : "progress"
-                                }`
+                              ? `/pipeline?dealId=${encodeURIComponent(notif.referenceId)}&tab=progress`
                               : "/pipeline"
                           }
                           onClick={() => { void handleDismiss(notif.id); onClose(); }}

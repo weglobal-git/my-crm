@@ -851,7 +851,6 @@ describe("Formal Quotation / Invoice / Packing List DTO & Calculation Engine", (
       "../../components/quotation/QuotationHistorySidebar.tsx",
       "../../components/quotation/QuotationHistoryActionBar.tsx",
       "../../components/quotation/QuotationQuickToolsPill.tsx",
-      "../../components/pipeline/DealQuotationTab.tsx",
       "../../components/product/ProductAiQuickQuoteDrawer.tsx",
     ];
     for (const rel of files) {

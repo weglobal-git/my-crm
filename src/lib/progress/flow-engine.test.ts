@@ -485,9 +485,15 @@ test('Stage 1 RESERVE_BOOKING supports Invoice Number and bidirectional sync wit
   assert.match(opportunityActionSrc, /nextData\.reserveId\s*=\s*normalizedReserveId/);
   assert.match(opportunityActionSrc, /nextData\.invoiceId\s*=\s*normalizedInvoiceId/);
 
+  const drawerFetchersSrc = readFileSync(
+    new URL('../pipeline-drawer-fetchers.ts', import.meta.url),
+    'utf8'
+  );
+
   // 0ms client cache & Pusher realtime sync
   assert.match(customerTabSrc, /\["deal-progress-flow",\s*deal\.id\]/);
-  assert.match(editPanelSrc, /opportunityInvoiceId:\s*nextInvoiceId/);
+  assert.match(editPanelSrc, /patchProgressFlowFromOpportunityUpdate/);
+  assert.match(drawerFetchersSrc, /opportunityInvoiceId:\s*nextInvoiceId/);
 });
 
 test('REOPEN relocks downstream active steps and Stage 2 Warehouse Code Name extracts cleanly', async () => {

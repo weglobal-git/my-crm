@@ -112,18 +112,18 @@ export function EmailInput({
   return (
     <div className={`flex flex-col gap-1 w-full ${className}`}>
       <div
-        className={`flex items-center rounded-xl bg-[#252728] border transition-colors ${
+        className={`flex items-center rounded-lg bg-[#2C2E30] border transition-colors ${
           isValid === true
             ? "border-[#C7F33C]/40 focus-within:border-[#C7F33C]"
             : hasNonAscii
             ? "border-red-500/50 focus-within:border-red-400"
             : trimmed
             ? "border-amber-500/40 focus-within:border-amber-400"
-            : "border-[#4E4F50]/40 focus-within:border-[#C7F33C]"
+            : "border-[#3A3B3C]/80 focus-within:border-[#C7F33C]"
         }`}
       >
         {/* Left Mail Icon */}
-        <div className="pl-3 text-slate-400 shrink-0 pointer-events-none">
+        <div className="pl-2.5 text-slate-400 shrink-0 pointer-events-none">
           <Mail className="w-3.5 h-3.5 text-slate-400" />
         </div>
 
@@ -135,7 +135,7 @@ export function EmailInput({
           onChange={handleChange}
           disabled={disabled}
           placeholder={placeholder}
-          className="w-full bg-transparent px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none disabled:opacity-50"
+          className="w-full bg-transparent px-2.5 py-1.5 text-[13px] text-slate-100 placeholder-slate-500 focus:outline-none disabled:opacity-50"
         />
 
         {/* Actions & Status Badges */}

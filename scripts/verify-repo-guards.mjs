@@ -35,8 +35,8 @@ export const GOD_FILE_LINE_CEILINGS = {
   "src/lib/actions/quotation.ts": 2415,
   "src/lib/plan/importer-connectors.ts": 2210,
   "src/lib/plan/plan-snapshot.ts": 2018,
-  "src/components/pipeline/EditDealPanel.tsx": 2005,
-  "src/components/pipeline/KanbanBoard.tsx": 1900,
+  "src/components/pipeline/EditDealPanel.tsx": 1685,
+  "src/components/pipeline/KanbanBoard.tsx": 1765,
   "src/lib/plan/core/entity-resolver.ts": 1885,
   "src/lib/plan/core/bl-importer.ts": 2045,
   "src/lib/plan/core/gov-sync.ts": 1650,
@@ -75,7 +75,7 @@ const GRANDFATHERED_PLAN_LARGE_FILES = new Set([
 ]);
 
 export const NEW_PLAN_FILE_MAX_LINES = 750;
-export const MAX_SRC_CONSOLE_LOG_RATCHET = 33;
+export const MAX_SRC_CONSOLE_LOG_RATCHET = 25;
 
 const EXPORT_CRON_SIDECAR_IDS = [
   "export-brand-importer-discovery",

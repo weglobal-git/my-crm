@@ -68,7 +68,8 @@ export async function getMyNotifications(limit = 30): Promise<GetMyNotifications
     const notifications = await prisma.notification.findMany({
       where: { 
         recipientId: session.user.id,
-        status: 'PENDING'
+        status: 'PENDING',
+        type: { not: 'TEAM_CHAT_MESSAGE' },
       },
       take: limit,
       select: {

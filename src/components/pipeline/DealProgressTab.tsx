@@ -37,11 +37,12 @@ import {
 } from "lucide-react";
 import type { OpportunityWithRelations } from "@/components/pipeline/KanbanCard";
 import {
-  getDealProgressFlow,
   closeDealProgressFlow,
   saveDealProgressStep,
+  type DealProgressResponse,
   type SaveProgressStepInput,
 } from "@/lib/actions/progress-flow";
+import { fetchDealProgressFlowGet } from "@/lib/pipeline-drawer-fetchers";
 import { dealProgressKey } from "@/lib/pipeline-activity-cache";
 import {
   evaluateBusinessDaySla,
@@ -185,7 +186,7 @@ export function DealProgressTab({
 
   const { data, mutate, isLoading } = useSWR(
     swrKey,
-    ([, id]) => getDealProgressFlow(id),
+    ([, id]) => fetchDealProgressFlowGet(id, { includeLogs: false }),
     { revalidateOnFocus: false, dedupingInterval: 5000 }
   );
 
@@ -309,9 +310,10 @@ export function DealProgressTab({
     [data?.canManageSaleFlow, flowActor, dealOwnerContext]
   );
 
+  const flowSteps = data?.flow?.steps;
   const engineSteps: EngineStepLike[] = useMemo(() => {
-    if (!data?.flow) return [];
-    return data.flow.steps.map((s) => ({
+    if (!flowSteps) return [];
+    return flowSteps.map((s) => ({
       id: s.id,
       order: s.order,
       code: s.code,
@@ -328,7 +330,7 @@ export function DealProgressTab({
       config: s.config,
       data: s.data,
     }));
-  }, [data?.flow]);
+  }, [flowSteps]);
 
   const syncBoardCache = (
     summary: {
@@ -406,10 +408,8 @@ export function DealProgressTab({
     setIsClosingFlow(true);
     try {
       const res = await closeDealProgressFlow(deal.id, cleanReason);
-      void mutate(
-        (prev) => (prev ? { ...prev, flow: res.flow } : prev),
-        { revalidate: false }
-      );
+      void mutate((prev) => (prev ? { ...prev, flow: res.flow } : prev), { revalidate: false });
+      void globalMutate(["deal-progress-flow-logs", deal.id], (prev: DealProgressResponse | undefined) => (prev ? { ...prev, flow: res.flow } : prev), { revalidate: false });
       onFlowStatusChange?.("CLOSED");
       void globalMutate(
         (key) => Array.isArray(key) && key[0] === "pipeline-deals",
@@ -436,13 +436,13 @@ export function DealProgressTab({
       toast({
         title: "Production Flow Closed",
         description:
-          "ปิด Production Flow และบันทึกประวัติแล้ว การ์ดถูกนำออกจาก Production Board",
+          "Production Flow closed and archived. Card has been removed from the Production Board.",
         type: "info",
       });
     } catch (err) {
       toast({
         title: "Failed to close flow",
-        description: err instanceof Error ? err.message : "กรุณาลองใหม่อีกครั้ง",
+        description: err instanceof Error ? err.message : "Please try again.",
         type: "error",
       });
     } finally {
@@ -457,18 +457,8 @@ export function DealProgressTab({
     setBusyStepId(payload.stepId);
     try {
       const res = await saveDealProgressStep(payload);
-      void mutate(
-        (prev) =>
-          prev
-            ? {
-                ...prev,
-                flow: res.flow,
-                opportunityReserveId: res.flow.opportunityReserveId,
-                opportunityInvoiceId: res.flow.opportunityInvoiceId,
-              }
-            : prev,
-        { revalidate: false }
-      );
+      void mutate((prev) => (prev ? { ...prev, flow: res.flow, opportunityReserveId: res.flow.opportunityReserveId, opportunityInvoiceId: res.flow.opportunityInvoiceId } : prev), { revalidate: false });
+      void globalMutate(["deal-progress-flow-logs", deal.id], (prev: DealProgressResponse | undefined) => (prev ? { ...prev, flow: res.flow } : prev), { revalidate: false });
       // Clear local step draft overrides so subsequent Sale Deal edits reflect immediately
       setReserveByStep((prev) => {
         if (!(payload.stepId in prev)) return prev;
@@ -531,7 +521,7 @@ export function DealProgressTab({
     return (
       <div className="flex-1 flex items-center justify-center gap-2 text-xs text-slate-400">
         <Loader2 className="w-4 h-4 animate-spin text-white" />
-        <span>กำลังโหลด...</span>
+        <span>Loading...</span>
       </div>
     );
   }
@@ -545,12 +535,12 @@ export function DealProgressTab({
         </div>
         <div className="space-y-1">
           <h3 className="text-sm font-semibold text-white">
-            ยังไม่เริ่ม Production Flow
+            Production Flow Not Started
           </h3>
           <p className="text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
             {data?.canStartFlow
-              ? "เลือกสมาชิก Factory และ Warehouse อย่างน้อยแผนกละ 1 คนเพื่อเริ่มขั้นตอน"
-              : "รอเจ้าของ Deal หรือหัวหน้าแผนกเริ่ม Production Flow"}
+              ? "Assign at least 1 Factory and 1 Warehouse member to start the workflow."
+              : "Waiting for the deal owner or department manager to start Production Flow."}
           </p>
         </div>
 
@@ -586,7 +576,7 @@ export function DealProgressTab({
             <div className="flex items-center gap-2 min-w-0">
               <XCircle className="w-4 h-4 text-red-400 shrink-0" />
               <h3 className="text-sm font-semibold text-red-300 truncate">
-                ปิด Production Flow แล้ว
+                Production Flow Closed
               </h3>
             </div>
             <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
@@ -614,7 +604,7 @@ export function DealProgressTab({
               className="h-8 px-4 rounded-full bg-white text-[#1C1C1D] text-xs font-semibold hover:bg-slate-200 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <Play className="w-3 h-3 fill-current" />
-              เริ่มรอบใหม่
+              Start New Cycle
             </button>
           )}
         </div>
@@ -626,7 +616,7 @@ export function DealProgressTab({
             className="flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-white cursor-pointer"
           >
             <History className="w-3.5 h-3.5 text-slate-400" />
-            <span>ประวัติขั้นตอน ({flow.steps.length})</span>
+            <span>Step History ({flow.steps.length})</span>
             {showClosedSnapshot ? (
               <ChevronUp className="w-3.5 h-3.5 text-slate-500" />
             ) : (
@@ -672,7 +662,7 @@ export function DealProgressTab({
               className="flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-slate-200 cursor-pointer"
             >
               <History className="w-3.5 h-3.5" />
-              <span>รอบก่อนหน้า ({flow.closedHistory.length})</span>
+              <span>Previous Cycles ({flow.closedHistory.length})</span>
               {showClosedHistory ? (
                 <ChevronUp className="w-3.5 h-3.5" />
               ) : (
@@ -684,7 +674,7 @@ export function DealProgressTab({
                 {[...flow.closedHistory].reverse().map((cycle) => (
                   <div key={cycle.cycleNumber} className="space-y-0.5">
                     <div className="text-slate-200 font-medium">
-                      รอบ #{cycle.cycleNumber} · {cycle.completedSteps}/
+                      Cycle #{cycle.cycleNumber} · {cycle.completedSteps}/
                       {cycle.totalSteps}
                     </div>
                     <div className="text-slate-400 whitespace-pre-wrap">

@@ -136,13 +136,13 @@ export async function getContactActor(
 
 async function requireContactPageActor(providedActor?: ContactActor): Promise<ContactActor> {
   const actor = providedActor || (await getContactActor());
-  await requireAnyMenuPermission(actor.id, actor.role, ["contact"]);
+  await requireAnyMenuPermission(actor.id, actor.role, ["contact", "pipeline.information"]);
   return actor;
 }
 
 async function requireAccountOverviewActor(providedActor?: ContactActor): Promise<ContactActor> {
   const actor = providedActor || (await getContactActor());
-  await requireAnyMenuPermission(actor.id, actor.role, ["contact", "pipeline.information", "pipeline.cardInfo"]);
+  await requireAnyMenuPermission(actor.id, actor.role, ["contact", "pipeline.information"]);
   return actor;
 }
 
@@ -2705,6 +2705,8 @@ export async function getContactSystemLogs(
 export interface GetAccountOverviewOptions {
   includeAddresses?: boolean;
   includeLogs?: boolean;
+  includeOpportunities?: boolean;
+  includeAiSummary?: boolean;
   actor?: ContactActor;
 }
 
@@ -2714,106 +2716,48 @@ export async function getAccountOverview(
 ) {
   const includeAddresses = _options?.includeAddresses ?? true;
   const includeLogs = _options?.includeLogs ?? false;
+  const includeOpportunities = _options?.includeOpportunities ?? true;
+  const includeAiSummary = _options?.includeAiSummary ?? true;
   const actor = await requireAccountOverviewActor(_options?.actor);
 
-  // Parallel Phase 1: Company data + AI Config + Company-level Logs run concurrently
-  const [company, aiCache, companyLogs] = await Promise.all([
+  const [company, allDeals, aiCache, livingProfileRow, companyLogs] = await Promise.all([
     prisma.company.findUnique({
       where: { id: companyId },
       select: {
-        id: true,
-        name: true,
-        displayName: true,
-        phone: true,
-        email: true,
-        emails: true,
-        phones: true,
-        type: true,
-        status: true,
-        starRating: true,
-        country: true,
-        notes: true,
-        createdAt: true,
-        updatedAt: true,
+        id: true, name: true, displayName: true, phone: true, email: true, emails: true, phones: true,
+        type: true, status: true, starRating: true, country: true, notes: true, createdAt: true, updatedAt: true,
         contacts: {
           select: {
-            id: true,
-            name: true,
-            email: true,
-            emails: true,
-            phone: true,
-            phones: true,
-            role: true,
-            contactDepartment: true,
-            isEmailVerified: true,
-            isPhoneVerified: true,
-            image: true,
-            isActive: true,
-            status: true,
-            type: true,
-            departmentId: true,
-            department: { select: { id: true, name: true } },
-            createdAt: true,
+            id: true, name: true, email: true, emails: true, phone: true, phones: true, role: true,
+            contactDepartment: true, isEmailVerified: true, isPhoneVerified: true, image: true,
+            isActive: true, status: true, type: true, departmentId: true,
+            department: { select: { id: true, name: true } }, createdAt: true,
           },
           orderBy: [{ isActive: "desc" }, { createdAt: "desc" }],
         },
-        ...(includeAddresses ? {
-          addresses: {
-            orderBy: { createdAt: "asc" as const },
-          },
-        } : {}),
-        opportunities: {
-          select: {
-            id: true,
-            topic: true,
-            status: true,
-            value: true,
-            currency: true,
-            dueDate: true,
-            createdAt: true,
-            ownerId: true,
-            stage: {
-              select: {
-                id: true,
-                name: true,
-              },
-            },
-            owner: {
-              select: {
-                id: true,
-                name: true,
-                email: true,
-                image: true,
-                departments: {
-                  select: { name: true },
-                },
-              },
-            },
-            teamMembers: {
-              select: {
-                id: true,
-                name: true,
-                email: true,
-                departments: {
-                  select: { name: true },
-                },
-              },
-            },
-          },
-          orderBy: { createdAt: "desc" },
-        },
+        ...(includeAddresses ? { addresses: { orderBy: { createdAt: "asc" as const } } } : {}),
       },
     }),
-    prisma.systemConfig.findUnique({
-      where: { id: `account_ai_${companyId}` },
-      select: { googleRefreshToken: true },
-    }).catch(() => null),
-    includeLogs
-      ? prisma.companyLog.groupBy({
-          by: ["userId"],
+    includeOpportunities
+      ? prisma.opportunity.findMany({
           where: { companyId },
-          _count: { id: true },
-        }).catch(() => [])
+          select: {
+            id: true, topic: true, status: true, value: true, currency: true, dueDate: true, createdAt: true, ownerId: true,
+            stage: { select: { id: true, name: true } },
+            owner: { select: { id: true, name: true, email: true, image: true, departments: { select: { name: true } } } },
+            teamMembers: { select: { id: true, name: true, email: true, departments: { select: { name: true } } } },
+          },
+          orderBy: { createdAt: "desc" as const },
+        })
+      : Promise.resolve([]),
+    includeAiSummary
+      ? prisma.systemConfig.findUnique({ where: { id: `account_ai_${companyId}` }, select: { googleRefreshToken: true } }).catch(() => null)
+      : Promise.resolve(null),
+    includeAiSummary
+      ? prisma.companyAiProfile.findUnique({ where: { companyId }, select: { profileJson: true, lastRefreshedAt: true } }).catch(() => null)
+      : Promise.resolve(null),
+    includeLogs
+      ? prisma.companyLog.groupBy({ by: ["userId"], where: { companyId }, _count: { id: true } }).catch(() => [])
       : Promise.resolve([]),
   ]);
 
@@ -2821,7 +2765,6 @@ export async function getAccountOverview(
     throw new Error("Account not found");
   }
 
-  // Load cached AI analysis / business profile if present
   let businessSummary: string | null = null;
   if (aiCache?.googleRefreshToken) {
     try {
@@ -2831,6 +2774,26 @@ export async function getAccountOverview(
       // ignore JSON parse error
     }
   }
+
+  const rawLiving =
+    livingProfileRow?.profileJson && typeof livingProfileRow.profileJson === "object" && !Array.isArray(livingProfileRow.profileJson)
+      ? (livingProfileRow.profileJson as Record<string, unknown>)
+      : null;
+  const aiLivingProfile = rawLiving
+    ? {
+        relationshipSummary: typeof rawLiving.relationshipSummary === "string" ? rawLiving.relationshipSummary : null,
+        buyerType: typeof rawLiving.buyerType === "string" ? rawLiving.buyerType : null,
+        marketRegion: typeof rawLiving.marketRegion === "string" ? rawLiving.marketRegion : null,
+        communicationStyle: typeof rawLiving.communicationStyle === "string" ? rawLiving.communicationStyle : null,
+        preferredProducts: Array.isArray(rawLiving.preferredProducts)
+          ? rawLiving.preferredProducts.filter((v): v is string => typeof v === "string").slice(0, 4)
+          : [],
+        specialRequirements: Array.isArray(rawLiving.specialRequirements)
+          ? rawLiving.specialRequirements.filter((v): v is string => typeof v === "string").slice(0, 4)
+          : [],
+        lastRefreshedAt: livingProfileRow?.lastRefreshedAt ? livingProfileRow.lastRefreshedAt.toISOString() : null,
+      }
+    : null;
 
   const isSameDept = (cDeptName?: string | null) =>
     actor.role === "ADMIN" ||
@@ -2861,7 +2824,6 @@ export async function getAccountOverview(
     };
   });
 
-  const allDeals = company.opportunities;
   const visibleDeals = allDeals.filter((deal) => {
     if (actor.role === "ADMIN") return true;
     if (actor.role === "MANAGEMENT") {
@@ -2927,7 +2889,7 @@ export async function getAccountOverview(
   const inactivePersonsCount = sanitizedContacts.length - activePersonsCount;
 
   // Parallel Phase 2: Opportunities & Contacts Logs (run only when includeLogs is explicitly true)
-  const companyOppIds = company.opportunities.map((o) => o.id);
+  const companyOppIds = allDeals.map((o) => o.id);
   const companyContactIds = company.contacts.map((c) => c.id);
 
   type LogSummary = { userId: string; _count: { id: number } };
@@ -2957,7 +2919,7 @@ export async function getAccountOverview(
   };
 
   // A. Deal Owners
-  for (const opp of company.opportunities) {
+  for (const opp of allDeals) {
     if (opp.ownerId) {
       addContribution(opp.ownerId, 1);
     }
@@ -3032,6 +2994,7 @@ export async function getAccountOverview(
     maskedOpportunityCount,
     topContributors,
     businessSummary,
+    aiLivingProfile,
     metrics: {
       totalPipelineValue,
       totalWonValue,

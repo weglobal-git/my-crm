@@ -208,6 +208,59 @@ async function transcribeOrOcrLineMedia(
 }
 
 /**
+ * On-demand Gemini Vision/Audio OCR invoked ONLY when a staff member clicks
+ * "Extract Text (OCR)" on a specific LINE image/PDF/audio message.
+ */
+export async function extractLineMessageOcr(params: {
+  externalMessageId: string;
+  messageType: string;
+  fileName?: string | null;
+}): Promise<{ ok: boolean; text: string | null; mimeType: string | null; error?: string }> {
+  const kind =
+    params.messageType === 'AUDIO'
+      ? 'AUDIO'
+      : params.messageType === 'FILE'
+      ? 'PDF'
+      : 'IMAGE';
+
+  if (kind === 'PDF' && params.fileName && !params.fileName.toLowerCase().endsWith('.pdf')) {
+    return {
+      ok: false,
+      text: null,
+      mimeType: null,
+      error: 'On-demand AI extraction currently supports images, PDF files, and voice notes.',
+    };
+  }
+
+  const downloaded = await downloadLineMessageContent(params.externalMessageId);
+  if (!downloaded.ok || !downloaded.buffer) {
+    return {
+      ok: false,
+      text: null,
+      mimeType: null,
+      error:
+        downloaded.error ||
+        'Media could not be downloaded from LINE (LINE media links expire after a few days).',
+    };
+  }
+
+  const extracted = await transcribeOrOcrLineMedia(
+    params.externalMessageId,
+    kind,
+    params.fileName
+  );
+  if (!extracted.text) {
+    return {
+      ok: false,
+      text: null,
+      mimeType: extracted.mimeType,
+      error: 'No readable text could be extracted from this media.',
+    };
+  }
+  return { ok: true, text: extracted.text, mimeType: extracted.mimeType };
+}
+
+/**
  * Silent handler when @694nilze is invited to a LINE Group or Room.
  * NEVER sends any reply into the customer group.
  */
@@ -484,28 +537,19 @@ export async function processLineGroupMessage(
     textContent = event.message?.fileName ? `[ไฟล์: ${event.message.fileName}]` : '[ส่งไฟล์แนบ]';
   }
 
-  let transcriptOrOcr: string | null = null;
-  let mediaMimeType: string | null = null;
-  if (msgType === 'IMAGE' && event.message?.id) {
-    const extracted = await transcribeOrOcrLineMedia(event.message.id, 'IMAGE');
-    transcriptOrOcr = extracted.text;
-    mediaMimeType = extracted.mimeType;
-  } else if (
-    msgType === 'FILE' &&
-    event.message?.id &&
-    (event.message?.fileName || '').toLowerCase().endsWith('.pdf')
-  ) {
-    const extracted = await transcribeOrOcrLineMedia(
-      event.message.id,
-      'PDF',
-      event.message.fileName
-    );
-    transcriptOrOcr = extracted.text;
-    mediaMimeType = extracted.mimeType;
-  }
+  // Zero-token passive ingestion: NEVER auto-run Gemini OCR on incoming LINE images/PDFs.
+  // Staff can trigger on-demand OCR per message from the LINE tab when needed.
+  const transcriptOrOcr: string | null = null;
+  const mediaMimeType: string | null =
+    msgType === 'FILE' && (event.message?.fileName || '').toLowerCase().endsWith('.pdf')
+      ? 'application/pdf'
+      : null;
 
-  // Ignore pure stickers / empty non-content events
-  const hasUsefulContent = Boolean(textContent || transcriptOrOcr);
+  // Keep text + media placeholders (images/PDFs/audio) so staff can view & optionally OCR them;
+  // ignore pure stickers / empty non-content events.
+  const hasUsefulContent = Boolean(
+    textContent || msgType === 'IMAGE' || msgType === 'FILE' || msgType === 'AUDIO'
+  );
 
   await prisma.externalMessage.create({
     data: {
@@ -535,6 +579,15 @@ export async function processLineGroupMessage(
         : { lastStaffMessageAt: occurredAt }),
     },
   });
+
+  if (thread.pinnedOpportunityId) {
+    await notifyPrivatePipelineUpdate(thread.pinnedOpportunityId, {
+      action: 'EXTERNAL_CHAT_UPDATED',
+      dealId: thread.pinnedOpportunityId,
+      threadId: thread.id,
+      platform: 'LINE_GROUP',
+    }).catch(() => {});
+  }
 
   if (
     !hasUsefulContent ||

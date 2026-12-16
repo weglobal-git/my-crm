@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Building2, Menu, X, Pencil, GitBranch } from "lucide-react";
+import { Building2, Menu, X, Pencil, GitBranch, Loader2, Users } from "lucide-react";
+import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import { DealTypeIcon } from "./DealTypeBadge";
 import { OpportunityType } from "@prisma/client";
 
@@ -13,9 +14,16 @@ export interface EditDealMainBarProps {
   companyName?: string | null;
   companyDisplayName?: string | null;
   hasActions?: boolean;
+  canToggleAi?: boolean;
+  aiEnabled?: boolean;
+  isTogglingAi?: boolean;
+  onToggleAi?: () => void;
   showProductionFlowButton?: boolean;
   isProductionFlowActive?: boolean;
   onProductionFlowClick?: () => void;
+  memberCount?: number;
+  onOpenMembers?: () => void;
+  onPreloadMembers?: () => void;
   onOpenActions: () => void;
   onClose: () => void;
 }
@@ -28,9 +36,16 @@ export function EditDealMainBar({
   companyName,
   companyDisplayName,
   hasActions = true,
+  canToggleAi = false,
+  aiEnabled = false,
+  isTogglingAi = false,
+  onToggleAi,
   showProductionFlowButton = false,
   isProductionFlowActive = false,
   onProductionFlowClick,
+  memberCount,
+  onOpenMembers,
+  onPreloadMembers,
   onOpenActions,
   onClose,
 }: EditDealMainBarProps) {
@@ -128,8 +143,70 @@ export function EditDealMainBar({
         )}
       </div>
 
-      {/* Right: Production Flow Square Button + Hamburger Menu Button & Close Button */}
+      {/* Right: AI Overview Toggle + Production Flow + Hamburger Menu & Close Button */}
       <div className="flex items-center gap-1.5 shrink-0 relative">
+        {canToggleAi && onToggleAi && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={aiEnabled}
+            aria-label={aiEnabled ? "Pause AI Overview for this deal" : "Enable AI Overview for this deal"}
+            disabled={isTogglingAi}
+            onClick={onToggleAi}
+            title={
+              aiEnabled
+                ? "AI Overview is ON — Click to pause"
+                : "AI Overview is OFF — Click to enable"
+            }
+            className={`h-8 px-2.5 rounded-full border flex items-center gap-1.5 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+              aiEnabled
+                ? "border-[#4E4F50] bg-[#1E1F20] text-[#E8EAED] hover:border-[#C7F33C]/60"
+                : "border-[#3A3B3C] bg-[#1C1C1D] text-slate-400 hover:border-[#4E4F50] hover:text-slate-200"
+            }`}
+          >
+            {isTogglingAi ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#8AB4F8] shrink-0" />
+            ) : (
+              <GeminiIcon
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  aiEnabled ? "text-[#8AB4F8]" : "text-slate-500"
+                }`}
+              />
+            )}
+            <span className="hidden sm:inline">AI</span>
+            <span
+              aria-hidden="true"
+              className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors ${
+                aiEnabled
+                  ? "bg-[#C7F33C] border-[#C7F33C]"
+                  : "bg-[#2A2B2D] border-[#4E4F50]"
+              }`}
+            >
+              <span
+                className={`inline-block h-2.5 w-2.5 rounded-full transition-transform ${
+                  aiEnabled ? "translate-x-3.5 bg-black" : "translate-x-0.5 bg-slate-400"
+                }`}
+              />
+            </span>
+          </button>
+        )}
+
+        {/* Team Members Counter Button (Opens Department-grouped DealMembersDrawer) */}
+        {onOpenMembers && typeof memberCount === "number" && (
+          <button
+            type="button"
+            onMouseEnter={onPreloadMembers}
+            onFocus={onPreloadMembers}
+            onClick={onOpenMembers}
+            className="h-8 px-2.5 rounded-lg border border-[#4E4F50] bg-[#3A3B3C] text-slate-200 hover:border-[#C7F33C] hover:text-[#C7F33C] flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer tabular-nums"
+            title={`Team Members (${memberCount}) — View & manage by department`}
+            aria-label={`Team Members (${memberCount})`}
+          >
+            <Users className="w-3.5 h-3.5 shrink-0" />
+            <span>{memberCount}</span>
+          </button>
+        )}
+
         {/* Square Production Flow Button (Sales Deal only) */}
         {dealType === "SALES_DEAL" &&
           showProductionFlowButton &&

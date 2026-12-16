@@ -3,11 +3,8 @@
 import React, { useMemo, useState } from "react";
 import useSWR from "swr";
 import { Trash2, Factory, Ship } from "lucide-react";
-import {
-  getDealProgressFlow,
-  deleteDealProgressLog,
-} from "@/lib/actions/progress-flow";
-import { dealProgressKey } from "@/lib/pipeline-activity-cache";
+import { deleteDealProgressLog } from "@/lib/actions/progress-flow";
+import { fetchDealProgressFlowGet } from "@/lib/pipeline-drawer-fetchers";
 import { renderCommentText } from "@/components/ui/HighlightText";
 import type { ProgressLogDTO } from "@/lib/progress/flow-types";
 import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
@@ -41,10 +38,10 @@ export function DealProgressSystemTab({
   isAdmin = false,
   toast,
 }: DealProgressSystemTabProps) {
-  const swrKey = dealProgressKey(dealId, "progress", true);
+  const swrKey = dealId ? (["deal-progress-flow-logs", dealId] as const) : null;
   const { data, mutate, isLoading } = useSWR(
     swrKey,
-    ([, id]) => getDealProgressFlow(id),
+    ([, id]) => fetchDealProgressFlowGet(id, { includeLogs: true }),
     { revalidateOnFocus: false, dedupingInterval: 5000 }
   );
   const [deletingId, setDeletingId] = useState<string | null>(null);

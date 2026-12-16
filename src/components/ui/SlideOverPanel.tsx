@@ -24,6 +24,8 @@ export interface SlideOverPanelProps {
   onTabHover?: (tabKey: string) => void;
   widthClass?: string; // default "w-[750px]"
   zIndexLevel?: "default" | "modal-overlay";
+  noBodyPadding?: boolean;
+  bottomDockId?: string;
   children: React.ReactNode;
 }
 
@@ -40,6 +42,8 @@ export function SlideOverPanel({
   onTabHover,
   widthClass = "w-[750px]",
   zIndexLevel = "default",
+  noBodyPadding = false,
+  bottomDockId,
   children,
 }: SlideOverPanelProps) {
   const [internalIsOpen, setInternalIsOpen] = useState(false);
@@ -140,7 +144,8 @@ export function SlideOverPanel({
             : "opacity-0 translate-y-4 md:translate-y-0 md:translate-x-8 scale-[0.97] pointer-events-none"
         }`}
       >
-        <div className="flex flex-col md:flex-row h-full w-full rounded-none md:rounded-2xl overflow-hidden border-0 md:border border-[#3A3B3C] bg-[#252728]">
+        <div className="flex flex-col h-full w-full rounded-none md:rounded-2xl overflow-hidden border-0 md:border border-[#3A3B3C] bg-[#252728]">
+          <div className="flex flex-col md:flex-row flex-1 min-h-0 w-full overflow-hidden">
           {/* Left Tab Rail (if tabs are provided, desktop only) */}
           {tabs && tabs.length > 0 && (
             <div className="hidden md:flex w-16 bg-[#252728] border-r border-[#1C1C1D] flex-col items-center py-4 gap-3 shrink-0 z-10">
@@ -181,7 +186,7 @@ export function SlideOverPanel({
           )}
 
           {/* Main Panel Content */}
-          <div className="w-full flex-1 bg-[#252728] flex flex-col h-full min-w-0">
+          <div className="w-full flex-1 bg-[#252728] flex flex-col min-h-0 min-w-0">
             {/* Header */}
             <div className="flex items-center justify-between px-2 py-3 md:py-4 border-b border-[#1C1C1D] shrink-0">
               <div className="flex flex-col flex-1 pr-4 min-w-0">
@@ -214,51 +219,63 @@ export function SlideOverPanel({
             {subBar}
 
             {/* Body */}
-            <div className="flex-1 overflow-y-auto hide-scrollbar p-4 md:p-6">
+            <div
+              className={
+                noBodyPadding
+                  ? "flex-1 min-h-0 flex flex-col overflow-hidden"
+                  : "flex-1 overflow-y-auto hide-scrollbar p-4 md:p-6"
+              }
+            >
               {children}
             </div>
-
-            {/* Mobile Bottom Tab Bar (if tabs are provided) */}
-            {tabs && tabs.length > 0 && (
-              <div className="flex md:hidden w-full h-12 border-t border-[#1C1C1D] bg-[#252728] items-center justify-around px-3 shrink-0 z-10">
-                {tabs.map((tab) => {
-                  let IconComponent: React.ElementType | null = null;
-                  if (typeof tab.icon === "string") {
-                    IconComponent = IconMap[tab.icon] || null;
-                  } else if (tab.icon) {
-                    IconComponent = tab.icon;
-                  }
-
-                  const isActive = activeTab === tab.key;
-
-                  return (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      onClick={() => {
-                        onTabChange?.(tab.key);
-                      }}
-                      onMouseEnter={() => onTabHover?.(tab.key)}
-                      onFocus={() => onTabHover?.(tab.key)}
-                      title={tab.label}
-                      className={`flex items-center justify-center h-9 w-9 rounded-full transition-all duration-200 cursor-pointer ${
-                        isActive
-                          ? "bg-[#C7F33C] text-black"
-                          : "text-slate-400 hover:bg-[#3A3B3C]/50 hover:text-slate-200"
-                      }`}
-                    >
-                      {IconComponent && (
-                        <IconComponent
-                          className="h-5 w-5"
-                          strokeWidth={isActive ? 2.5 : 2}
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
           </div>
+          </div>
+
+          {/* Optional Full-Width Bottom Chat Dock (matches EditDealPanel #deal-panel-activity-dock) */}
+          {bottomDockId && (
+            <div id={bottomDockId} className="w-full shrink-0 z-10 empty:hidden" />
+          )}
+
+          {/* Mobile Bottom Tab Bar (if tabs are provided) */}
+          {tabs && tabs.length > 0 && (
+            <div className="flex md:hidden w-full h-12 border-t border-[#1C1C1D] bg-[#252728] items-center justify-around px-3 shrink-0 z-10">
+              {tabs.map((tab) => {
+                let IconComponent: React.ElementType | null = null;
+                if (typeof tab.icon === "string") {
+                  IconComponent = IconMap[tab.icon] || null;
+                } else if (tab.icon) {
+                  IconComponent = tab.icon;
+                }
+
+                const isActive = activeTab === tab.key;
+
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => {
+                      onTabChange?.(tab.key);
+                    }}
+                    onMouseEnter={() => onTabHover?.(tab.key)}
+                    onFocus={() => onTabHover?.(tab.key)}
+                    title={tab.label}
+                    className={`flex items-center justify-center h-9 w-9 rounded-full transition-all duration-200 cursor-pointer ${
+                      isActive
+                        ? "bg-[#C7F33C] text-black"
+                        : "text-slate-400 hover:bg-[#3A3B3C]/50 hover:text-slate-200"
+                    }`}
+                  >
+                    {IconComponent && (
+                      <IconComponent
+                        className="h-5 w-5"
+                        strokeWidth={isActive ? 2.5 : 2}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
     </>

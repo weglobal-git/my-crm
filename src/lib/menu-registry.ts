@@ -1,7 +1,8 @@
 import { 
   LayoutDashboard, Briefcase, Megaphone, Wrench, Settings, MousePointer2, FileText, Users, Package, MessageSquare, MessagesSquare, Building2, FileBadge, Image as ImageIcon, Paperclip, GitBranch,
-  Home, Box, BarChart, Calendar, Bell, Shield, Mail, File, Folder, Link, Map, Phone, ShoppingCart, Tag, Target, Video, Zap, Activity, Book, Camera, Database, Globe, Heart, Key, Lock, Monitor, Printer, Search, Star, Truck, UserCircle, Grid, Menu, MoreHorizontal, CheckSquare, ClipboardList, PenTool, LayoutTemplate, PieChart, HardDrive, Wand2, Bot, ListTodo
+  Home, Box, BarChart, Calendar, Bell, Shield, Mail, File, Folder, Link, Map, Phone, ShoppingCart, Tag, Target, Video, Zap, Activity, Book, Camera, Database, Globe, Heart, Key, Lock, Monitor, Printer, Search, Star, Truck, UserCircle, Grid, Menu, MoreHorizontal, CheckSquare, ClipboardList, PenTool, LayoutTemplate, PieChart, HardDrive, Wand2, ListTodo
 } from "lucide-react";
+import { GeminiIcon } from "@/components/ui/GeminiIcon";
 
 export type MenuLevel = 1 | 2 | 3;
 
@@ -50,10 +51,11 @@ export const MENU_REGISTRY: MenuDefinition[] = [
 
   // Pipeline
   { key: "pipeline.activity",    label: "Activity Log", level: 3, parentKey: "pipeline", iconName: "MessageSquare", sortOrder: 1, isLocked: false },
-  { key: "pipeline.collaborate", label: "Collaborate",  level: 3, parentKey: "pipeline", iconName: "Users",         sortOrder: 2, isLocked: false },
+  { key: "pipeline.inbox",       label: "Inbox", description: "Account-level Gmail threads & customer replies", level: 3, parentKey: "pipeline", iconName: "Mail", sortOrder: 2, isLocked: false },
+  { key: "pipeline.collaborate", label: "Collaborate",  level: 3, parentKey: "pipeline", iconName: "Users",         sortOrder: 3, isLocked: false },
   { key: "pipeline.information", label: "Sale Deal", description: "Sale Deal card & financials allowed", level: 3, parentKey: "pipeline", iconName: "Briefcase", sortOrder: 3 },
-  { key: "pipeline.cardInfo",    label: "Card Info", description: "Read-only account, contacts & shipment dates", level: 3, parentKey: "pipeline", iconName: "FileBadge", sortOrder: 4 },
-  { key: "pipeline.progress",    label: "Progress", description: "Production & fulfillment flow checklist", level: 3, parentKey: "pipeline", iconName: "ClipboardList", sortOrder: 5 },
+  { key: "pipeline.cardInfo",    label: "Account", description: "Shared account profile, contacts, deals & targets", level: 3, parentKey: "pipeline", iconName: "Building2", sortOrder: 4 },
+  { key: "pipeline.progress",    label: "Progress", description: "Production & fulfillment flow checklist", level: 3, parentKey: "pipeline", iconName: "GitBranch", sortOrder: 5 },
   { key: "pipeline.teamChat",    label: "Team Chat", description: "Internal team chat (no score impact)", level: 3, parentKey: "pipeline", iconName: "MessagesSquare", sortOrder: 6 },
   { key: "pipeline.notes",       label: "To-Do",        level: 3, parentKey: "pipeline", iconName: "ListTodo",      sortOrder: 7, isLocked: false },
   { key: "pipeline.sharedMedia", label: "Shared Media", level: 3, parentKey: "pipeline", iconName: "Folder",       sortOrder: 8 },
@@ -65,7 +67,7 @@ export const MENU_REGISTRY: MenuDefinition[] = [
   { key: "contact.contact",     label: "Contact",      level: 3, parentKey: "contact",  iconName: "Users",         sortOrder: 2, isLocked: true },
   { key: "contact.projects",    label: "Projects",     level: 3, parentKey: "contact",  iconName: "Briefcase",     sortOrder: 3 },
   { key: "contact.sale_target", label: "Sale Target",  level: 3, parentKey: "contact",  iconName: "Target",        sortOrder: 4 },
-  { key: "contact.email",       label: "Email",        level: 3, parentKey: "contact",  iconName: "Mail",          sortOrder: 5 },
+  { key: "contact.email",       label: "Inbox",        level: 3, parentKey: "contact",  iconName: "Mail",          sortOrder: 5 },
   { key: "contact.ai_analysis", label: "Account AI Analysis", level: 3, parentKey: "contact", iconName: "Bot",     sortOrder: 6 },
   { key: "contact.sharedMedia", label: "Shared Media",        level: 3, parentKey: "contact", iconName: "Folder",  sortOrder: 7 },
 ];
@@ -145,7 +147,8 @@ export const IconMap: Record<string, React.ElementType> = {
   PieChart,
   HardDrive,
   Wand2,
-  Bot,
+  Bot: GeminiIcon,
+  GeminiIcon,
   ListTodo,
   Sparkles: Wand2
 };

@@ -61,7 +61,7 @@ export function getAccountFilterKey(
 }
 
 /**
- * Canonical SWR key for full account overview detail
+ * Canonical SWR key for unified account overview detail (shared across /contact and /pipeline)
  */
 export function getAccountOverviewKey(companyId: string | null) {
   if (!companyId) return null;

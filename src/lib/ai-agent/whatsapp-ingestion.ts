@@ -9,6 +9,7 @@ import {
   normalizeWhatsAppPhoneE164,
 } from '@/lib/whatsapp/whatsapp-client';
 import { ensureAiAgentSystemUser } from './service';
+import { resolveWhatsAppBoundRouting } from './whatsapp-routing';
 import { notifyPrivatePipelineUpdate } from '@/lib/pipeline-security';
 import { pipelineCardSelect } from '@/lib/pipeline-card-dto';
 
@@ -48,30 +49,64 @@ interface RawMetaChange {
   };
 }
 
+export interface RawChakraNormalizedPayload {
+  id?: string;
+  externalId?: string;
+  from?: string;
+  to?: string;
+  customerPhoneNumber?: string;
+  timestamp?: string | number;
+  createdAt?: string | number;
+  type?: string;
+  dataType?: string;
+  direction?: string;
+  text?: string | { body?: string };
+  body?: { body?: string; caption?: string; filename?: string; mime_type?: string };
+  image?: { id?: string; caption?: string; mime_type?: string };
+  audio?: { id?: string; mime_type?: string };
+  document?: { id?: string; filename?: string; caption?: string; mime_type?: string };
+  contact?: { name?: string; phone?: string };
+  chat?: {
+    primaryContact?: { name?: string };
+    primaryContactHandle?: { value?: string };
+  };
+}
+
 export interface RawMetaWebhookPayload {
   object?: string;
   entry?: Array<{
     id?: string;
     changes?: RawMetaChange[];
   }>;
+  event?: string;
+  payload?: RawChakraNormalizedPayload;
+}
+
+function parseWebhookTimestamp(raw: string | number | undefined): Date {
+  const num = Number(raw || 0);
+  if (Number.isFinite(num) && num > 1_000_000_000) {
+    return new Date(num > 1_000_000_000_000 ? num : num * 1000);
+  }
+  return new Date();
 }
 
 function mapWhatsAppMessage(
   msg: RawMetaMessage,
   direction: 'INBOUND' | 'OUTBOUND_ECHO',
-  contactNameByWaId: Map<string, string>
+  contactNameByWaId: Map<string, string>,
+  fallbackCustomerWaId?: string
 ): ParsedWhatsAppEvent | null {
   const externalMessageId = (msg.id || '').trim();
-  // For INBOUND messages: customer is `from`. For Coexistence `smb_message_echoes`: customer is `to`.
-  const rawCustomerWaId = direction === 'INBOUND' ? msg.from : msg.to;
+  // For INBOUND messages: customer is `from`. For Coexistence `smb_message_echoes`: customer is `to`
+  // (or `contacts[0].wa_id` in Meta echo variants where `to` is omitted).
+  const rawCustomerWaId =
+    direction === 'INBOUND' ? msg.from : msg.to || fallbackCustomerWaId;
   const customerPhoneE164 = normalizeWhatsAppPhoneE164(rawCustomerWaId);
   if (!externalMessageId || !customerPhoneE164) return null;
 
   const waDigits = customerPhoneE164.replace(/\D/g, '');
   const customerDisplayName = contactNameByWaId.get(waDigits) || null;
-  const tsSec = Number(msg.timestamp || 0);
-  const occurredAt =
-    Number.isFinite(tsSec) && tsSec > 1_000_000_000 ? new Date(tsSec * 1000) : new Date();
+  const occurredAt = parseWebhookTimestamp(msg.timestamp);
 
   const rawType = (msg.type || 'other').toLowerCase();
   let messageType: ParsedWhatsAppEvent['messageType'] = 'OTHER';
@@ -146,11 +181,93 @@ export function extractWhatsAppCoexistenceEvents(
         }
       }
 
-      if (change.field === 'smb_message_echoes' && Array.isArray(value.message_echoes)) {
-        for (const echo of value.message_echoes) {
-          const parsed = mapWhatsAppMessage(echo, 'OUTBOUND_ECHO', contactNameByWaId);
+      if (change.field === 'smb_message_echoes') {
+        const echoes = Array.isArray(value.message_echoes)
+          ? value.message_echoes
+          : Array.isArray(value.messages)
+            ? value.messages
+            : [];
+        const fallbackContactWaId = value.contacts?.[0]?.wa_id;
+        for (const echo of echoes) {
+          const parsed = mapWhatsAppMessage(
+            echo,
+            'OUTBOUND_ECHO',
+            contactNameByWaId,
+            fallbackContactWaId
+          );
           if (parsed) results.push(parsed);
         }
+      }
+    }
+  }
+
+  // Also support ChakraHQ Normalized Event Webhooks (`{ event: "message" | "smb_message_echo" | "message_echo", payload: {...} }`)
+  if (results.length === 0 && payload?.event && payload?.payload) {
+    const evt = payload.event.toLowerCase().trim();
+    if (evt === 'message' || evt === 'smb_message_echo' || evt === 'message_echo') {
+      const p = payload.payload;
+      const isEcho =
+        evt === 'smb_message_echo' ||
+        evt === 'message_echo' ||
+        (p.direction || '').toUpperCase() === 'OUTBOUND';
+      const direction: 'INBOUND' | 'OUTBOUND_ECHO' = isEcho ? 'OUTBOUND_ECHO' : 'INBOUND';
+      const rawCustomer = isEcho
+        ? p.to || p.customerPhoneNumber || p.chat?.primaryContactHandle?.value || p.contact?.phone
+        : p.from || p.customerPhoneNumber || p.chat?.primaryContactHandle?.value || p.contact?.phone;
+      const customerPhoneE164 = normalizeWhatsAppPhoneE164(rawCustomer);
+      const externalMessageId = (p.externalId || p.id || '').trim();
+
+      if (customerPhoneE164 && externalMessageId) {
+        const rawType = (p.type || p.dataType || 'text').toLowerCase().trim();
+        let messageType: ParsedWhatsAppEvent['messageType'] = 'OTHER';
+        let textContent: string | null = null;
+        let mediaId: string | null = null;
+        let mediaMimeType: string | null = null;
+
+        const textBody =
+          typeof p.text === 'string'
+            ? p.text.trim()
+            : (p.text?.body || p.body?.body || '').trim();
+
+        if (rawType === 'text') {
+          messageType = 'TEXT';
+          textContent = textBody || null;
+        } else if (rawType === 'image') {
+          messageType = 'IMAGE';
+          mediaId = p.image?.id || null;
+          mediaMimeType = p.image?.mime_type || p.body?.mime_type || 'image/jpeg';
+          textContent = (p.image?.caption || p.body?.caption || textBody).trim() || null;
+        } else if (rawType === 'audio' || rawType === 'voice') {
+          messageType = 'AUDIO';
+          mediaId = p.audio?.id || null;
+          mediaMimeType = p.audio?.mime_type || p.body?.mime_type || 'audio/ogg';
+        } else if (rawType === 'document' || rawType === 'file') {
+          messageType = 'FILE';
+          mediaId = p.document?.id || null;
+          mediaMimeType = p.document?.mime_type || p.body?.mime_type || 'application/pdf';
+          const fname = p.document?.filename || p.body?.filename;
+          const cap = (p.document?.caption || p.body?.caption || '').trim();
+          const label = fname ? `[ไฟล์: ${fname}]` : '[ส่งเอกสาร]';
+          textContent = cap ? `${label} ${cap}` : label;
+        } else {
+          textContent = textBody || null;
+        }
+
+        const displayName =
+          p.chat?.primaryContact?.name?.trim() || p.contact?.name?.trim() || null;
+
+        results.push({
+          externalMessageId,
+          customerPhoneE164,
+          customerDisplayName: displayName,
+          direction,
+          senderType: isEcho ? 'STAFF' : 'CUSTOMER',
+          messageType,
+          textContent,
+          mediaId,
+          mediaMimeType,
+          occurredAt: parseWebhookTimestamp(p.timestamp ?? p.createdAt),
+        });
       }
     }
   }
@@ -355,6 +472,7 @@ export async function processWhatsAppWebhookEvents(
   const { boundOnlyMode } = getWhatsAppConfig();
   const threadsToFlag = new Set<string>();
   const threadsToClear = new Set<string>();
+  const chatUpdatedDeals = new Set<string>();
   let ingestedCount = 0;
 
   for (const ev of events) {
@@ -370,24 +488,61 @@ export async function processWhatsAppWebhookEvents(
         select: {
           id: true,
           displayName: true,
+          companyId: true,
           pinnedOpportunityId: true,
           status: true,
           pinnedOpportunity: { select: { id: true, status: true, aiEnabled: true } },
         },
       });
 
+      let latestAccountOpenDeal: { id: string; aiEnabled: boolean } | null = null;
+      if (
+        thread &&
+        thread.status === 'ACTIVE' &&
+        thread.companyId &&
+        (!thread.pinnedOpportunityId || thread.pinnedOpportunity?.status !== 'OPEN')
+      ) {
+        latestAccountOpenDeal = await prisma.opportunity.findFirst({
+          where: { companyId: thread.companyId, status: 'OPEN' },
+          orderBy: { updatedAt: 'desc' },
+          select: { id: true, aiEnabled: true },
+        });
+      }
+
+      const routing = resolveWhatsAppBoundRouting({
+        boundOnlyMode,
+        thread: thread
+          ? {
+              status: thread.status,
+              companyId: thread.companyId,
+              pinnedOpportunityId: thread.pinnedOpportunityId,
+              pinnedOpportunityStatus: thread.pinnedOpportunity?.status ?? null,
+            }
+          : null,
+        latestAccountOpenDealId: latestAccountOpenDeal?.id ?? null,
+      });
+
       // Bound-Only Whitelist Privacy Guard (default ON for personal/freelance WhatsApp Coexistence):
-      // Strictly ignore any phone number not explicitly bound to an OPEN CRM deal card.
+      // Strictly ignore any phone number not explicitly whitelisted on an Account/OPEN deal card.
       // Zero DB writes, zero media downloads, zero Gemini calls for personal/family chats.
-      if (boundOnlyMode) {
-        if (
-          !thread ||
-          thread.status !== 'ACTIVE' ||
-          !thread.pinnedOpportunityId ||
-          thread.pinnedOpportunity?.status !== 'OPEN'
-        ) {
-          continue;
-        }
+      if (routing.action === 'IGNORE') {
+        continue;
+      }
+
+      if (routing.action === 'REPIN_TO_ACCOUNT_OPEN_DEAL' && thread && latestAccountOpenDeal) {
+        await prisma.channelThread.update({
+          where: { id: thread.id },
+          data: { pinnedOpportunityId: latestAccountOpenDeal.id },
+        });
+        thread = {
+          ...thread,
+          pinnedOpportunityId: latestAccountOpenDeal.id,
+          pinnedOpportunity: {
+            id: latestAccountOpenDeal.id,
+            status: 'OPEN',
+            aiEnabled: latestAccountOpenDeal.aiEnabled,
+          },
+        };
       }
 
       if (!thread) {
@@ -402,6 +557,7 @@ export async function processWhatsAppWebhookEvents(
           select: {
             id: true,
             displayName: true,
+            companyId: true,
             pinnedOpportunityId: true,
             status: true,
             pinnedOpportunity: { select: { id: true, status: true, aiEnabled: true } },
@@ -491,6 +647,9 @@ export async function processWhatsAppWebhookEvents(
       });
 
       ingestedCount += 1;
+      if (opportunityId) {
+        chatUpdatedDeals.add(opportunityId);
+      }
 
       // Flag card on inbound customer message; clear pending red border when staff replies from mobile (OUTBOUND_ECHO)
       if (ev.direction === 'INBOUND' && hasUsefulContent && opportunityId && aiEnabled) {
@@ -541,6 +700,14 @@ export async function processWhatsAppWebhookEvents(
     } catch (err) {
       console.warn('[WHATSAPP-CLEAR-DEAL-WARN]', dealId, err);
     }
+  }
+
+  for (const dealId of chatUpdatedDeals) {
+    await notifyPrivatePipelineUpdate(dealId, {
+      action: 'EXTERNAL_CHAT_UPDATED',
+      dealId,
+      platform: 'WHATSAPP_COEX',
+    }).catch(() => {});
   }
 
   return { ingestedCount, batchedThreads: flaggedDeals };

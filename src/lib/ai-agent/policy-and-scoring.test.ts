@@ -22,8 +22,21 @@ import {
   computeSilenceMetrics,
   extractPhoneHintsFromTexts,
 } from './context';
+import {
+  formatActivityIndexLine,
+  formatDealContextSections,
+  formatExternalMessageIndexLine,
+  formatQuotationIndexLine,
+  summarizeAccountPurchaseHistory,
+  type DealIntelligenceContext,
+} from './context-formatter';
 import { scoreDealMatchForMessage } from './line-ingestion';
 import { extractWhatsAppCoexistenceEvents } from './whatsapp-ingestion';
+import { resolveWhatsAppBoundRouting } from './whatsapp-routing';
+import {
+  buildRewriteActivityPrompt,
+  buildSmartOverviewChips,
+} from './overview-chips';
 import {
   formatDynamicFewShotPromptBlock,
   isDuplicateAdviceTodo,
@@ -1246,4 +1259,456 @@ test('chakra pass-through: verifies X-Chakra-Signature-256 raw hex HMAC and reje
   assert.equal(verifyChakraWebhookSignature(`${rawBody} `, validHex, secret), false);
   assert.equal(verifyChakraWebhookSignature(rawBody, 'deadbeef', secret), false);
   assert.equal(verifyChakraWebhookSignature(rawBody, validHex, ''), false);
+});
+
+test('card actions channels key & account-level WhatsApp whitelist auto-routing', () => {
+  // 1. On-demand SWR key loads ONLY when Card Actions drawer is open
+  assert.equal(dealChannelsKey('deal-1', 'actions', false), null);
+  assert.deepEqual(dealChannelsKey('deal-1', 'actions', true), ['deal-ai-channels', 'deal-1']);
+  assert.equal(dealChannelsKey('deal-1', 'activity', true), null);
+
+  // 2. Bound-only privacy mode: drops unknown or archived personal numbers completely
+  assert.deepEqual(
+    resolveWhatsAppBoundRouting({
+      boundOnlyMode: true,
+      thread: null,
+      latestAccountOpenDealId: 'deal-open-2',
+    }),
+    { action: 'IGNORE', targetOpportunityId: null }
+  );
+  assert.deepEqual(
+    resolveWhatsAppBoundRouting({
+      boundOnlyMode: true,
+      thread: {
+        status: 'ARCHIVED',
+        companyId: 'comp-1',
+        pinnedOpportunityId: 'deal-open-1',
+        pinnedOpportunityStatus: 'OPEN',
+      },
+      latestAccountOpenDealId: 'deal-open-2',
+    }),
+    { action: 'IGNORE', targetOpportunityId: null }
+  );
+
+  // 3. Multi-project account: pinned OPEN card always wins
+  assert.deepEqual(
+    resolveWhatsAppBoundRouting({
+      boundOnlyMode: true,
+      thread: {
+        status: 'ACTIVE',
+        companyId: 'comp-1',
+        pinnedOpportunityId: 'deal-pinned',
+        pinnedOpportunityStatus: 'OPEN',
+      },
+      latestAccountOpenDealId: 'deal-newer',
+    }),
+    { action: 'USE_PINNED', targetOpportunityId: 'deal-pinned' }
+  );
+
+  // 4. Repeat customer: old pinned card closed WON -> auto-routes to Account's new OPEN card
+  assert.deepEqual(
+    resolveWhatsAppBoundRouting({
+      boundOnlyMode: true,
+      thread: {
+        status: 'ACTIVE',
+        companyId: 'comp-1',
+        pinnedOpportunityId: 'deal-old-won',
+        pinnedOpportunityStatus: 'WON',
+      },
+      latestAccountOpenDealId: 'deal-new-order',
+    }),
+    { action: 'REPIN_TO_ACCOUNT_OPEN_DEAL', targetOpportunityId: 'deal-new-order' }
+  );
+
+  // 5. Account has no OPEN cards right now under bound-only mode -> ignore (do not auto-create)
+  assert.deepEqual(
+    resolveWhatsAppBoundRouting({
+      boundOnlyMode: true,
+      thread: {
+        status: 'ACTIVE',
+        companyId: 'comp-1',
+        pinnedOpportunityId: 'deal-old-won',
+        pinnedOpportunityStatus: 'WON',
+      },
+      latestAccountOpenDealId: null,
+    }),
+    { action: 'IGNORE', targetOpportunityId: null }
+  );
+});
+
+test('smart AI Overview chips: adapts contextually to empty card, incoming WhatsApp chat, and silent deals', () => {
+  // 1. Brand-new empty card -> single lightweight intro chip
+  const emptyChips = buildSmartOverviewChips({
+    hasPendingAiPlan: false,
+    hasCustomerChat: false,
+    hasInteractiveChat: false,
+    activeInteractiveChannel: null,
+    riskLevel: 'NONE',
+    isEmptyNewCard: true,
+  });
+  assert.deepEqual(
+    emptyChips.map((c) => c.label),
+    ['Draft intro message']
+  );
+
+  // 2. Incoming WhatsApp chat -> Draft WhatsApp reply + Summarize to Activity
+  const waChips = buildSmartOverviewChips({
+    hasPendingAiPlan: true,
+    hasCustomerChat: true,
+    hasInteractiveChat: true,
+    activeInteractiveChannel: 'WHATSAPP_COEX',
+    riskLevel: 'NONE',
+    isEmptyNewCard: false,
+  });
+  assert.deepEqual(
+    waChips.map((c) => c.label),
+    ['Draft WhatsApp reply', 'Summarize to Activity']
+  );
+
+  // 3. Stale/silent deal (WARNING/CRITICAL) without active customer chat -> Draft follow-up + Set follow-up date
+  const staleChips = buildSmartOverviewChips({
+    hasPendingAiPlan: false,
+    hasCustomerChat: false,
+    hasInteractiveChat: false,
+    activeInteractiveChannel: null,
+    riskLevel: 'WARNING',
+    isEmptyNewCard: false,
+  });
+  assert.deepEqual(
+    staleChips.map((c) => c.label),
+    ['Draft follow-up', 'Set follow-up date']
+  );
+
+  // 4. Merged AI Rewriter prompt preserves raw chat / rough notes cleanly
+  const rewritePrompt = buildRewriteActivityPrompt('โทรคุยแล้ว ลูกค้าขอตัวอย่าง 3 สูตร ราคา 45 บาท');
+  assert.ok(rewritePrompt.includes('โทรคุยแล้ว ลูกค้าขอตัวอย่าง 3 สูตร'));
+  assert.ok(rewritePrompt.includes('Activity'));
+});
+
+test('JIT context formatter: JNV Trading 16-item regression — never truncates silently, exposes replies & quotation items, and keeps Gemini static prefix cache-invariant', () => {
+  // Exact 16-product Activity Log from JNV Trading (previously chopped silently at char 400 after item #9!)
+  const jnv16ProductsPost = [
+    'นำเสนอสินค้าไปวันที่ 20/5/69',
+    'รายการที่นำเสนอ',
+    '1 แคร์บิว เคราติน แชมพู 400 กรัม',
+    '2 แคร์บิว แฮร์ ทรีทเม้นท์ เคราติน 500 มล.',
+    '3 แคร์บิว แฮร์ ทรีทเม้นท์ เคราติน 50 มล.',
+    '4 แคร์บิว ลีฟ ออน แฮร์ เคราติน 220 มล.',
+    '5 แคร์บิว แฮร์ เซรั่ม เคราติน 280 มล.',
+    '6 แคร์บิว เคราติน แชมพู 50 กรัม',
+    '7 แคร์บิว ลีฟ ออน แฮร์ เคราติน 50 มล.',
+    '8 แคร์บิว ซิลกี้ แฮร์ ออยล์ เคราติน 58 มล.',
+    '9 แคร์บิว ซิลกี้ แฮร์ ออยล์ เคราติน 12 มล.',
+    '10 ชุดคู่ แคร์บิว ทรีทเม้นท์ มะพร้าว 500 มล.',
+    '11 แคร์บิว เกลือสปา มะขาม 700 กรัม',
+    '12 แคร์บิว โกทมิลค์ ชาวเวอร์ครีม สีชมพู 1000 กรัม',
+    '13 New แคร์บิว แฮร์ คัลเลอร์ แชมพู สีดำธรรมชาติ 30 มล.',
+    '14 New แคร์บิว แฮร์ คัลเลอร์ แชมพู สีน้ำตาลอ่อน 30 มล.',
+    '15 น้ำมัน ดอกโมก 450 ml (รีฟิว) แคร์บิว',
+    '16 ครีมทาผิว วิตามินอี สีชมพู 500 กรัม แคร์บิว',
+  ].join('\n');
+
+  assert.ok(
+    jnv16ProductsPost.length > 500,
+    'Fixture must exceed default 500-char inline limit to reproduce JNV Trading truncation'
+  );
+
+  // 1. Default 500-char advisor index MUST emit explicit TRUNCATED directive with exact ID and remaining chars
+  const advisorLine = formatActivityIndexLine({
+    id: 'act_jnv_16',
+    authorName: 'YUI',
+    type: 'COMMENT',
+    content: jnv16ProductsPost,
+    createdAt: new Date('2026-05-27T00:00:00+07:00'),
+    replies: [
+      {
+        id: 'rep_1',
+        authorName: 'BOY',
+        content: 'คุณฝนสนใจตัวมะพร้าวกับวิตามินอีเป็นพิเศษ',
+        createdAt: new Date('2026-05-28T09:00:00+07:00'),
+      },
+    ],
+  });
+  assert.ok(advisorLine.includes('[id=act_jnv_16 |'));
+  assert.ok(
+    advisorLine.includes('TRUNCATED +') &&
+      advisorLine.includes('get_activity_details(["act_jnv_16"])'),
+    'Must explicitly warn AI and instruct calling get_activity_details(["act_jnv_16"])'
+  );
+  assert.ok(
+    advisorLine.includes('↳ [') && advisorLine.includes('คุณฝนสนใจตัวมะพร้าวกับวิตามินอีเป็นพิเศษ'),
+    'Must surface threaded replies inline'
+  );
+
+  // 2. Single-shot Overview (900-char inline limit) keeps all 16 items verbatim with zero truncation
+  const overviewLine = formatActivityIndexLine(
+    {
+      id: 'act_jnv_16',
+      authorName: 'YUI',
+      type: 'COMMENT',
+      content: jnv16ProductsPost,
+      createdAt: new Date('2026-05-27T00:00:00+07:00'),
+      replies: [],
+    },
+    { inlineLimit: 900 }
+  );
+  assert.ok(!overviewLine.includes('TRUNCATED'));
+  assert.ok(overviewLine.includes('16 ครีมทาผิว วิตามินอี สีชมพู 500 กรัม แคร์บิว'));
+
+  // 3. Quotation index surfaces line-item summary + get_quotation_details directive
+  const quoteLine = formatQuotationIndexLine({
+    id: 'qt-1',
+    quoteNumber: 'QT-2026-088',
+    status: 'SENT',
+    totalAmount: 185000,
+    currency: 'THB',
+    incoterm: 'FOB Bangkok',
+    totalCartons: 50,
+    totalPieces: 1200,
+    createdAt: new Date('2026-06-01T10:00:00+07:00'),
+    items: [
+      {
+        productName: 'Carebeau Keratin Shampoo 400g',
+        formula: 'Keratin',
+        quantity: 20,
+        units: 480,
+        cartonQty: 24,
+        unitPrice: 85,
+        totalPrice: 40800,
+      },
+      {
+        productName: 'Carebeau Coconut Hair Treatment 500ml',
+        formula: 'Coconut',
+        quantity: 30,
+        units: 720,
+        cartonQty: 24,
+        unitPrice: 95,
+        totalPrice: 68400,
+      },
+    ],
+  });
+  assert.ok(quoteLine.includes('2 รายการ:'));
+  assert.ok(quoteLine.includes('Carebeau Keratin Shampoo 400g'));
+  assert.ok(quoteLine.includes('get_quotation_details("QT-2026-088")'));
+
+  // 4. External message formatter warns explicitly on long OCR/chat (>900 chars)
+  const longOcr = 'A'.repeat(1100);
+  const extLine = formatExternalMessageIndexLine({
+    id: 'ext-1',
+    threadId: 'thr-1',
+    platform: 'WHATSAPP_COEX',
+    senderType: 'CUSTOMER',
+    senderDisplayName: 'Ms. Fon',
+    messageType: 'DOCUMENT',
+    textContent: 'Please quote this list',
+    transcriptOrOcr: longOcr,
+    batchStatus: 'PROCESSED',
+    occurredAt: new Date('2026-09-18T11:00:00+07:00'),
+  });
+  assert.ok(extLine.includes('TRUNCATED +') && extLine.includes('search_deal_messages()'));
+
+  // 5. Gemini 2.5 Implicit Context Caching: Static Prefix MUST remain byte-identical across different days/clocks!
+  const makeCtx = (todayThaiDisplay: string, silenceDays: number): DealIntelligenceContext => ({
+    deal: {
+      id: 'deal-jnv',
+      topic: 'ทักทายหลัง Visit (JNV)',
+      type: 'SALES',
+      status: 'OPEN',
+      value: null,
+      currency: 'THB',
+      dueDate: null,
+      goodsReadyDate: null,
+      goodsLoadingDate: null,
+      factoryConfirmedReadyDate: null,
+      reserveId: null,
+      invoiceId: null,
+      pipelineStageId: 'stg-1',
+      companyId: 'comp-jnv',
+      ownerId: 'user-yui',
+      aiEnabled: true,
+      createdAt: new Date('2026-05-20T00:00:00+07:00'),
+      updatedAt: new Date('2026-11-23T09:15:00+07:00'),
+      stage: { id: 'stg-1', name: 'Follow-up', order: 2 },
+      company: {
+        id: 'comp-jnv',
+        name: 'JNV Trading',
+        displayName: 'JNV',
+        type: 'EXPORTER',
+        country: 'Thailand',
+        phone: '065-9855733',
+        email: null,
+        phones: [],
+        emails: [],
+        contacts: [],
+      },
+      owner: { id: 'user-yui', name: 'YUI', isAiSystemUser: false, departments: [] },
+      teamMembers: [{ id: 'user-boy', name: 'BOY' }],
+      progressFlow: null,
+    },
+    timing: {
+      todayBangkokIso: silenceDays === 10 ? '2026-12-03' : '2026-12-16',
+      todayThaiDisplay,
+      lastActivityAt: new Date('2026-11-23T09:15:00+07:00'),
+      silenceCalendarDays: silenceDays,
+      silenceBusinessDays: silenceDays - 2,
+      timingStatus: 'RED_OVERDUE',
+      dueDateStatusText: 'ยังไม่ได้ตั้ง Due Date',
+    },
+    activities: [
+      {
+        id: 'act_jnv_16',
+        authorName: 'YUI',
+        type: 'COMMENT',
+        content: jnv16ProductsPost,
+        createdAt: new Date('2026-05-27T00:00:00+07:00'),
+        replies: [],
+      },
+    ],
+    notes: [],
+    teamChat: [],
+    quotations: [],
+    boundChannels: [],
+    externalMessages: [],
+    hasInteractiveChatChannel: false,
+    isPhoneOrOfflineOnly: true,
+    detectedPhones: ['065-9855733'],
+    aiSummaryText: 'JNV Trading summary',
+    dealWorkingMemory: { openCustomerQuestions: ['Feedback รอบ 18 ก.ย.'], knownDealFacts: [], updatedAt: null },
+    accountProfile: sanitizeAccountLivingProfile(null),
+    accountProfileLastRefreshedAt: null,
+    accountHistoricalDeals: [],
+    accountCustomPrices: [],
+    siblingOpenDeals: [],
+  });
+
+  const day1 = formatDealContextSections(makeCtx('3 ธ.ค. 2569 (2026-12-03)', 10));
+  const day2 = formatDealContextSections(makeCtx('16 ธ.ค. 2569 (2026-12-16)', 23));
+
+  assert.equal(
+    day1.staticPrefix,
+    day2.staticPrefix,
+    'Static prefix MUST stay byte-identical across days for Gemini 2.5 Implicit Context Caching hits'
+  );
+  assert.ok(!day1.staticPrefix.includes('3 ธ.ค. 2569'));
+  assert.ok(day1.dynamicTail.includes('3 ธ.ค. 2569'));
+  assert.ok(day2.dynamicTail.includes('16 ธ.ค. 2569'));
+  assert.ok(day1.staticPrefix.includes('get_account_purchase_history()'));
+});
+
+test('on-demand account purchase history aggregator: merges repeat SKUs across WON/INVOICED deals, computes reorder recency, and honors confirmedOnly', () => {
+  const now = new Date('2026-12-16T10:00:00+07:00');
+  const quotations = [
+    {
+      quoteNumber: 'QT-2026-010',
+      documentType: 'QUOTATION',
+      status: 'INVOICED',
+      currency: 'THB',
+      totalAmount: 120000,
+      totalCartons: 30,
+      totalPieces: 720,
+      createdAt: new Date('2026-09-16T10:00:00+07:00'), // 91 days ago
+      opportunityTopic: 'Container Q3 (JNV)',
+      opportunityStatus: 'WON',
+      items: [
+        {
+          productName: 'Carebeau Keratin Shampoo 400g',
+          formula: 'Keratin',
+          brand: 'Carebeau',
+          variantId: 'var-keratin-400',
+          cartons: 20,
+          units: 480,
+          unitPrice: 82,
+          totalPrice: 39360,
+        },
+        {
+          productName: 'Carebeau Vitamin E Cream 500g',
+          formula: 'Pink',
+          brand: 'Carebeau',
+          variantId: 'var-vite-500',
+          cartons: 10,
+          units: 240,
+          unitPrice: 95,
+          totalPrice: 22800,
+        },
+      ],
+    },
+    {
+      quoteNumber: 'QT-2026-004',
+      documentType: 'QUOTATION',
+      status: 'APPROVED',
+      currency: 'THB',
+      totalAmount: 80000,
+      totalCartons: 15,
+      totalPieces: 360,
+      createdAt: new Date('2026-06-16T10:00:00+07:00'),
+      opportunityTopic: 'Initial Trial (JNV)',
+      opportunityStatus: 'WON',
+      items: [
+        {
+          productName: 'Carebeau Keratin Shampoo 400g',
+          formula: 'Keratin',
+          brand: 'Carebeau',
+          variantId: 'var-keratin-400',
+          cartons: 15,
+          units: 360,
+          unitPrice: 85,
+          totalPrice: 30600,
+        },
+      ],
+    },
+    {
+      quoteNumber: 'QT-2026-019',
+      documentType: 'QUOTATION',
+      status: 'SENT',
+      currency: 'THB',
+      totalAmount: 45000,
+      totalCartons: 10,
+      totalPieces: 240,
+      createdAt: new Date('2026-11-20T10:00:00+07:00'),
+      opportunityTopic: 'New Hair Oil Pitch',
+      opportunityStatus: 'OPEN',
+      items: [
+        {
+          productName: 'Carebeau Silky Hair Oil 58ml',
+          formula: 'Keratin',
+          brand: 'Carebeau',
+          variantId: 'var-oil-58',
+          cartons: 10,
+          units: 240,
+          unitPrice: 60,
+          totalPrice: 14400,
+        },
+      ],
+    },
+  ];
+
+  const customPrices = new Map([['var-keratin-400', { price: 80, currency: 'THB' }]]);
+
+  // 1. All non-rejected quotes (confirmed + SENT)
+  const all = summarizeAccountPurchaseHistory({
+    quotations,
+    customPricesByVariantId: customPrices,
+    now,
+  });
+  assert.equal(all.totalQuotationsScanned, 3);
+  assert.equal(all.confirmedQuotationsCount, 2);
+  assert.equal(all.products.length, 3);
+  // Top product is repeat confirmed SKU with summed cartons (20 + 15 = 35) and latest price (82)
+  assert.equal(all.products[0].productName, 'Carebeau Keratin Shampoo 400g');
+  assert.equal(all.products[0].confirmedOrderCount, 2);
+  assert.equal(all.products[0].totalCartons, 35);
+  assert.equal(all.products[0].lastUnitPrice, 82);
+  assert.equal(all.products[0].customAccountPrice, '80 THB');
+  assert.equal(all.products[0].daysSinceLastActivity, 91);
+
+  // 2. Confirmed-only filter excludes unconfirmed SENT pitch
+  const confirmedOnly = summarizeAccountPurchaseHistory({
+    quotations,
+    customPricesByVariantId: customPrices,
+    confirmedOnly: true,
+    now,
+  });
+  assert.equal(confirmedOnly.totalQuotationsScanned, 2);
+  assert.equal(confirmedOnly.products.length, 2);
+  assert.ok(!confirmedOnly.products.some((p) => p.productName.includes('Hair Oil')));
 });

@@ -1,4 +1,4 @@
-import type { ActivityLog, User } from '@prisma/client';
+import type { ActivityLog, Role, User } from '@prisma/client';
 
 export type ActivityLogWithRelations = ActivityLog & {
   user: User;
@@ -149,6 +149,17 @@ export function dealProgressKey(
   return ['deal-progress-flow', dealId];
 }
 
+/** On-Demand Tab Cache Key: only fetch Account Gmail threads when Inbox tab is active */
+export function dealInboxKey(
+  companyId: string | null | undefined,
+  activeTab: string,
+  isOpen: boolean,
+  keyword = '',
+): [string, string, string] | null {
+  if (!isOpen || !companyId || activeTab !== 'inbox') return null;
+  return ['account-gmail-inbox', companyId, keyword.trim().toLowerCase()];
+}
+
 import { parseTierPrefix, type UpdateGrade, type UpdateTier } from './pipeline-update-quality';
 
 export interface ParsedLogAttachment {
@@ -202,5 +213,50 @@ export function parseLogContent(content: string) {
     isCardProgress: tierMeta.isCardProgress,
     effectiveHours: tierMeta.effectiveHours,
   };
+}
+
+export function buildInitialActivityFallback(
+  dealId: string,
+  activityLogs:
+    | Array<{
+        id: string;
+        content: string;
+        type: ActivityLog['type'];
+        createdAt: Date;
+        user?: { name?: string | null; image?: string | null } | null;
+      }>
+    | undefined
+): ActivityLogPage[] | undefined {
+  if (!activityLogs) return undefined;
+  const items: ActivityLogWithRelations[] = activityLogs.map((l) => ({
+    id: l.id,
+    content: l.content,
+    type: l.type,
+    createdAt: l.createdAt,
+    user: {
+      id: '',
+      name: l.user?.name ?? null,
+      email: null,
+      emailVerified: null,
+      image: l.user?.image ?? null,
+      role: 'GENERAL' as Role,
+      isAiSystemUser: false,
+      lineUserId: null,
+      lineDisplayName: null,
+      lineNotifyEnabled: false,
+      lineLinkCode: null,
+      lineLinkCodeExpiresAt: null,
+      createdAt: l.createdAt,
+      updatedAt: l.createdAt,
+      lastActive: l.createdAt,
+    },
+    replies: [],
+    isEdited: false,
+    parentId: null,
+    opportunityId: dealId,
+    userId: '',
+    updatedAt: l.createdAt,
+  }));
+  return [{ data: items, nextCursor: undefined }];
 }
 

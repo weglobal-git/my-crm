@@ -3,13 +3,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useSWRConfig } from 'swr';
 import {
-  Bot,
   Paperclip,
   Download,
   MoreHorizontal,
   X,
   Send,
 } from 'lucide-react';
+import { GeminiIcon } from '@/components/ui/GeminiIcon';
 import type { User } from '@prisma/client';
 import { editActivityLog, addActivityLog, deleteActivityLog } from '@/lib/actions/opportunity';
 import type { OpportunityWithRelations } from '@/components/pipeline/KanbanCard';
@@ -495,7 +495,7 @@ function ActivityCommentImpl({
           >
             {targetQ.source === 'AI' ? (
               <div className="w-full h-full bg-gradient-to-br from-purple-600 to-indigo-600 flex items-center justify-center">
-                <Bot className="w-5 h-5 text-white" />
+                <GeminiIcon className="w-5 h-5 text-white" />
               </div>
             ) : log.user?.image ? (
               <img src={log.user.image} alt="Avatar" className="w-full h-full object-cover" />

@@ -33,13 +33,8 @@ export async function getProductCategories(): Promise<{ id?: string; category: s
   return cachedQuery(
     async () => {
       try {
-        const dbCategoriesPromise: Promise<{ id: string; name: string; order: number; isDefault?: boolean }[]> =
-          (prisma as any).productCategory
-            ? (prisma as any).productCategory.findMany({ orderBy: { order: "asc" } })
-            : prisma.$queryRaw<any[]>`SELECT id, name, "order", "isDefault" FROM "ProductCategory" ORDER BY "order" ASC`;
-
         const [dbCategories, productCounts] = await Promise.all([
-          dbCategoriesPromise,
+          prisma.productCategory.findMany({ orderBy: { order: "asc" } }),
           prisma.product.groupBy({
             by: ["category"],
             _count: { _all: true },
@@ -95,13 +90,8 @@ export async function getProductBrands(): Promise<{ id?: string; brand: string; 
   return cachedQuery(
     async () => {
       try {
-        const dbBrandsPromise: Promise<{ id: string; name: string; order: number; isDefault?: boolean }[]> =
-          (prisma as any).productBrand
-            ? (prisma as any).productBrand.findMany({ orderBy: { order: "asc" } })
-            : prisma.$queryRaw<any[]>`SELECT id, name, "order", "isDefault" FROM "ProductBrand" ORDER BY "order" ASC`;
-
         const [dbBrands, productCounts] = await Promise.all([
-          dbBrandsPromise,
+          prisma.productBrand.findMany({ orderBy: { order: "asc" } }),
           prisma.product.groupBy({
             by: ["brand"],
             _count: { _all: true },

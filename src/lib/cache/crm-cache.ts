@@ -17,6 +17,7 @@ export const CRM_CACHE_TAGS = {
   leaves: "crm:leaves",
   pipelineStages: "crm:pipeline-stages",
   pipelineStageTitles: "crm:pipeline-stage-titles",
+  progressTemplates: "crm:progress-templates",
   usersDirectory: "crm:users-directory",
   productTaxonomy: "crm:product-taxonomy",
   productList: "crm:product-list",
@@ -102,6 +103,10 @@ export function invalidateCrmPipelineMetaTags(): void {
     CRM_CACHE_TAGS.pipelineStages,
     CRM_CACHE_TAGS.pipelineStageTitles,
   ]);
+}
+
+export function invalidateCrmProgressTemplateTags(): void {
+  invalidateCrmTags(CRM_CACHE_TAGS.progressTemplates);
 }
 
 export function invalidateCrmUsersDirectoryTags(): void {

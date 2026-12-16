@@ -3,7 +3,7 @@
 import { useState, useMemo, useEffect, useRef } from "react";
 import { X, Search, Check, Minus, UserPlus, ArrowRightLeft, Loader2, ChevronDown, ChevronRight } from "lucide-react";
 import useSWR from "swr";
-import { getAllUsers } from "@/lib/actions/users";
+import { fetchCrmUsersDirectory } from "@/lib/pipeline-drawer-fetchers";
 import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 
 export interface UserItem {
@@ -61,10 +61,10 @@ export function MemberSelectDrawer({
     }
   }
 
-  // 1. SWR Fetch with 2-minute deduplication and global cache for 0ms instant display
+  // 1. SWR Fetch with 2-minute deduplication and parallel HTTP GET for 0ms instant display
   const { data: allUsers = [], isLoading } = useSWR<UserItem[]>(
     isOpen ? "all-users" : null,
-    getAllUsers,
+    fetchCrmUsersDirectory,
     { revalidateOnFocus: false, dedupingInterval: 120_000 }
   );
 

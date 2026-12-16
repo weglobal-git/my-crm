@@ -6,11 +6,8 @@ import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { Check, Loader2, Pencil, RotateCcw, X } from "lucide-react";
 import { KanbanCard, OpportunityWithRelations, type CardTimingState } from "./KanbanCard";
 import type { PendingAcceleratorInfo } from "@/lib/actions/ai-accelerator";
-import type { DealTodoItem } from "@/lib/actions/notes";
 import { updatePipelineStageDepartmentTitle } from "@/lib/actions/pipeline-stage-title";
 import { useDialog } from "@/providers/DialogProvider";
-
-const EMPTY_TODOS: DealTodoItem[] = [];
 
 interface KanbanColumnProps {
   id: string;
@@ -29,7 +26,6 @@ interface KanbanColumnProps {
   redCardsCount?: number;
   cardTimingMap?: Map<string, CardTimingState>;
   pendingAcceleratorsMap?: Record<string, PendingAcceleratorInfo | number>;
-  pendingTodosMap?: Record<string, DealTodoItem[]>;
   pinnedDealIds?: Set<string>;
   onTogglePinDeal?: (dealId: string) => void;
   ownerFilter?: string;
@@ -56,7 +52,6 @@ export const KanbanColumn = memo(function KanbanColumn({
   redCardsCount = 0,
   cardTimingMap,
   pendingAcceleratorsMap,
-  pendingTodosMap,
   pinnedDealIds,
   onTogglePinDeal,
   ownerFilter = 'ALL',
@@ -228,7 +223,6 @@ export const KanbanColumn = memo(function KanbanColumn({
             const pendingEntry = pendingAcceleratorsMap?.[deal.id];
             const pendingCount =
               typeof pendingEntry === 'number' ? pendingEntry : (pendingEntry?.count || 0);
-            const dealTodos = pendingTodosMap?.[deal.id] || EMPTY_TODOS;
             const isPinned = pinnedDealIds
               ? pinnedDealIds.has(deal.id) || (pinnedDealIds.size === 0 && Boolean(deal.isPinned))
               : Boolean(deal.isPinned);
@@ -256,7 +250,6 @@ export const KanbanColumn = memo(function KanbanColumn({
                 isDueTodayProp={timing?.isDueToday}
                 isPostHolidayCheckInProp={timing?.isPostHolidayCheckIn}
                 pendingCountProp={pendingCount}
-                dealTodosProp={dealTodos}
                 isPinnedProp={isPinned}
                 onTogglePinDeal={onTogglePinDeal}
                 isCompanyFilteredProp={isCompanyFiltered}

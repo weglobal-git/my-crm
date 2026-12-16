@@ -1,16 +1,15 @@
 "use client";
 import React, { createContext, useContext, useEffect, useState, useMemo, useCallback, useRef } from "react";
-import { createPortal } from "react-dom";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { BellRing, Bot, Clock, FileText, Loader2, Star, ListTodo, Flame } from "lucide-react";
+import { BellRing, Clock, FileText, Loader2, Star } from "lucide-react";
+import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import { DealTypeIcon } from "./DealTypeBadge";
 import { usePermissions } from "@/providers/PermissionProvider";
 import { getOptimizedCloudinaryUrl } from "@/lib/utils";
 import { preload, useSWRConfig } from "swr";
-import { getOpportunityActivityLogs, updateOpportunityHotNote } from "@/lib/actions/opportunity";
-import { toggleOpportunityAiEnabled } from "@/lib/actions/ai-agent";
-import type { DealTodoItem } from "@/lib/actions/notes";
+import { updateOpportunityHotNote } from "@/lib/actions/opportunity";
+import { fetchDealActivityLogs } from "@/lib/pipeline-drawer-fetchers";
 import { formatBangkokDueDateShort } from "@/lib/business-days";
 
 function formatShortDueDate(dateVal: Date | string): string {
@@ -49,11 +48,9 @@ export { checkIsRedCard, checkIsYellowCard, getRedThreshold };
 export type { CardTimingState, KanbanCardDTO, PipelineCardDTO };
 export type OpportunityWithRelations = KanbanCardDTO;
 
-const EMPTY_DEAL_TODOS: DealTodoItem[] = [];
 const HOVER_PREFETCH_DELAY_MS = 120;
 
 export const PendingAcceleratorsContext = createContext<Record<string, PendingAcceleratorInfo | number>>({});
-export const PendingTodosContext = createContext<Record<string, DealTodoItem[]>>({});
 
 export interface OwnerFilterContextType {
   ownerFilter: string;
@@ -97,7 +94,6 @@ interface KanbanCardProps {
   isDueTodayProp?: boolean;
   isPostHolidayCheckInProp?: boolean;
   pendingCountProp?: number;
-  dealTodosProp?: DealTodoItem[];
   isPinnedProp?: boolean;
   onTogglePinDeal?: (dealId: string) => void;
   isCompanyFilteredProp?: boolean;
@@ -110,15 +106,12 @@ interface ResolvedCardBodyProps {
   isCompact?: boolean;
   onOpenPanel?: (tab: string) => void;
   onPanelIntent?: () => void;
-  currentUserId?: string;
-  currentUserRole?: string;
   highlight: boolean;
   isYellow: boolean;
   yellowStart: Date | null;
   isDueToday: boolean;
   isPostHolidayCheckIn: boolean;
   pendingCount: number;
-  dealTodos: DealTodoItem[];
   isPinned: boolean;
   onTogglePinDeal: (dealId: string) => void;
   isCompanyFiltered: boolean;
@@ -133,15 +126,12 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
   isCompact = false,
   onOpenPanel,
   onPanelIntent,
-  currentUserId,
-  currentUserRole,
   highlight,
   isYellow,
   yellowStart,
   isDueToday,
   isPostHolidayCheckIn,
   pendingCount,
-  dealTodos,
   isPinned,
   onTogglePinDeal,
   isCompanyFiltered,
@@ -152,65 +142,15 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
   const { canSee } = usePermissions();
   const { mutate: globalMutate } = useSWRConfig();
 
-  const hasPriorityTodo = dealTodos.some(t => t.isPinned);
-
-  const [isTodoPopoverOpen, setIsTodoPopoverOpen] = useState(false);
-  const [todoPopoverPos, setTodoPopoverPos] = useState({ left: 0, top: 0 });
-  const todoButtonRef = useRef<HTMLButtonElement>(null);
-  const todoLeaveTimerRef = useRef<NodeJS.Timeout | null>(null);
   const hoverPrefetchTimerRef = useRef<NodeJS.Timeout | null>(null);
-
-  const updateTodoPopoverPosition = useCallback(() => {
-    const rect = todoButtonRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const popoverWidth = 270;
-    const estimatedHeight = 180;
-    const spaceBelow = window.innerHeight - rect.bottom - 8;
-    const top = spaceBelow >= estimatedHeight ? rect.bottom + 6 : Math.max(8, rect.top - estimatedHeight - 6);
-    const left = Math.min(Math.max(8, rect.right - popoverWidth), window.innerWidth - popoverWidth - 8);
-    setTodoPopoverPos({ left, top });
-  }, []);
-
-  const handleTodoMouseEnter = useCallback(() => {
-    if (isDragging) return;
-    if (todoLeaveTimerRef.current) {
-      clearTimeout(todoLeaveTimerRef.current);
-      todoLeaveTimerRef.current = null;
-    }
-    updateTodoPopoverPosition();
-    setIsTodoPopoverOpen(true);
-  }, [isDragging, updateTodoPopoverPosition]);
-
-  const handleTodoMouseLeave = useCallback(() => {
-    todoLeaveTimerRef.current = setTimeout(() => {
-      setIsTodoPopoverOpen(false);
-    }, 150);
-  }, []);
 
   useEffect(() => {
     return () => {
-      if (todoLeaveTimerRef.current) {
-        clearTimeout(todoLeaveTimerRef.current);
-      }
       if (hoverPrefetchTimerRef.current) {
         clearTimeout(hoverPrefetchTimerRef.current);
       }
     };
   }, []);
-
-  if (isDragging && isTodoPopoverOpen) {
-    setIsTodoPopoverOpen(false);
-  }
-
-  useEffect(() => {
-    if (!isTodoPopoverOpen) return;
-    window.addEventListener('resize', updateTodoPopoverPosition);
-    window.addEventListener('scroll', updateTodoPopoverPosition, true);
-    return () => {
-      window.removeEventListener('resize', updateTodoPopoverPosition);
-      window.removeEventListener('scroll', updateTodoPopoverPosition, true);
-    };
-  }, [isTodoPopoverOpen, updateTodoPopoverPosition]);
 
   const [hotNote, setHotNote] = useState(deal.hotNote || '');
   const [isSavingHotNote, setIsSavingHotNote] = useState(false);
@@ -297,65 +237,8 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
   const targetOwnerId = deal.ownerId || deal.owner?.id;
   const hasPendingAiPlan = Boolean(deal.hasPendingAiPlan);
   const hasAiRisk = deal.aiRiskLevel === 'WARNING' || deal.aiRiskLevel === 'CRITICAL';
+  const aiEnabled = Boolean(deal.aiEnabled);
   void pendingCount;
-
-  // Per-card AI Agent active toggle (Optimistic <10ms + rollback on failure)
-  const [aiEnabled, setAiEnabled] = useState(Boolean(deal.aiEnabled));
-  const [isTogglingAi, setIsTogglingAi] = useState(false);
-  const aiToggleInFlightRef = useRef(false);
-
-  useEffect(() => {
-    if (!aiToggleInFlightRef.current) {
-      setAiEnabled(Boolean(deal.aiEnabled));
-    }
-  }, [deal.aiEnabled]);
-
-  const canToggleAi = Boolean(
-    deal.status === 'OPEN' &&
-      (currentUserRole === 'ADMIN' ||
-        currentUserRole === 'MANAGEMENT' ||
-        (currentUserId && (deal.ownerId === currentUserId || deal.owner?.id === currentUserId)))
-  );
-
-  const handleToggleAi = useCallback(async () => {
-    if (!canToggleAi || aiToggleInFlightRef.current) return;
-    const prevValue = aiEnabled;
-    const nextValue = !prevValue;
-    aiToggleInFlightRef.current = true;
-    setAiEnabled(nextValue);
-    setIsTogglingAi(true);
-
-    void globalMutate(
-      (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
-      (current: OpportunityWithRelations[] | undefined) => {
-        if (!current) return current;
-        return current.map((item) =>
-          item.id === deal.id ? { ...item, aiEnabled: nextValue } : item
-        );
-      },
-      { revalidate: false }
-    );
-
-    try {
-      await toggleOpportunityAiEnabled(deal.id, nextValue);
-    } catch (err) {
-      console.error('Failed to toggle AI Agent on card:', err);
-      setAiEnabled(prevValue);
-      void globalMutate(
-        (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
-        (current: OpportunityWithRelations[] | undefined) => {
-          if (!current) return current;
-          return current.map((item) =>
-            item.id === deal.id ? { ...item, aiEnabled: prevValue } : item
-          );
-        },
-        { revalidate: false }
-      );
-    } finally {
-      aiToggleInFlightRef.current = false;
-      setIsTogglingAi(false);
-    }
-  }, [aiEnabled, canToggleAi, deal.id, globalMutate]);
 
   const latestLog = useMemo(() => {
     if (isCompact) return undefined;
@@ -385,7 +268,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
         ['activity-logs', deal.id, 'COMMENT', ''],
         async ([, id, typeFilter, cursor]: [string, string, string, string]) => {
           try {
-            return await getOpportunityActivityLogs(
+            return await fetchDealActivityLogs(
               id,
               10,
               cursor || undefined,
@@ -463,7 +346,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                 return;
               }
             }
-            if (canView('collaborate')) onOpenPanel?.('collaborate');
+            onOpenPanel?.('activity');
           }}
           title={
             isAiVirtualOwner
@@ -481,7 +364,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
           }`}
         >
           {isAiVirtualOwner ? (
-            <Bot className="w-3.5 h-3.5" />
+            <GeminiIcon className="w-3.5 h-3.5" />
           ) : (
             <img
               src={
@@ -529,38 +412,18 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                 </button>
               )}
 
-              {(canToggleAi || aiEnabled) && (
-                <button
-                  type="button"
-                  disabled={!canToggleAi || isTogglingAi}
-                  aria-label={aiEnabled ? "Disable AI Agent for this card" : "Enable AI Agent for this card"}
-                  title={
-                    aiEnabled
-                      ? canToggleAi
-                        ? "AI Agent Active (คลิกเพื่อปิด)"
-                        : "AI Agent Active"
-                      : "เปิดให้ AI Agent ช่วยดูแลการ์ดนี้"
-                  }
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void handleToggleAi();
-                  }}
-                  className={`w-5 h-5 rounded flex items-center justify-center shrink-0 transition-opacity ${
-                    canToggleAi ? 'cursor-pointer' : 'cursor-default'
-                  } ${
-                    aiEnabled
-                      ? hasPendingAiPlan || hasAiRisk
-                        ? 'opacity-100 text-rose-400'
-                        : 'opacity-100 text-violet-400'
-                      : 'opacity-0 group-hover/card:opacity-100 pointer-events-none group-hover/card:pointer-events-auto text-slate-500 hover:text-violet-400'
+              {aiEnabled && (
+                <span
+                  aria-label="AI Overview active"
+                  title="AI Overview active (manage inside card header)"
+                  className={`w-5 h-5 rounded flex items-center justify-center shrink-0 pointer-events-none ${
+                    hasPendingAiPlan || hasAiRisk
+                      ? 'text-rose-400'
+                      : 'text-violet-400'
                   }`}
                 >
-                  {isTogglingAi ? (
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                  ) : (
-                    <Bot className="w-3 h-3" />
-                  )}
-                </button>
+                  <GeminiIcon className="w-3 h-3" />
+                </span>
               )}
 
               <button
@@ -596,8 +459,6 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                   e.stopPropagation();
                   if (canViewInformation && deal.type === 'SALES_DEAL') {
                     onOpenPanel?.('information');
-                  } else if (canView('notes')) {
-                    onOpenPanel?.('notes');
                   } else {
                     onOpenPanel?.('activity');
                   }
@@ -749,7 +610,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                     return;
                   }
                 }
-                if (canView('collaborate')) onOpenPanel?.('collaborate'); 
+                onOpenPanel?.('activity'); 
               }}
               title={
                 isAiVirtualOwner
@@ -773,7 +634,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               }`}
             >
               {isAiVirtualOwner ? (
-                <Bot className="w-6 h-6" />
+                <GeminiIcon className="w-6 h-6" />
               ) : (
                 <img 
                   src={deal.owner.image ? getOptimizedCloudinaryUrl(deal.owner.image, 100) : `https://api.dicebear.com/7.x/notionists/svg?seed=${deal.owner.name || deal.owner.email || "Unknown"}`} 
@@ -790,7 +651,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                 title={`${deal.teamMembers.length} team members`}
                 onClick={(e) => { 
                   e.stopPropagation(); 
-                  if (canView('collaborate')) onOpenPanel?.('collaborate'); 
+                  onOpenPanel?.('activity'); 
                 }}
               >
                 {deal.teamMembers.length}
@@ -928,8 +789,6 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               }
               if (canViewInformation && deal.type === 'SALES_DEAL') {
                 onOpenPanel?.('information');
-              } else if (canView('notes')) {
-                onOpenPanel?.('notes');
               } else {
                 onOpenPanel?.('activity');
               }
@@ -972,48 +831,20 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
             </button>
           )}
 
-          {/* Per-Card AI Agent Active Toggle Button (adjacent to Star Pin) */}
-          {(canToggleAi || aiEnabled) && (
-            <button
-              type="button"
-              disabled={!canToggleAi || isTogglingAi}
-              aria-label={aiEnabled ? "Disable AI Agent for this card" : "Enable AI Agent for this card"}
-              aria-pressed={aiEnabled}
-              title={
-                aiEnabled
-                  ? canToggleAi
-                    ? "AI Agent Active — คลิกเพื่อปิด"
-                    : "AI Agent Active"
-                  : "เปิดให้ AI Agent ช่วยดูแลการ์ดนี้"
-              }
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleToggleAi();
-              }}
-              className={`w-7 h-7 rounded-full flex items-center justify-center transition-all ${
-                canToggleAi ? 'cursor-pointer' : 'cursor-default'
-              } ${
-                aiEnabled
-                  ? 'opacity-100'
-                  : 'opacity-0 group-hover/card:opacity-100 pointer-events-none group-hover/card:pointer-events-auto'
-              } ${
-                aiEnabled
-                  ? highlight
-                    ? 'bg-black/25 text-slate-950 border border-black/20'
-                    : hasPendingAiPlan || hasAiRisk
-                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/50'
-                    : 'bg-violet-500/20 text-violet-300 border border-violet-400/50'
-                  : highlight
-                  ? 'bg-black/15 text-slate-700 hover:bg-black/25 hover:text-slate-900'
-                  : 'bg-[#252728] text-slate-400 hover:bg-[#4E4F50] hover:text-violet-300'
+          {aiEnabled && (
+            <span
+              aria-label="AI Overview active"
+              title="AI Overview active (manage inside card header)"
+              className={`w-7 h-7 rounded-full flex items-center justify-center pointer-events-none ${
+                highlight
+                  ? 'bg-black/25 text-slate-950 border border-black/20'
+                  : hasPendingAiPlan || hasAiRisk
+                  ? 'bg-rose-500/20 text-rose-300 border border-rose-500/50'
+                  : 'bg-violet-500/20 text-violet-300 border border-violet-400/50'
               }`}
             >
-              {isTogglingAi ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Bot className="w-3.5 h-3.5" />
-              )}
-            </button>
+              <GeminiIcon className="w-3.5 h-3.5" />
+            </span>
           )}
 
           {/* Star Pin Button (visible on hover, or always when pinned) */}
@@ -1041,32 +872,6 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
           >
             <Star className={`w-3.5 h-3.5 ${isPinned ? 'fill-amber-400 text-amber-400' : ''}`} />
           </button>
-
-          {/* To-Do Shortcut Button (only when there are incomplete todos) */}
-          {dealTodos.length > 0 ? (
-            <button
-              ref={todoButtonRef}
-              type="button"
-              aria-label={`View ${dealTodos.length} pending To-Do tasks`}
-              title={`To-Do: ${dealTodos.length} pending tasks (Click to open)`}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (canView('notes')) onOpenPanel?.('notes');
-              }}
-              onMouseEnter={handleTodoMouseEnter}
-              onMouseLeave={handleTodoMouseLeave}
-              className={`h-7 px-2.5 rounded-full flex items-center gap-1 text-xs font-medium tracking-wide transition-all duration-150 animate-in fade-in ${
-                highlight
-                  ? 'bg-black/15 text-slate-900 hover:bg-black/25'
-                  : hasPriorityTodo
-                  ? 'bg-amber-400/20 text-amber-400 border border-amber-400/40 hover:bg-amber-400/30'
-                  : 'bg-[#252728] text-sky-400 hover:bg-[#4E4F50]'
-              }`}
-            >
-              <ListTodo className="w-3.5 h-3.5 shrink-0" />
-              <span className="font-mono">{dealTodos.length}</span>
-            </button>
-          ) : null}
 
           {/* Yellow / Due Date / Next Check-In Transparency Pill */}
           {deal.dueDate ? (
@@ -1131,75 +936,6 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
 
         </div>
       </div>
-
-      {/* Portaled To-Do Hover Popover Modal */}
-      {isTodoPopoverOpen && dealTodos.length > 0 && typeof document !== 'undefined' && createPortal(
-        <div
-          onPointerDown={(e) => e.stopPropagation()}
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-          onMouseEnter={handleTodoMouseEnter}
-          onMouseLeave={handleTodoMouseLeave}
-          style={{
-            position: 'fixed',
-            left: todoPopoverPos.left,
-            top: todoPopoverPos.top,
-            zIndex: 450,
-            width: 270,
-          }}
-          className="rounded-xl border border-[#4E4F50] bg-[#252728] p-2 shadow-2xl text-xs text-slate-200 animate-in fade-in zoom-in-95 duration-100 select-none cursor-default"
-        >
-          {/* Header */}
-          <div className="flex items-center justify-between px-1.5 pb-1.5 border-b border-[#3A3B3C] text-[11px] font-semibold text-slate-300">
-            <div className="flex items-center gap-1.5">
-              <ListTodo className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-              <span>To-Do List</span>
-            </div>
-            <span className="text-[10px] font-mono text-slate-400 bg-[#3A3B3C] px-1.5 py-0.5 rounded-full font-medium">
-              {dealTodos.length} pending
-            </span>
-          </div>
-
-          {/* Todo Items List */}
-          <div className="custom-scrollbar max-h-56 overflow-y-auto pt-1.5 flex flex-col gap-1 pr-0.5">
-            {dealTodos.map((todo) => (
-              <div
-                key={todo.id}
-                className={`flex items-start gap-1.5 px-2 py-1.5 rounded-lg text-left transition-colors ${
-                  todo.isPinned
-                    ? 'bg-amber-500/15 border border-amber-500/30 text-amber-200'
-                    : 'bg-[#1E1F20]/60 hover:bg-[#3A3B3C]/50 text-slate-200'
-                }`}
-              >
-                {todo.isPinned ? (
-                  <Flame className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-                ) : (
-                  <div className="w-3.5 h-3.5 flex items-center justify-center shrink-0 mt-0.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-slate-500" />
-                  </div>
-                )}
-                <span className="text-xs break-words line-clamp-3 leading-snug flex-1">
-                  {todo.content}
-                </span>
-              </div>
-            ))}
-          </div>
-
-          {/* Footer with Click Action Hint */}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setIsTodoPopoverOpen(false);
-              if (canView('notes')) onOpenPanel?.('notes');
-            }}
-            className="w-full mt-1.5 pt-1.5 border-t border-[#3A3B3C] text-[10px] text-center text-slate-400 hover:text-sky-300 transition-colors cursor-pointer"
-          >
-            Click to open To-Do tab ↗
-          </button>
-        </div>,
-        document.body
-      )}
     </div>
   );
 });
@@ -1213,15 +949,12 @@ export const KanbanCardUI = React.memo(function KanbanCardUI({
   isCompactProp,
   onOpenPanel,
   onPanelIntent,
-  currentUserId,
-  currentUserRole,
   currentOwnerFilter,
   onFilterByOwner,
   searchQuery,
   onSearchChange,
 }: KanbanCardProps & { isDragging?: boolean }) {
   const pendingAcceleratorsMap = useContext(PendingAcceleratorsContext);
-  const pendingTodosMap = useContext(PendingTodosContext);
   const { pinnedDealIds, togglePinDeal } = useContext(PinnedDealsContext);
   const contextCardDensity = useContext(CardDensityContext);
   const {
@@ -1236,7 +969,6 @@ export const KanbanCardUI = React.memo(function KanbanCardUI({
   const timing = evaluateCardTimingState(deal, companyHolidays, userLeavesByOwner);
   const pendingEntry = pendingAcceleratorsMap[deal.id];
   const pendingCount = typeof pendingEntry === 'number' ? pendingEntry : (pendingEntry?.count || 0);
-  const dealTodos = pendingTodosMap[deal.id] || EMPTY_DEAL_TODOS;
   const isPinned = pinnedDealIds.has(deal.id) || (pinnedDealIds.size === 0 && Boolean(deal.isPinned));
   const isCompact = isCompactProp ?? (contextCardDensity === "compact");
 
@@ -1261,15 +993,12 @@ export const KanbanCardUI = React.memo(function KanbanCardUI({
       isCompact={isCompact}
       onOpenPanel={onOpenPanel}
       onPanelIntent={onPanelIntent}
-      currentUserId={currentUserId}
-      currentUserRole={currentUserRole}
       highlight={timing.isRed}
       isYellow={timing.isYellow}
       yellowStart={timing.yellowStart}
       isDueToday={timing.isDueToday}
       isPostHolidayCheckIn={timing.isPostHolidayCheckIn}
       pendingCount={pendingCount}
-      dealTodos={dealTodos}
       isPinned={isPinned}
       onTogglePinDeal={togglePinDeal}
       isCompanyFiltered={isCompanyFiltered}
@@ -1300,7 +1029,6 @@ export const KanbanCard = React.memo(function KanbanCard({
   isDueTodayProp,
   isPostHolidayCheckInProp,
   pendingCountProp,
-  dealTodosProp,
   isPinnedProp,
   onTogglePinDeal,
   isCompanyFilteredProp,
@@ -1358,15 +1086,12 @@ export const KanbanCard = React.memo(function KanbanCard({
           isCompact={Boolean(isCompactProp)}
           onOpenPanel={handleOpenPanel}
           onPanelIntent={onPanelIntent}
-          currentUserId={currentUserId}
-          currentUserRole={currentUserRole}
           highlight={Boolean(isRedProp)}
           isYellow={Boolean(isYellowProp)}
           yellowStart={yellowStartProp ?? null}
           isDueToday={Boolean(isDueTodayProp)}
           isPostHolidayCheckIn={Boolean(isPostHolidayCheckInProp)}
           pendingCount={pendingCountProp ?? 0}
-          dealTodos={dealTodosProp ?? EMPTY_DEAL_TODOS}
           isPinned={Boolean(isPinnedProp)}
           onTogglePinDeal={onTogglePinDeal ?? NOOP_TOGGLE_PIN}
           isCompanyFiltered={Boolean(isCompanyFilteredProp)}

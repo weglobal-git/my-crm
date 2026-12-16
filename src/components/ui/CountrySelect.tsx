@@ -95,8 +95,8 @@ export function CountrySelect({
             setIsOpen(true);
           }
         }}
-        className={`w-full bg-[#252728] rounded-xl px-3 py-2 text-xs text-left flex items-center justify-between gap-2 border border-[#4E4F50]/40 transition-colors focus:outline-none focus:border-[#C7F33C] ${
-          disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer hover:border-slate-500"
+        className={`w-full bg-[#2C2E30] rounded-lg px-2.5 py-1.5 text-[13px] text-left flex items-center justify-between gap-2 border border-[#3A3B3C]/80 transition-colors focus:outline-none focus:border-[#C7F33C] ${
+          disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer hover:border-[#4E4F50]"
         }`}
       >
         <div className="flex items-center gap-2 min-w-0 flex-1">

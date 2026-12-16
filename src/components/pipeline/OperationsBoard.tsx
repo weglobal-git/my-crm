@@ -2,10 +2,10 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useSearchParams } from "next/navigation";
-import useSWR, { useSWRConfig } from "swr";
+import useSWR from "swr";
 import dynamic from "next/dynamic";
 import { useSession } from "next-auth/react";
-import { Check, Loader2, Inbox, MessagesSquare } from "lucide-react";
+import { Check, Loader2, Inbox } from "lucide-react";
 import {
   matchesPipelineCardSearch,
   type KanbanCardDTO,
@@ -13,11 +13,6 @@ import {
 } from "@/lib/pipeline-card-dto";
 import { getPipelineOpportunities } from "@/lib/actions/opportunity";
 import { getCompletedOpportunitiesCursor } from "@/lib/actions/completed-deals";
-import {
-  getUnreadTeamChatMentionCounts,
-  type DealTeamChatLikeDTO,
-  type DealTeamChatMessageDTO,
-} from "@/lib/actions/team-chat";
 import { acquireChannelWhenConnected } from "@/lib/pusher-subscription-manager";
 import {
   broadcastEventAcrossTabs,
@@ -30,8 +25,6 @@ import {
   DepartmentGlyph,
   resolveProgressDeptKind,
 } from "@/components/pipeline/ProgressDepartmentIcon";
-import { applyTeamChatEvent } from "@/lib/deal-team-chat-sync";
-import type { TabType } from "@/components/pipeline/EditDealPanel";
 
 const EditDealPanel = dynamic(
   () => import("./EditDealPanel").then((m) => m.EditDealPanel),
@@ -128,7 +121,6 @@ export function OperationsBoard({
   onPendingCountChange,
 }: OperationsBoardProps) {
   const { data: session } = useSession();
-  const { mutate: globalMutate } = useSWRConfig();
   const searchParams = useSearchParams();
   const consumedDeepLinkRef = useRef<string | null>(null);
   const sessionUser = session?.user as
@@ -218,11 +210,6 @@ export function OperationsBoard({
   };
 
   const [selectedDealId, setSelectedDealId] = useState<string | null>(null);
-  const [selectedDealInitialTab, setSelectedDealInitialTab] = useState<
-    "progress" | "teamChat"
-  >("progress");
-  const [selectedDealActiveTab, setSelectedDealActiveTab] =
-    useState<TabType>("progress");
 
   // Compute visible deals: Production Matrix Board ONLY shows cards where Production Flow has started
   const allDeals = useMemo(() => {
@@ -245,26 +232,6 @@ export function OperationsBoard({
     });
   }, [dealsData, extraArchived, isCompletedTab]);
 
-  const dealIdsKey = useMemo(
-    () =>
-      allDeals
-        .map((d) => d.id)
-        .sort()
-        .join(","),
-    [allDeals]
-  );
-
-  // Single indexed groupBy query for unread @mentions per deal (0 extra sockets)
-  const { data: unreadMentions = {}, mutate: mutateUnreadMentions } = useSWR<
-    Record<string, number>
-  >(
-    currentUserId && dealIdsKey
-      ? ["team-chat-unread-mentions", currentUserId, dealIdsKey]
-      : null,
-    () => getUnreadTeamChatMentionCounts(dealIdsKey.split(",")),
-    { revalidateOnFocus: false, dedupingInterval: 10000 }
-  );
-
   // Realtime sync over existing private-pipeline-${userId} channel (+ cross-tab BroadcastChannel)
   useEffect(() => {
     if (!currentUserId) return;
@@ -274,12 +241,6 @@ export function OperationsBoard({
         action?: string;
         dealId?: string;
         deal?: OperationsCardDTO;
-        message?: DealTeamChatMessageDTO;
-        messageId?: string;
-        clientMessageId?: string;
-        mentionedUserIds?: string[];
-        likes?: DealTeamChatLikeDTO[];
-        requiresRefetch?: boolean;
         summary?: {
           progressBoardBucket?: string;
           progressCurrentStepTitle?: string | null;
@@ -303,51 +264,6 @@ export function OperationsBoard({
         if (!data?.action) return;
         if (!fromBridge) {
           broadcastEventAcrossTabs(channelName, "pipeline-updated", data);
-        }
-
-        if (data.action.startsWith("TEAM_CHAT_") && data.dealId) {
-          // Keep warm Team Chat SWR cache fresh even while drawer is closed or on another tab
-          if (data.requiresRefetch) {
-            void globalMutate(["deal-team-chat", data.dealId]);
-          } else {
-            void globalMutate(
-              ["deal-team-chat", data.dealId],
-              (
-                current:
-                  | { data: DealTeamChatMessageDTO[]; nextCursor?: string }
-                  | undefined
-              ) =>
-                applyTeamChatEvent(current, {
-                  action: data.action,
-                  message: data.message,
-                  messageId: data.messageId,
-                  clientMessageId: data.clientMessageId,
-                  likes: data.likes,
-                }),
-              { revalidate: false }
-            );
-          }
-
-          if (
-            data.action === "TEAM_CHAT_ADDED" &&
-            Array.isArray(data.mentionedUserIds) &&
-            data.mentionedUserIds.includes(currentUserId)
-          ) {
-            // Increment unread mention badge live unless user is actively viewing Team Chat on that deal
-            if (
-              selectedDealId !== data.dealId ||
-              selectedDealActiveTab !== "teamChat"
-            ) {
-              void mutateUnreadMentions(
-                (prev) => ({
-                  ...(prev || {}),
-                  [data.dealId!]: ((prev && prev[data.dealId!]) || 0) + 1,
-                }),
-                { revalidate: false }
-              );
-            }
-          }
-          return;
         }
 
         if (data.action === "PROGRESS_UPDATED" && data.dealId) {
@@ -478,14 +394,7 @@ export function OperationsBoard({
         );
       };
     });
-  }, [
-    currentUserId,
-    globalMutate,
-    mutate,
-    mutateUnreadMentions,
-    selectedDealId,
-    selectedDealActiveTab,
-  ]);
+  }, [currentUserId, mutate]);
 
   const holidaySet = useMemo(() => new Set(initialHolidays || []), [initialHolidays]);
 
@@ -570,18 +479,13 @@ export function OperationsBoard({
     [allDeals, selectedDealId]
   );
 
-  // Auto-open deal drawer from LINE / Bell deep-link (?dealId=<id>&tab=progress|teamChat)
+  // Auto-open deal drawer from LINE / Bell deep-link (?dealId=<id>&tab=progress)
   const deepLinkDealId = searchParams.get("dealId");
-  const deepLinkTab = searchParams.get("tab");
   useEffect(() => {
     if (!deepLinkDealId || consumedDeepLinkRef.current === deepLinkDealId) return;
     const match = allDeals.find((d) => d.id === deepLinkDealId);
     if (!match) return;
     consumedDeepLinkRef.current = deepLinkDealId;
-    const targetTab: "progress" | "teamChat" =
-      deepLinkTab === "teamChat" ? "teamChat" : "progress";
-    setSelectedDealInitialTab(targetTab);
-    setSelectedDealActiveTab(targetTab);
     setSelectedDealId(match.id);
     if (typeof window !== "undefined") {
       const nextUrl = new URL(window.location.href);
@@ -589,31 +493,11 @@ export function OperationsBoard({
       nextUrl.searchParams.delete("tab");
       window.history.replaceState({}, "", nextUrl.toString());
     }
-  }, [deepLinkDealId, deepLinkTab, allDeals]);
+  }, [deepLinkDealId, allDeals]);
 
   const handleRowClick = useCallback((deal: OperationsCardDTO) => {
-    setSelectedDealInitialTab("progress");
-    setSelectedDealActiveTab("progress");
     setSelectedDealId(deal.id);
   }, []);
-
-  const handleOpenTeamChat = useCallback(
-    (deal: OperationsCardDTO) => {
-      setSelectedDealInitialTab("teamChat");
-      setSelectedDealActiveTab("teamChat");
-      setSelectedDealId(deal.id);
-      void mutateUnreadMentions(
-        (prev) => {
-          if (!prev || !prev[deal.id]) return prev;
-          const next = { ...prev };
-          delete next[deal.id];
-          return next;
-        },
-        { revalidate: false }
-      );
-    },
-    [mutateUnreadMentions]
-  );
 
   if (isLoading && allDeals.length === 0) {
     return (
@@ -646,9 +530,6 @@ export function OperationsBoard({
               <tr className="border-b border-[#3A3B3C]">
                 <th className="py-2.5 pl-3 pr-4 text-[11px] font-medium uppercase tracking-wider text-slate-400 min-w-[240px]">
                   Item
-                </th>
-                <th className="py-2.5 px-2 text-[11px] font-medium uppercase tracking-wider text-slate-400 whitespace-nowrap w-[72px] text-center">
-                  Chat
                 </th>
                 {stageColumns.map((col) => {
                   const deptKind = resolveProgressDeptKind({
@@ -776,46 +657,6 @@ export function OperationsBoard({
                           </div>
                         </div>
                       </div>
-                    </td>
-
-                    {/* Team Chat Icon + Unread @Mention Counter */}
-                    <td className="py-2.5 px-2 align-middle text-center">
-                      {(() => {
-                        const mentionCount = unreadMentions[deal.id] || 0;
-                        return (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleOpenTeamChat(deal);
-                            }}
-                            title={
-                              mentionCount > 0
-                                ? `Open Team Chat — ${mentionCount} unread @mention${
-                                    mentionCount > 1 ? "s" : ""
-                                  }`
-                                : "Open Team Chat"
-                            }
-                            aria-label={
-                              mentionCount > 0
-                                ? `Open Team Chat (${mentionCount} unread mentions)`
-                                : "Open Team Chat"
-                            }
-                            className={`inline-flex items-center justify-center gap-1 rounded-full transition-colors cursor-pointer ${
-                              mentionCount > 0
-                                ? "h-7 px-2.5 bg-[#C7F33C]/15 border border-[#C7F33C]/60 text-[#C7F33C] hover:bg-[#C7F33C]/25"
-                                : "w-7 h-7 text-slate-500 hover:text-slate-200 hover:bg-[#3A3B3C]"
-                            }`}
-                          >
-                            <MessagesSquare className="w-3.5 h-3.5 shrink-0" />
-                            {mentionCount > 0 && (
-                              <span className="text-[11px] font-bold tabular-nums leading-none">
-                                @{mentionCount}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })()}
                     </td>
 
                     {/* Stage Columns */}
@@ -976,14 +817,13 @@ export function OperationsBoard({
         </div>
       )}
 
-      {/* Shared EditDealPanel (opens on Progress or Team Chat tab depending on click target) */}
+      {/* Shared EditDealPanel (opens on Progress tab) */}
       {selectedDeal && (
         <EditDealPanel
           deal={selectedDeal as unknown as KanbanCardDTO}
-          initialTab={selectedDealInitialTab}
+          initialTab="progress"
           isOpen={Boolean(selectedDeal)}
           onClose={() => setSelectedDealId(null)}
-          onActiveTabChange={setSelectedDealActiveTab}
         />
       )}
     </div>

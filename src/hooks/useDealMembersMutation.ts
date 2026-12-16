@@ -4,7 +4,17 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { useSWRConfig } from 'swr';
 import { addTeamMembers, removeTeamMember } from '@/lib/actions/opportunity';
 import type { OpportunityWithRelations } from '@/components/pipeline/KanbanCard';
-import type { TeamMemberItem } from '@/components/pipeline/DealTeamMembersSection';
+
+export type TeamMemberItem = {
+  id: string;
+  name: string | null;
+  email: string | null;
+  image: string | null;
+  role: string;
+  department?: { name: string } | null;
+  departments?: { id: string; name: string }[] | null;
+  [key: string]: unknown;
+};
 
 interface UseDealMembersMutationOptions {
   dealId: string;

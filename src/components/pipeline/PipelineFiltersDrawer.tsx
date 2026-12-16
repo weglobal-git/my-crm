@@ -9,7 +9,7 @@ import { PipelineQuickFilters } from "@/components/pipeline/PipelineQuickFilters
 import { CreateDealButton } from "@/components/pipeline/CreateDealButton";
 import { LtcCountBadge } from "@/components/pipeline/ltc";
 import useSWR, { preload } from "swr";
-import { getAllUsers } from "@/lib/actions/users";
+import { fetchCrmUsersDirectory } from "@/lib/pipeline-drawer-fetchers";
 import { getLtcAccountsAction } from "@/lib/actions/ltc";
 import { getOptimizedCloudinaryUrl } from "@/lib/utils";
 
@@ -81,10 +81,10 @@ export function PipelineFilterContent({
   onClose,
   onOpenLtc,
 }: PipelineFilterContentProps) {
-  // Load all users for Card Owner selector (deduped across app)
+  // Load all users for Card Owner selector (deduped across app via parallel HTTP GET)
   const { data: allUsers = [] } = useSWR<UserItem[]>(
     "all-users",
-    getAllUsers,
+    fetchCrmUsersDirectory,
     { revalidateOnFocus: false, dedupingInterval: 120_000 }
   );
 

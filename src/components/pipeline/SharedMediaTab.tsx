@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { formatBytes, getOptimizedCloudinaryUrl } from "@/lib/utils";
 import { getAccountSharedMedia } from "@/lib/actions/contact";
-import { getOpportunitySharedMedia } from "@/lib/actions/opportunity";
+import { fetchDealSharedMediaGet } from "@/lib/pipeline-drawer-fetchers";
 import { SlideOverSubBar, type SubBarTab } from "@/components/ui/SlideOverSubBar";
 
 export interface AttachmentData {
@@ -112,10 +112,10 @@ export function SharedMediaTab({
     }
   );
 
-  // 2. Deal Mode SWR Fetcher (cache-first, 0ms render when preloaded)
+  // 2. Deal Mode SWR Fetcher (parallel HTTP GET, cache-first)
   const { data: dealMedia, isLoading: isDealLoading } = useSWR(
     deal?.id ? ["opportunity-shared-media", deal.id] : null,
-    () => getOpportunitySharedMedia(deal!.id),
+    () => fetchDealSharedMediaGet(deal!.id),
     {
       revalidateOnFocus: false,
       dedupingInterval: 30000,
@@ -126,8 +126,7 @@ export function SharedMediaTab({
     ? isAccountLoading && !accountMedia
     : isDealLoading && !dealMedia;
 
-  const availableScopes = dealMedia?.availableScopes || [];
-  const showRoomFilter = !companyId && availableScopes.length > 1;
+  const showRoomFilter = false;
 
   // Unified Attachments (filtered by room when Sale views both rooms)
   const attachments: AttachmentData[] = useMemo(() => {

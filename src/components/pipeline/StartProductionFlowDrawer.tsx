@@ -12,7 +12,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import useSWR from "swr";
-import { getAllUsers } from "@/lib/actions/users";
+import { fetchCrmUsersDirectory } from "@/lib/pipeline-drawer-fetchers";
 import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 import {
   isFactoryDepartmentName,
@@ -71,7 +71,7 @@ export function StartProductionFlowDrawer({
 
   const { data: allUsers = [], isLoading } = useSWR<StartFlowUserItem[]>(
     isOpen ? "all-users" : null,
-    getAllUsers,
+    fetchCrmUsersDirectory,
     { revalidateOnFocus: false, dedupingInterval: 120_000 }
   );
 

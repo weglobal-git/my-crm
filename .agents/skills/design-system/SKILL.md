@@ -57,3 +57,29 @@ The CRM is migrating to a custom Dark Theme. Use the following specific color ma
 ### 5. Miscellaneous
 - Always favor flat colors. No gradients unless explicitly requested.
 - Maintain adequate padding (`p-4`, `p-6`) to let the flat UI breathe.
+
+---
+
+## 🧭 Unified Drawer Design Standard (`/radar` Baseline)
+
+All slide-over drawers across `/radar`, `/pipeline`, and `/contact` MUST follow this single cohesive visual language so every tab and sub-tab feels like one product (**no inconsistent nested boxes / "ไม่แบ่งเป็นก้อนๆ"**):
+
+1. **One Continuous Flat Canvas (`bg-[#252728]`):**
+   - Left icon rail: `w-16 bg-[#202223]` (or `#1E2021`) with `border-r border-[#333538]`, active circular icon `bg-[#C7F33C] text-black`.
+   - Main body: continuous flat `bg-[#252728]` with `px-4 py-3.5`. **Do NOT wrap every form group, list, or email thread inside rounded `#1F2023` card boxes.**
+2. **Hairline Section Rhythm (Instead of Boxes):**
+   - Separate logical sections directly on the `#252728` canvas using a single 1px top hairline:
+     `section className="pt-3.5 border-t border-[#3A3B3C]/60 space-y-2.5"` (first section omits `pt-3.5 border-t`).
+   - Section headings: uppercase micro-labels `text-[11px] font-semibold uppercase tracking-wider text-slate-400`.
+   - Vertical lists (email threads, email messages, people, deals, targets, logs): `divide-y divide-[#3A3B3C]/60` directly on the `#252728` canvas.
+3. **Only 3 Allowed Surface Containers Inside a Drawer:**
+   - **AI Overview Card:** `rounded-2xl bg-[#1F2023] border border-[#323438] px-4 py-3.5` (matches `TrackingAiOverviewCard` & `DealAiOverviewCard`).
+   - **Interactive Form Inputs & Composers:** `bg-[#2C2E30] border border-[#3A3B3C]/80 focus:border-[#C7F33C] rounded-lg` (flat, zero shadow).
+   - **Conversational Message Bubbles:** WhatsApp / LINE / Activity chat items (`bg-[#1F2023]` inbound, `bg-[#2A331C]` outbound staff).
+4. **44px Sub-Bar (`EditDealSubBar`):**
+   - Text-only flat pills on `h-11 border-b border-[#333538]` (no icons inside sub-tab pills). Active pill: `bg-[#303235] text-[#C7F33C]`, inactive: `text-slate-400 hover:text-slate-200`.
+5. **Restrained Action Pills (Matching `/radar` Gmail & Intel):**
+   - Secondary action pill: `rounded-full border border-[#4E4F50] hover:bg-[#3A3B3C] text-xs font-medium text-slate-200` (e.g. `Reply`).
+   - AI action pill: `rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 hover:bg-[#C7F33C]/20 text-xs font-medium text-[#C7F33C]` with `<GeminiIcon />` (e.g. `Help me reply`).
+   - Solid lime CTA (`bg-[#C7F33C] text-black font-semibold`): max 1 primary submit/save button per view.
+   - **Zero shadows (`shadow-*` forbidden)**, **Zero native `<select>`** (always use `FlatSelect`), **100% English UI**.

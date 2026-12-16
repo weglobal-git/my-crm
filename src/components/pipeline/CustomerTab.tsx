@@ -35,6 +35,7 @@ export interface CustomerTabProps {
   deal: OpportunityWithRelations;
   onClose?: () => void;
   canEditDealDates?: boolean;
+  saveHandleRef?: React.MutableRefObject<CustomerTabRef | null>;
 }
 
 function toInputDate(value: Date | string | null | undefined): string {
@@ -57,7 +58,7 @@ function formatReadableDate(value: Date | string | null | undefined): string {
 }
 
 export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function CustomerTab(
-  { deal, canEditDealDates = false },
+  { deal, canEditDealDates = false, saveHandleRef },
   ref
 ) {
   const { mutate } = useSWRConfig();
@@ -316,18 +317,29 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
     [handleSave, isSaving]
   );
 
-  return (
-    <div className="flex flex-col gap-6 pb-12">
-      {/* Financials Section */}
-      <div className="bg-[#3A3B3C] border border-[#4E4F50] rounded-2xl p-5 flex flex-col gap-5">
-        <h4 className="text-xs font-bold text-slate-100 uppercase tracking-wider flex items-center gap-2">
-          <DollarSign className="w-4 h-4 text-slate-400" />
-          Financials
-        </h4>
+  useEffect(() => {
+    if (!saveHandleRef) return;
+    saveHandleRef.current = {
+      save: handleSave,
+      isSaving,
+    };
+    return () => {
+      saveHandleRef.current = null;
+    };
+  }, [saveHandleRef, handleSave, isSaving]);
 
-        <div className="grid grid-cols-2 gap-4">
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-semibold text-slate-300 flex items-center gap-1">
+  return (
+    <div className="flex flex-col px-2 py-2 pb-10 space-y-4">
+      {/* Financials Section (/radar Flat Hairline Standard) */}
+      <section className="space-y-2.5">
+        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+          <DollarSign className="w-3.5 h-3.5 text-slate-500" />
+          <span>Financials</span>
+        </h3>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="space-y-1">
+            <label className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
               Total Value <span className="text-rose-500">*</span>
             </label>
             <input
@@ -336,21 +348,21 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
               value={formData.value}
               onChange={handleChange}
               placeholder="0.00"
-              className="w-full bg-[#252728] border border-[#4E4F50] rounded-xl px-3 py-2.5 text-slate-100 text-xs focus:outline-none focus:border-[#C7F33C] transition-colors"
+              className="w-full bg-[#2C2E30] border border-[#3A3B3C]/80 rounded-lg px-2.5 py-1.5 text-slate-100 text-[13px] placeholder:text-slate-500 focus:outline-none focus:border-[#C7F33C] transition-colors tabular-nums"
             />
           </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-semibold text-slate-300 flex items-center gap-1">
+          <div className="space-y-1">
+            <label className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
               Currency <span className="text-rose-500">*</span>
             </label>
             <div className="relative" ref={currencyMenuRef}>
               <button
                 type="button"
                 onClick={() => setShowCurrencyMenu((prev) => !prev)}
-                className={`w-full bg-[#252728] border rounded-xl px-3 py-2.5 text-slate-100 text-xs transition-colors cursor-pointer flex items-center justify-between ${
+                className={`w-full bg-[#2C2E30] border rounded-lg px-2.5 py-1.5 text-slate-100 text-[13px] transition-colors cursor-pointer flex items-center justify-between ${
                   showCurrencyMenu
                     ? "border-[#C7F33C]"
-                    : "border-[#4E4F50] hover:border-slate-400"
+                    : "border-[#3A3B3C]/80 hover:border-[#4E4F50]"
                 }`}
                 aria-haspopup="listbox"
                 aria-expanded={showCurrencyMenu}
@@ -393,24 +405,24 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
             </div>
           </div>
         </div>
-      </div>
+      </section>
 
-      {/* Shipment & Operations Section */}
-      <div className="bg-[#3A3B3C] border border-[#4E4F50] rounded-2xl p-5 flex flex-col gap-5">
-        <h4 className="text-xs font-bold text-slate-100 uppercase tracking-wider flex items-center gap-2">
-          <Package className="w-4 h-4 text-slate-400" />
-          Shipment &amp; Operations
-        </h4>
+      {/* Shipment & Operations Section (/radar Hairline Divider) */}
+      <section className="pt-3.5 border-t border-[#3A3B3C]/60 space-y-3">
+        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+          <Package className="w-3.5 h-3.5 text-slate-500" />
+          <span>Shipment &amp; Operations</span>
+        </h3>
 
         {/* Factory Confirmed Ready Date Notification Banner */}
         {hasPendingFactoryDate && (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-xl bg-[#252728] border border-[#C7F33C]/60">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 py-2.5 border-y border-[#C7F33C]/35">
             <div className="flex items-start gap-2.5 min-w-0">
-              <div className="w-7 h-7 rounded-full bg-[#C7F33C]/15 text-[#C7F33C] flex items-center justify-center shrink-0 mt-0.5">
+              <div className="w-7 h-7 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 text-[#C7F33C] flex items-center justify-center shrink-0 mt-0.5">
                 <Factory className="w-3.5 h-3.5" />
               </div>
               <div className="flex flex-col min-w-0">
-                <span className="text-xs font-bold text-[#C7F33C]">
+                <span className="text-xs font-semibold text-[#C7F33C]">
                   Factory Confirmed Goods Ready Date
                 </span>
                 <span className="text-xs text-slate-300">
@@ -422,7 +434,7 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
               <button
                 type="button"
                 onClick={handleAcceptFactoryReadyDate}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full bg-[#C7F33C] hover:bg-[#b0d635] text-black text-xs font-bold transition-colors shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 hover:bg-[#C7F33C]/20 text-[#C7F33C] text-xs font-medium transition-colors shrink-0 cursor-pointer"
               >
                 <ArrowDownToLine className="w-3.5 h-3.5" />
                 <span>Accept Date</span>
@@ -431,9 +443,9 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-semibold text-slate-300 flex items-center gap-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="space-y-1">
+            <label className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
               Goods Ready Date
             </label>
             <CalendarDatePicker
@@ -448,8 +460,8 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
               disabled={!canEditDealDates}
             />
           </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-semibold text-slate-300 flex items-center gap-1">
+          <div className="space-y-1">
+            <label className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
               Goods Loading Date <span className="text-rose-500">*</span>
             </label>
             <CalendarDatePicker
@@ -466,41 +478,41 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-semibold text-slate-300 flex items-center gap-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="space-y-1">
+            <label className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
               Reserve ID
             </label>
             <div className="relative">
-              <Calendar className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Calendar className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 name="reserveId"
                 value={formData.reserveId}
                 onChange={handleChange}
                 placeholder="e.g. RS-2026-001"
-                className="w-full bg-[#252728] border border-[#4E4F50] rounded-xl pl-9 pr-3 py-2.5 text-slate-100 text-xs focus:outline-none focus:border-[#C7F33C] transition-colors"
+                className="w-full bg-[#2C2E30] border border-[#3A3B3C]/80 rounded-lg pl-8 pr-2.5 py-1.5 text-slate-100 text-[13px] placeholder:text-slate-500 focus:outline-none focus:border-[#C7F33C] transition-colors"
               />
             </div>
           </div>
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-semibold text-slate-300 flex items-center gap-1">
+          <div className="space-y-1">
+            <label className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
               Invoice Number <span className="text-rose-500">*</span>
             </label>
             <div className="relative">
-              <FileText className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <FileText className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 name="invoiceId"
                 value={formData.invoiceId}
                 onChange={handleChange}
                 placeholder="e.g. INV-2026-001"
-                className="w-full bg-[#252728] border border-[#4E4F50] rounded-xl pl-9 pr-3 py-2.5 text-slate-100 text-xs focus:outline-none focus:border-[#C7F33C] transition-colors"
+                className="w-full bg-[#2C2E30] border border-[#3A3B3C]/80 rounded-lg pl-8 pr-2.5 py-1.5 text-slate-100 text-[13px] placeholder:text-slate-500 focus:outline-none focus:border-[#C7F33C] transition-colors"
               />
             </div>
           </div>
         </div>
-      </div>
+      </section>
     </div>
   );
 });

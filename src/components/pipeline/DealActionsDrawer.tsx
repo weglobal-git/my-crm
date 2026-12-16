@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import dynamic from "next/dynamic";
 import { 
   X, 
   Trophy, 
@@ -13,26 +14,38 @@ import {
   SlidersHorizontal,
   ArrowRight,
   Check,
-  FileText,
-  ListTodo
+  FileText
 } from "lucide-react";
 import { OpportunityWithRelations } from "./KanbanCard";
 import { updateOpportunity, moveOpportunity, deleteOpportunity } from "@/lib/actions/opportunity";
-import { getNotes } from "@/lib/actions/notes";
-import { getIncompleteTodosCount, canCloseDealAsWon, type DealTodoNote } from "@/lib/deal-todo-sync";
 import { useDialog } from "@/providers/DialogProvider";
-import useSWR, { mutate } from "swr";
+import { EditDealSubBar } from "./EditDealSubBar";
+import { mutate } from "swr";
+
+const DealAiMemoryContent = dynamic(
+  () => import("./DealAiMemoryModal").then((m) => m.DealAiMemoryContent),
+  { ssr: false }
+);
+const DealChannelsSettingsSection = dynamic(
+  () => import("./DealChannelsSettingsSection").then((m) => m.DealChannelsSettingsSection),
+  { ssr: false }
+);
 
 export interface DealActionsDrawerProps {
   isOpen: boolean;
+  initialTab?: "deal" | "ai";
   onClose: () => void;
   deal: OpportunityWithRelations;
+  isAdmin?: boolean;
   canCloseDeal: boolean;
   canConvert: boolean;
   canConvertToInternal?: boolean;
   canDelete: boolean;
+  canManageAiMemory?: boolean;
+  canManageChannels?: boolean;
+  canManageMailboxes?: boolean;
   onNavigateToInformation?: () => void;
-  onNavigateToNotes?: () => void;
+  onNavigateToAccount?: () => void;
   onDealClosed?: (dealId: string, status: "WON" | "LOST") => void;
   onDealConverted?: (newType?: string) => void;
   onDealDeleted?: (dealId: string) => void;
@@ -40,14 +53,19 @@ export interface DealActionsDrawerProps {
 
 export function DealActionsDrawer({
   isOpen,
+  initialTab = "deal",
   onClose,
   deal,
+  isAdmin = false,
   canCloseDeal,
   canConvert,
   canConvertToInternal,
   canDelete,
+  canManageAiMemory = false,
+  canManageChannels = false,
+  canManageMailboxes = false,
   onNavigateToInformation,
-  onNavigateToNotes,
+  onNavigateToAccount,
   onDealClosed,
   onDealConverted,
   onDealDeleted,
@@ -73,11 +91,24 @@ export function DealActionsDrawer({
   const [isConverting, setIsConverting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // Reset form states when drawer opens (render-time synchronization)
-  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
-  if (isOpen !== prevIsOpen) {
-    setPrevIsOpen(isOpen);
+  // AI & Channels tab state (Connect/Disconnect Gmail, WhatsApp, LINE + AI Memory)
+  const hasDealActions = canCloseDeal || canConvert || canConvertToInternal || canDelete;
+  const hasAiSection = canManageAiMemory || canManageChannels;
+  const resolvedDefaultTab: "deal" | "ai" =
+    initialTab === "ai" && hasAiSection
+      ? "ai"
+      : hasDealActions
+      ? "deal"
+      : "ai";
+
+  const [activeTab, setActiveTab] = useState<"deal" | "ai">(resolvedDefaultTab);
+
+  const [prevOpenKey, setPrevOpenKey] = useState(`${isOpen}:${deal.id}:${initialTab}`);
+  const nextOpenKey = `${isOpen}:${deal.id}:${initialTab}`;
+  if (nextOpenKey !== prevOpenKey) {
+    setPrevOpenKey(nextOpenKey);
     if (isOpen) {
+      setActiveTab(resolvedDefaultTab);
       setLossReason(deal.lossReason || "");
       setConfirmDeleteChecked(false);
     }
@@ -89,6 +120,9 @@ export function DealActionsDrawer({
 
     const handleClickOutside = (e: MouseEvent) => {
       if (isSubmittingClose || isConverting || isDeleting) return;
+      const targetEl = e.target as HTMLElement | null;
+      // Do not dismiss drawer when selecting an option inside a portaled FlatSelect listbox
+      if (targetEl?.closest('[role="listbox"]')) return;
       if (drawerRef.current && !drawerRef.current.contains(e.target as Node)) {
         onClose();
       }
@@ -108,14 +142,6 @@ export function DealActionsDrawer({
     };
   }, [isOpen, isSubmittingClose, isConverting, isDeleting, onClose]);
 
-  // Shared Deal Notes SWR Cache for To-Do completion requirement
-  const { data: dealNotes = [] } = useSWR<DealTodoNote[]>(
-    isOpen ? ["deal-notes", deal.id] : null,
-    () => getNotes(deal.id),
-    { dedupingInterval: 5_000 }
-  );
-  const pendingTodosCount = getIncompleteTodosCount(dealNotes);
-
   // Validation for Won
   const hasValue = deal.value !== null && deal.value !== undefined && Number(deal.value) > 0;
   const hasGoodsLoadingDate = Boolean(deal.goodsLoadingDate);
@@ -127,11 +153,7 @@ export function DealActionsDrawer({
     if (!hasGoodsLoadingDate) missingWonFields.push("Goods Loading Date");
     if (!hasInvoiceId) missingWonFields.push("Invoice Number");
   }
-  const isWonValid = canCloseDealAsWon({
-    isSalesDeal,
-    missingWonFields,
-    pendingTodosCount,
-  });
+  const isWonValid = !isSalesDeal || missingWonFields.length === 0;
 
   // Handle Mark as Won (Optimistic UI < 10ms)
   const handleConfirmWon = async () => {
@@ -314,7 +336,8 @@ export function DealActionsDrawer({
   };
 
 
-  const hasAnyActions = canCloseDeal || canConvert || canConvertToInternal || canDelete;
+  const hasAnyActions = hasAiSection || hasDealActions;
+  const showTabBar = hasDealActions && hasAiSection;
 
   return (
     <>
@@ -330,7 +353,7 @@ export function DealActionsDrawer({
         }}
       />
 
-      {/* Floating Card Modal */}
+      {/* Floating Card Drawer */}
       <div className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[450px] md:max-w-[calc(100vw-32px)] z-[121] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${
         isOpen ? "opacity-100 translate-y-0 md:translate-x-0 scale-100" : "opacity-0 translate-y-4 md:translate-x-8 scale-[0.97] pointer-events-none"
       }`}>
@@ -339,7 +362,7 @@ export function DealActionsDrawer({
           className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden"
         >
           {/* Header */}
-          <div className="flex items-center justify-between p-5 sm:p-6 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
+          <div className="flex items-center justify-between p-5 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-9 h-9 rounded-full bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
                 <SlidersHorizontal className="w-4 h-4 text-slate-300" />
@@ -364,11 +387,53 @@ export function DealActionsDrawer({
             </button>
           </div>
 
-          {/* Scrollable Actions Body */}
-          <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6">
+          {/* Standard SubBar Tabs */}
+          {showTabBar && (
+            <EditDealSubBar
+              tabs={[
+                { id: "deal", label: "Deal Actions" },
+                { id: "ai", label: "AI & Channels" },
+              ]}
+              activeTab={activeTab}
+              onTabChange={(id) => setActiveTab(id as "deal" | "ai")}
+            />
+          )}
+
+          {/* Scrollable Body */}
+          <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-5 sm:p-6 space-y-6">
             {!hasAnyActions ? (
               <div className="py-12 text-center text-xs text-slate-500">
                 No actions available for your current permission role.
+              </div>
+            ) : activeTab === "ai" && hasAiSection ? (
+              <div className="space-y-6">
+                {canManageChannels && isOpen && (
+                  <DealChannelsSettingsSection
+                    dealId={deal.id}
+                    companyId={deal.company?.id ?? null}
+                    accountName={deal.company?.displayName || deal.company?.name || deal.topic}
+                    canManageMailboxes={canManageMailboxes}
+                    onNavigateToAccount={
+                      onNavigateToAccount
+                        ? () => {
+                            onClose();
+                            onNavigateToAccount();
+                          }
+                        : undefined
+                    }
+                  />
+                )}
+                {canManageAiMemory && isOpen && (
+                  <div className={canManageChannels ? "pt-4 border-t border-[#3A3B3C]/60" : ""}>
+                    <DealAiMemoryContent
+                      embedded
+                      companyId={deal.company?.id ?? null}
+                      companyName={deal.company?.displayName || deal.company?.name || null}
+                      isAdmin={isAdmin}
+                      canManageRules={canManageAiMemory}
+                    />
+                  </div>
+                )}
               </div>
             ) : (
               <>
@@ -448,38 +513,6 @@ export function DealActionsDrawer({
                           <p className="text-xs text-slate-400 leading-relaxed">
                             Complete this internal task successfully and archive it into Completed Projects.
                           </p>
-                        )}
-
-                        {/* To-Do Incomplete Tasks Warning Banner */}
-                        {pendingTodosCount > 0 ? (
-                          <div className="p-3.5 bg-[#2A2B2D] border border-amber-500/40 rounded-xl flex flex-col gap-3 text-xs text-amber-300/90">
-                            <div className="flex items-start gap-2.5">
-                              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
-                              <div className="flex-1 min-w-0">
-                                <p className="font-semibold text-amber-300">Incomplete To-Do Tasks:</p>
-                                <p className="text-[11px] text-slate-300 mt-0.5">
-                                  There {pendingTodosCount === 1 ? 'is' : 'are'} {pendingTodosCount} incomplete To-Do {pendingTodosCount === 1 ? 'task' : 'tasks'} pending. Complete or delete all tasks before closing as Won.
-                                </p>
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onClose();
-                                onNavigateToNotes?.();
-                              }}
-                              className="w-full py-2 px-3 bg-[#1C1C1D] hover:bg-[#252728] border border-[#4E4F50] text-[#C7F33C] text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                            >
-                              <ListTodo className="w-3.5 h-3.5" />
-                              <span>Go to To-Do Tasks to Complete</span>
-                              <ArrowRight className="w-3.5 h-3.5 ml-0.5" />
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="p-3 bg-[#2A2B2D] border border-[#4E4F50] rounded-xl flex items-center gap-2 text-xs text-slate-200">
-                            <CheckCircle2 className="w-4 h-4 shrink-0 text-[#C7F33C]" />
-                            <span>All To-Do tasks are complete</span>
-                          </div>
                         )}
 
                         <button

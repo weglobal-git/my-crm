@@ -18,19 +18,17 @@ import {
   useDroppable,
 } from "@dnd-kit/core";
 import { KanbanColumn } from "./KanbanColumn";
-import { KanbanCardUI, CardDensityContext, CompanyHolidaysContext, UserLeavesContext, OpportunityWithRelations, checkIsRedCard, PendingAcceleratorsContext, PendingTodosContext, OwnerFilterContext, PinnedDealsContext } from "./KanbanCard";
+import { KanbanCardUI, CardDensityContext, CompanyHolidaysContext, UserLeavesContext, OpportunityWithRelations, checkIsRedCard, PendingAcceleratorsContext, OwnerFilterContext, PinnedDealsContext } from "./KanbanCard";
 import type { PipelineCardDensity } from "@/lib/pipeline-card-density-shared";
 import { useCompanyHolidays, useUserLeaves } from "@/lib/useCompanyHolidays";
 import type { UserLeaveDTO } from "@/lib/actions/holiday";
 import type { PendingAcceleratorInfo } from "@/lib/actions/ai-accelerator";
 import type { AgentActionPlanDTO } from "@/lib/ai-agent/types";
-import { getPendingTodosMap, type DealTodoItem } from "@/lib/actions/notes";
 import {
   getStoredPinnedDealIdsClient,
   saveStoredPinnedDealIdsClient,
   getPinnedDealsStorageKey,
 } from "@/lib/user-pinned-deals-client";
-import { applyNoteEventToPendingTodosMap } from "@/lib/deal-todo-sync";
 import { PipelineStage, User } from "@prisma/client";
 import dynamic from "next/dynamic";
 import { useDialog } from "@/providers/DialogProvider";
@@ -41,9 +39,6 @@ import { getPusherClient } from "@/lib/pusher";
 import { acquireChannelWhenConnected } from "@/lib/pusher-subscription-manager";
 import { broadcastEventAcrossTabs, PIPELINE_REALTIME_BRIDGE_EVENT } from "@/lib/pusher-connection-manager";
 import useSWR, { mutate as globalMutate } from "swr";
-
-import { applyTeamChatEvent } from "@/lib/deal-team-chat-sync";
-import type { DealTeamChatLikeDTO, DealTeamChatMessageDTO } from "@/lib/actions/team-chat";
 
 const loadEditDealPanel = () =>
   import("./EditDealPanel").then((mod) => mod.EditDealPanel);
@@ -63,8 +58,6 @@ type PipelineUpdateEvent = {
   activityLog?: OpportunityWithRelations['activityLogs'][number] & { parentId?: string | null };
   logId?: string;
   nextLatestLog?: OpportunityWithRelations['activityLogs'][number] | null;
-  noteId?: string;
-  note?: DealTodoItem;
   deal?: OpportunityWithRelations;
   plan?: AgentActionPlanDTO | null;
   hasPendingAiPlan?: boolean;
@@ -72,12 +65,6 @@ type PipelineUpdateEvent = {
   aiRiskLevel?: string | null;
   revision?: number;
   mutationId?: string;
-  message?: DealTeamChatMessageDTO;
-  messageId?: string;
-  clientMessageId?: string;
-  mentionedUserIds?: string[];
-  likes?: DealTeamChatLikeDTO[];
-  requiresRefetch?: boolean;
   summary?: {
     progressBoardBucket?: string;
     progressCurrentStepTitle?: string | null;
@@ -137,7 +124,6 @@ import type { PipelineStageTitlesByDepartment } from "@/lib/pipeline-stage-title
 import type { TabType } from "./EditDealPanel";
 
 const EMPTY_PENDING_ACCELERATORS: Record<string, number> = {};
-const EMPTY_PENDING_TODOS: Record<string, DealTodoItem[]> = {};
 
 interface KanbanBoardProps {
   currentUserId: string;
@@ -161,7 +147,6 @@ interface KanbanBoardProps {
   hasValueFilter?: boolean;
   hasRedFilter?: boolean;
   hasYellowFilter?: boolean;
-  hasAiPendingFilter?: boolean;
   cardDensity?: PipelineCardDensity;
   onOwnerFilterChange?: (ownerId: string) => void;
   onSearchChange?: (query: string) => void;
@@ -169,7 +154,6 @@ interface KanbanBoardProps {
     total: number;
     red: number;
     yellow: number;
-    aiPending?: number;
     revenue?: number;
     opsPendingCount?: number;
   }) => void;
@@ -197,7 +181,6 @@ export function KanbanBoard({
   hasValueFilter = false,
   hasRedFilter = false,
   hasYellowFilter = false,
-  hasAiPendingFilter = false,
   cardDensity = 'compact',
   onOwnerFilterChange,
   onSearchChange,
@@ -249,54 +232,9 @@ export function KanbanBoard({
   const [hasMoreCompleted, setHasMoreCompleted] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
 
-  const allDealIds = useMemo(() => {
-    const fallback = tab === initialTab ? (initialOpportunities || []) : [];
-    const source = rawOpportunities || fallback;
-    const ids = source.map(d => d.id);
-    if (isCompletedTab) {
-      completedDeals.forEach(d => {
-        if (!ids.includes(d.id)) ids.push(d.id);
-      });
-    }
-    return ids;
-  }, [rawOpportunities, initialOpportunities, tab, initialTab, isCompletedTab, completedDeals]);
-
-  const allDealIdsRef = useRef(allDealIds);
-  useEffect(() => {
-    allDealIdsRef.current = allDealIds;
-  }, [allDealIds]);
-
   // Manager Call retired in Slice 1; AI Pending state travels directly on Opportunity.hasPendingAiPlan
   void initialPendingAccelerators;
   const pendingAcceleratorsMap = EMPTY_PENDING_ACCELERATORS;
-
-  const { data: rawPendingTodosMap, mutate: mutatePendingTodos } = useSWR(
-    ['pipeline-pending-todos', tab],
-    () => getPendingTodosMap(allDealIdsRef.current),
-    {
-      revalidateOnFocus: false,
-      dedupingInterval: 10_000,
-    }
-  );
-  const pendingTodosMap = rawPendingTodosMap || EMPTY_PENDING_TODOS;
-
-  const trackedTodoDealIdsRef = useRef<Set<string>>(new Set(allDealIds));
-  useEffect(() => {
-    const missingIds = allDealIds.filter(id => !trackedTodoDealIdsRef.current.has(id));
-    if (missingIds.length > 0) {
-      missingIds.forEach(id => trackedTodoDealIdsRef.current.add(id));
-      getPendingTodosMap(missingIds).then(newMap => {
-        if (newMap && Object.keys(newMap).length > 0) {
-          void mutatePendingTodos(
-            (prev) => ({ ...(prev || {}), ...newMap }),
-            false
-          );
-        }
-      }).catch(err => {
-        console.warn('[KanbanBoard] Failed to fetch missing pending todos:', err);
-      });
-    }
-  }, [allDealIds, mutatePendingTodos]);
 
   // Per-user pinned deals preference state
   const [pinnedDealIds, setPinnedDealIds] = useState<Set<string>>(() => {
@@ -548,19 +486,10 @@ export function KanbanBoard({
   const [deals, setDeals] = useState<Record<string, OpportunityWithRelations[]>>(groupedDeals);
 
   const displayDeals = useMemo(() => {
-    if (!hasRedFilter && !hasYellowFilter && !hasAiPendingFilter) return deals;
+    if (!hasRedFilter && !hasYellowFilter) return deals;
     const filtered: Record<string, OpportunityWithRelations[]> = {};
     for (const stageId in deals) {
       filtered[stageId] = (deals[stageId] || []).filter(deal => {
-        if (hasAiPendingFilter) {
-          const isAiAlert = Boolean(
-            deal.hasPendingAiPlan ||
-              deal.aiRiskLevel === 'WARNING' ||
-              deal.aiRiskLevel === 'CRITICAL'
-          );
-          if (!isAiAlert) return false;
-          if (!hasRedFilter && !hasYellowFilter) return true;
-        }
         const cached = cardTimingMap.get(deal.id);
         const isRed = cached ? cached.isRed : checkIsRedCard(deal, holidaysSet, leavesByUser);
         const isYellow = cached ? cached.isYellow : checkIsYellowCard(deal, holidaysSet, leavesByUser);
@@ -571,14 +500,13 @@ export function KanbanBoard({
       });
     }
     return filtered;
-  }, [deals, hasRedFilter, hasYellowFilter, hasAiPendingFilter, cardTimingMap, holidaysSet, leavesByUser]);
+  }, [deals, hasRedFilter, hasYellowFilter, cardTimingMap, holidaysSet, leavesByUser]);
 
   const boardStats = useMemo(() => {
     const redByStage: Record<string, number> = {};
     let total = 0;
     let red = 0;
     let yellow = 0;
-    let aiPending = 0;
     let revenue = 0;
     for (const stage of initialStages) {
       const stageDeals = deals[stage.id] || [];
@@ -592,13 +520,6 @@ export function KanbanBoard({
         } else if (isYellow) {
           yellow += 1;
         }
-        if (
-          deal.hasPendingAiPlan ||
-          deal.aiRiskLevel === 'WARNING' ||
-          deal.aiRiskLevel === 'CRITICAL'
-        ) {
-          aiPending += 1;
-        }
         if (deal.value != null && Number(deal.value) > 0) {
           revenue += Number(deal.value);
         }
@@ -607,7 +528,7 @@ export function KanbanBoard({
       total += stageDeals.length;
       red += stageRed;
     }
-    return { total, red, yellow, aiPending, redByStage, revenue };
+    return { total, red, yellow, redByStage, revenue };
   }, [deals, cardTimingMap, holidaysSet, initialStages, leavesByUser]);
 
   const opsPendingCount = useMemo(() => {
@@ -638,14 +559,12 @@ export function KanbanBoard({
       total: boardStats.total,
       red: boardStats.red,
       yellow: boardStats.yellow,
-      aiPending: boardStats.aiPending,
       revenue: boardStats.revenue,
       opsPendingCount,
     });
   }, [
     boardStats.red,
     boardStats.yellow,
-    boardStats.aiPending,
     boardStats.revenue,
     boardStats.total,
     opsPendingCount,
@@ -671,14 +590,11 @@ export function KanbanBoard({
     const validTabs: TabType[] = [
       "activity",
       "system",
-      "collaborate",
+      "inbox",
       "information",
       "cardInfo",
       "progress",
-      "teamChat",
-      "notes",
       "sharedMedia",
-      "summary",
     ];
     const targetTab: TabType =
       deepLinkTab && validTabs.includes(deepLinkTab as TabType)
@@ -693,10 +609,6 @@ export function KanbanBoard({
       window.history.replaceState({}, "", nextUrl.toString());
     }
   }, [deepLinkDealId, deepLinkTab, rawOpportunities, initialOpportunities]);
-  const mutatePendingTodosRef = useRef(mutatePendingTodos);
-  useEffect(() => {
-    mutatePendingTodosRef.current = mutatePendingTodos;
-  }, [mutatePendingTodos]);
   const updatePipelineDealsCacheRef = useRef(updatePipelineDealsCache);
   useEffect(() => {
     updatePipelineDealsCacheRef.current = updatePipelineDealsCache;
@@ -745,31 +657,24 @@ export function KanbanBoard({
     if (isCompletedTab) return;
     
     const channelName = `private-pipeline-${currentUserId}`;
-    console.log(`[KANBAN-PUSHER] Acquiring channel: "${channelName}" (isCompletedTab=${isCompletedTab})`);
     return acquireChannelWhenConnected(channelName, (channel) => {
     const connectedClient = getPusherClient();
     if (!connectedClient) return;
 
-    const onSubSucceeded = () => {
-      console.log(`[KANBAN-PUSHER] Subscribed successfully to: "${channelName}"`);
-    };
     const onSubError = (status: unknown) => {
       console.warn(`[KANBAN-PUSHER] Subscription issue for channel "${channelName}":`, status);
     };
-    channel.bind('pusher:subscription_succeeded', onSubSucceeded);
     channel.bind('pusher:subscription_error', onSubError);
 
     let hasConnectedOnce = connectedClient.connection.state === 'connected';
     const handleConnected = () => {
       if (hasConnectedOnce) {
-        console.log(`[KANBAN-PUSHER] Pusher re-connected, triggering SWR mutate()`);
         void mutate();
       } else {
         hasConnectedOnce = true;
       }
     };
     const handlePipelineUpdate = (data?: PipelineUpdateEvent, fromBridge = false) => {
-      console.log(`[KANBAN-PUSHER] Received event "pipeline-updated": action="${data?.action}", dealId="${data?.dealId}"`, data);
       if (!fromBridge) {
         broadcastEventAcrossTabs(channelName, 'pipeline-updated', data);
       }
@@ -933,44 +838,6 @@ export function KanbanBoard({
         // Ignore activity log updates for the board, as they don't affect Kanban columns directly.
         // This prevents the massive 10-second full board refetch bottleneck.
         return;
-      } else if (data?.action?.startsWith('TEAM_CHAT_')) {
-        // Patch warm Team Chat cache in-memory and unread mention badges without refetching the Kanban board
-        if (data.dealId) {
-          if (data.requiresRefetch) {
-            void globalMutate(['deal-team-chat', data.dealId]);
-          } else {
-            void globalMutate(
-              ['deal-team-chat', data.dealId],
-              (current: { data: DealTeamChatMessageDTO[]; nextCursor?: string } | undefined) =>
-                applyTeamChatEvent(current, {
-                  action: data.action,
-                  message: data.message,
-                  messageId: data.messageId,
-                  clientMessageId: data.clientMessageId,
-                  likes: data.likes,
-                }),
-              { revalidate: false }
-            );
-          }
-          if (
-            data.action === 'TEAM_CHAT_ADDED' &&
-            Array.isArray(data.mentionedUserIds) &&
-            data.mentionedUserIds.includes(currentUserId)
-          ) {
-            void globalMutate(
-              (key) => Array.isArray(key) && key[0] === 'team-chat-unread-mentions',
-              (prev: Record<string, number> | undefined) => {
-                if (!prev) return prev;
-                return {
-                  ...prev,
-                  [data.dealId!]: (prev[data.dealId!] || 0) + 1,
-                };
-              },
-              { revalidate: false }
-            );
-          }
-        }
-        return;
       } else if (data?.action === 'PROGRESS_UPDATED' && data.dealId) {
         // Patch deal progress summary & dates in-place without triggering a full Kanban board refetch
         void updatePipelineDealsCacheRef.current((source) =>
@@ -1034,13 +901,6 @@ export function KanbanBoard({
           )
         );
         return;
-      } else if (data?.action?.startsWith('NOTE_')) {
-        // Patch pending todos map in-memory without refetching all board notes from DB
-        void mutatePendingTodosRef.current(
-          (prev) => applyNoteEventToPendingTodosMap(prev, data),
-          false
-        );
-        return;
       } else if (data?.action === 'OPPORTUNITY_CREATED' && data.deal) {
         const createdDeal = data.deal;
         setDeals(prev => {
@@ -1072,7 +932,6 @@ export function KanbanBoard({
         const lastRev = dealRevisionsRef.current[dealId] || 0;
 
         if (!shouldAcceptRevision(lastRev, incomingRev)) {
-          console.log(`[KANBAN-PUSHER] Ignoring stale ${data.action}: dealId="${dealId}", rev=${incomingRev} < lastRev=${lastRev}`);
           return;
         }
         if (incomingRev) {
@@ -1215,7 +1074,6 @@ export function KanbanBoard({
     window.addEventListener(PIPELINE_REALTIME_BRIDGE_EVENT, handleBridgeEvent);
 
     return () => {
-      channel.unbind('pusher:subscription_succeeded', onSubSucceeded);
       channel.unbind('pusher:subscription_error', onSubError);
       channel.unbind('pipeline-updated', handlePipelineUpdate);
       connectedClient.connection.unbind('connected', handleConnected);
@@ -1732,7 +1590,6 @@ export function KanbanBoard({
     <CardDensityContext.Provider value={cardDensity}>
     <OwnerFilterContext.Provider value={ownerFilterContextValue}>
       <PendingAcceleratorsContext.Provider value={pendingAcceleratorsMap}>
-        <PendingTodosContext.Provider value={pendingTodosMap}>
           <CompanyHolidaysContext.Provider value={holidaysSet}>
             <UserLeavesContext.Provider value={leavesByUser}>
               <PinnedDealsContext.Provider value={pinnedDealsContextValue}>
@@ -1830,7 +1687,6 @@ export function KanbanBoard({
                   currentUserRole={currentUserRole}
                   cardTimingMap={cardTimingMap}
                   pendingAcceleratorsMap={pendingAcceleratorsMap}
-                  pendingTodosMap={pendingTodosMap}
                   pinnedDealIds={pinnedDealIds}
                   onTogglePinDeal={togglePinDeal}
                   ownerFilter={ownerFilter}
@@ -1882,7 +1738,6 @@ export function KanbanBoard({
               </PinnedDealsContext.Provider>
             </UserLeavesContext.Provider>
           </CompanyHolidaysContext.Provider>
-        </PendingTodosContext.Provider>
       </PendingAcceleratorsContext.Provider>
     </OwnerFilterContext.Provider>
     </CardDensityContext.Provider>

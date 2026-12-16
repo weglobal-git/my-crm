@@ -5,7 +5,7 @@ import { Plus, X, AlignLeft, Info, UserPlus } from "lucide-react";
 import { OpportunityType, PipelineStage } from "@prisma/client";
 import { createOpportunity } from "@/lib/actions/opportunity";
 import { getCompanies } from "@/lib/actions/company";
-import { getAllUsers } from "@/lib/actions/users";
+import { fetchCrmUsersDirectory } from "@/lib/pipeline-drawer-fetchers";
 import { useDialog } from "@/providers/DialogProvider";
 import { usePermissions } from "@/providers/PermissionProvider";
 import { SearchableSelect } from "../ui/SearchableSelect";
@@ -73,7 +73,7 @@ export function CreateDealButton({ stages, companies, disabled = false }: Create
 
   const { data: allUsers = [] } = useSWR<UserItem[]>(
     isOpen ? 'all-users' : null,
-    getAllUsers,
+    fetchCrmUsersDirectory,
     { revalidateOnFocus: false, dedupingInterval: 120_000 }
   );
   const allUsersMap = useMemo(() => new Map(allUsers.map((u) => [u.id, u])), [allUsers]);
@@ -214,7 +214,7 @@ export function CreateDealButton({ stages, companies, disabled = false }: Create
         onMouseEnter={() => {
           if (!disabled) {
             void preload('pipeline-companies', getCompanies);
-            void preload('all-users', getAllUsers);
+            void preload('all-users', fetchCrmUsersDirectory);
           }
         }}
         aria-label="Create New Card"

@@ -109,27 +109,23 @@ export async function getAllUsers() {
   const session = await getCachedServerSession();
   if (!session?.user) return [];
 
-  try {
-    return await cachedQuery(
-      () =>
-        prisma.user.findMany({
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            image: true,
-            role: true,
-            departments: {
-              select: { name: true }
-            }
-          },
-          orderBy: { name: 'asc' }
-        }),
-      ["crm-users-directory-v1"],
-      { revalidate: 300, tags: [CRM_CACHE_TAGS.usersDirectory] }
-    );
-  } catch (error) {
-    console.error("Failed to get all users:", error);
-    return [];
-  }
+  return cachedQuery(
+    () =>
+      prisma.user.findMany({
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          image: true,
+          role: true,
+          isAiSystemUser: true,
+          departments: {
+            select: { name: true }
+          }
+        },
+        orderBy: { name: 'asc' }
+      }),
+    ["crm-users-directory-v2"],
+    { revalidate: 300, tags: [CRM_CACHE_TAGS.usersDirectory] }
+  );
 }

@@ -4,13 +4,13 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 
-/** Standard CRM flat dark input class (matches CustomerTab & Design System: zero shadows) */
+/** Standard CRM flat dark input class (unified #2C2E30 surface · zero shadows) */
 export const FLAT_INPUT_CLASS =
-  "w-full bg-[#252728] border border-[#4E4F50] rounded-xl px-3 py-2.5 text-slate-100 text-xs placeholder:text-slate-500 focus:outline-none focus:border-[#C7F33C] transition-colors disabled:opacity-50 disabled:cursor-not-allowed";
+  "w-full bg-[#2C2E30] border border-[#3A3B3C]/80 rounded-lg px-2.5 py-1.5 text-slate-100 text-[13px] placeholder:text-slate-500 focus:outline-none focus:border-[#C7F33C] transition-colors disabled:opacity-50 disabled:cursor-not-allowed";
 
 /** Standard CRM flat dark multi-line textarea class */
 export const FLAT_TEXTAREA_CLASS =
-  "w-full bg-[#252728] border border-[#4E4F50] rounded-xl px-3 py-2.5 text-slate-100 text-xs placeholder:text-slate-500 focus:outline-none focus:border-[#C7F33C] transition-colors leading-relaxed resize-y disabled:opacity-50 disabled:cursor-not-allowed";
+  "w-full bg-[#2C2E30] border border-[#3A3B3C]/80 rounded-lg px-2.5 py-1.5 text-slate-100 text-[13px] placeholder:text-slate-500 focus:outline-none focus:border-[#C7F33C] transition-colors leading-relaxed resize-y disabled:opacity-50 disabled:cursor-not-allowed";
 
 export interface RoundCheckboxProps {
   checked: boolean;
@@ -199,12 +199,12 @@ export function FlatSelect({
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
-        className={`w-full bg-[#252728] border rounded-xl text-slate-100 text-xs transition-colors flex items-center justify-between gap-2 ${
-          compact ? "px-3 py-2" : "px-3 py-2.5"
+        className={`w-full bg-[#2C2E30] border rounded-lg text-slate-100 text-[13px] transition-colors flex items-center justify-between gap-2 ${
+          compact ? "px-2.5 py-1.5" : "px-2.5 py-1.5"
         } ${
           open
             ? "border-[#C7F33C]"
-            : "border-[#4E4F50] hover:border-slate-400"
+            : "border-[#3A3B3C]/80 hover:border-[#4E4F50]"
         } ${
           disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"
         } ${className}`}

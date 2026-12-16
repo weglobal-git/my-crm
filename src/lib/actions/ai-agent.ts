@@ -330,12 +330,15 @@ export async function getDealAiOverview(
 ): Promise<{ success: boolean; data?: DealAiOverviewDTO | null; error?: string }> {
   try {
     const context = await resolveAccessContext();
-    const { actor } = await requireOpportunityAccess(dealId, {
+    const { actor, opportunity } = await requireOpportunityAccess(dealId, {
       context,
       capability: 'deal:view',
     });
     await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
-    return await getOrGenerateDealAiOverviewForActor(actor, dealId, options);
+    return await getOrGenerateDealAiOverviewForActor(actor, dealId, {
+      ...options,
+      companyId: opportunity.companyId,
+    });
   } catch (err) {
     return {
       success: false,
@@ -371,7 +374,13 @@ export async function executeDealAiAdvisorAction(input: {
   actionType: AiAdvisorActionType;
   draftText: string;
   originalDraftText?: string;
-  channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | null;
+  channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | 'EMAIL' | null;
+  emailTo?: string | null;
+  emailSubject?: string | null;
+  emailMailboxSlot?: 'primary' | 'secondary' | null;
+  emailThreadId?: string | null;
+  emailInReplyTo?: string | null;
+  emailReferences?: string | null;
   grade?: 'PROGRESS_27H' | 'OUTREACH_27H';
   dueDateIso?: string | null;
   dueDateReason?: string | null;

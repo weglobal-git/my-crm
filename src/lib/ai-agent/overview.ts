@@ -18,8 +18,8 @@ import {
   parseDueDateString,
 } from '@/lib/business-days';
 import { pipelineCardSelect } from '@/lib/pipeline-card-dto';
-import { pushLineText } from '@/lib/line/line-messaging';
 import { sendWhatsAppTextMessage } from '@/lib/whatsapp/whatsapp-client';
+import { sendAccountGmailMessage } from '@/lib/gmail/account-gmail';
 import {
   normalizeAliasPhrase,
   resolveQuotationAliasWriteStrategy,
@@ -28,8 +28,15 @@ import {
 import {
   buildDealIntelligenceContext,
   formatDealContextForPrompt,
+  formatDealContextSections,
   type DealIntelligenceContext,
 } from './context';
+import {
+  ADVISOR_TERMINAL_TOOL_NAME,
+  ADVISOR_TOOL_DECLARATIONS,
+  executeAdvisorReadTool,
+} from './advisor-tools';
+import { runGeminiAdvisorAgentLoop } from './gemini-agent-loop';
 import { selectActivePlaybookRulesForPrompt } from './learning-policy';
 import { fetchDynamicFewShotPromptBlock } from './memory-consolidator';
 import {
@@ -40,6 +47,7 @@ import {
 import {
   buildScopedAdvisorDirective,
   mergeDealWorkingMemory,
+  type AccountLivingProfile,
   type AccountLivingProfilePatch,
 } from './memory-profile';
 import {
@@ -58,6 +66,7 @@ import {
   type AiLearningRuleCategory,
   type AiLearningRuleStatus,
   type AiOverviewBullet,
+  type AiOverviewScope,
   type AiOverviewSourceKind,
   type AiSourcePreviewItem,
   type CatalogProductPickerOption,
@@ -94,13 +103,21 @@ function parseJsonObject(val: unknown): Record<string, unknown> {
   return {};
 }
 
-function sanitizeSources(raw: unknown): AiOverviewSourceKind[] {
+function sanitizeSources(
+  raw: unknown,
+  allowedScopeSources?: ReadonlySet<AiOverviewSourceKind>
+): AiOverviewSourceKind[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<AiOverviewSourceKind>();
   const out: AiOverviewSourceKind[] = [];
   for (const s of raw) {
     const up = typeof s === 'string' ? (s.trim().toUpperCase() as AiOverviewSourceKind) : null;
-    if (up && VALID_SOURCES.has(up) && !seen.has(up)) {
+    if (
+      up &&
+      VALID_SOURCES.has(up) &&
+      (!allowedScopeSources || allowedScopeSources.has(up)) &&
+      !seen.has(up)
+    ) {
       seen.add(up);
       out.push(up);
     }
@@ -108,8 +125,19 @@ function sanitizeSources(raw: unknown): AiOverviewSourceKind[] {
   return out.slice(0, 3);
 }
 
+const ALLOWED_SOURCES_BY_SCOPE: Record<AiOverviewScope, ReadonlySet<AiOverviewSourceKind>> = {
+  activity: new Set<AiOverviewSourceKind>(['ACTIVITY', 'QUOTATION', 'CATALOG']),
+  gmail: new Set<AiOverviewSourceKind>(['EMAIL', 'CATALOG']),
+  whatsapp: new Set<AiOverviewSourceKind>(['WHATSAPP', 'CATALOG']),
+  line: new Set<AiOverviewSourceKind>(['LINE', 'CATALOG']),
+};
+
+const SCOPED_OVERVIEW_CACHE_VERSION = 3;
+
 function parseCachedSnapshot(raw: unknown): {
   aiOverview: DealAiOverviewDTO | null;
+  scopedOverviews: Partial<Record<AiOverviewScope, DealAiOverviewDTO>>;
+  scopedOverviewVersions: Partial<Record<AiOverviewScope, number>>;
   dismissedUnknownPhrases: string[];
 } {
   const obj = parseJsonObject(raw);
@@ -117,17 +145,34 @@ function parseCachedSnapshot(raw: unknown): {
     ? obj.dismissedUnknownPhrases.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
     : [];
 
-  const ov = obj.aiOverview;
-  if (!ov || typeof ov !== 'object' || Array.isArray(ov)) {
-    return { aiOverview: null, dismissedUnknownPhrases };
+  const isValidOverview = (val: unknown): val is DealAiOverviewDTO => {
+    if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+    const rec = val as Record<string, unknown>;
+    return typeof rec.highlightedPhrase === 'string' || typeof rec.leadBeforeHighlight === 'string';
+  };
+
+  const legacyOverview = isValidOverview(obj.aiOverview) ? obj.aiOverview : null;
+  const scopedOverviews: Partial<Record<AiOverviewScope, DealAiOverviewDTO>> = {};
+  const scopedOverviewVersions: Partial<Record<AiOverviewScope, number>> = {};
+  const rawScoped = parseJsonObject(obj.scopedOverviews);
+  const rawVersions = parseJsonObject(obj.scopedOverviewVersions);
+  for (const key of ['activity', 'gmail', 'whatsapp', 'line'] as const) {
+    if (isValidOverview(rawScoped[key])) {
+      scopedOverviews[key] = rawScoped[key];
+    }
+    const ver = rawVersions[key];
+    if (typeof ver === 'number' && Number.isFinite(ver)) {
+      scopedOverviewVersions[key] = ver;
+    }
   }
-  const rec = ov as Record<string, unknown>;
-  if (typeof rec.highlightedPhrase !== 'string' && typeof rec.leadBeforeHighlight !== 'string') {
-    return { aiOverview: null, dismissedUnknownPhrases };
+  if (!scopedOverviews.activity && legacyOverview) {
+    scopedOverviews.activity = legacyOverview;
   }
 
   return {
-    aiOverview: rec as unknown as DealAiOverviewDTO,
+    aiOverview: scopedOverviews.activity ?? legacyOverview,
+    scopedOverviews,
+    scopedOverviewVersions,
     dismissedUnknownPhrases,
   };
 }
@@ -433,52 +478,142 @@ interface OverviewLlmResponse {
 export async function getOrGenerateDealAiOverviewForActor(
   _actor: PipelineActor,
   dealId: string,
-  options?: { forceRefresh?: boolean }
+  options?: { forceRefresh?: boolean; companyId?: string | null; scope?: AiOverviewScope }
 ): Promise<{ success: boolean; data?: DealAiOverviewDTO | null; error?: string }> {
-  const [intelligenceRow, boundThreads] = await Promise.all([
-    prisma.dealIntelligenceState.findUnique({
-      where: { opportunityId: dealId },
-      select: { commercialSnapshotJson: true, updatedAt: true },
-    }),
-    prisma.channelThread.findMany({
-      where: { pinnedOpportunityId: dealId, status: 'ACTIVE' },
-      select: { id: true, platform: true },
-    }),
-  ]);
+  const scope: AiOverviewScope = options?.scope ?? 'activity';
+  const hasKnownCompanyId = options && 'companyId' in options;
+  const threadScopeOr: Prisma.ChannelThreadWhereInput[] = [{ pinnedOpportunityId: dealId }];
+  if (hasKnownCompanyId) {
+    if (options.companyId) {
+      threadScopeOr.push({ platform: 'WHATSAPP_COEX', companyId: options.companyId });
+      threadScopeOr.push({ platform: 'LINE_GROUP', companyId: options.companyId });
+    }
+  } else {
+    threadScopeOr.push({
+      platform: { in: ['WHATSAPP_COEX', 'LINE_GROUP'] },
+      company: { opportunities: { some: { id: dealId } } },
+    });
+  }
 
-  const boundThreadIds = boundThreads.map((t) => t.id);
-  const [pendingExtCount, latestActivity] = await Promise.all([
-    prisma.externalMessage.count({
-      where: {
-        batchStatus: 'PENDING',
-        ...(boundThreadIds.length > 0
-          ? { OR: [{ opportunityId: dealId }, { threadId: { in: boundThreadIds } }] }
-          : { opportunityId: dealId }),
-      },
-    }),
-    prisma.activityLog.findFirst({
-      where: { opportunityId: dealId, parentId: null, type: 'COMMENT' },
-      orderBy: { createdAt: 'desc' },
-      select: { createdAt: true },
-    }),
-  ]);
+  const platformFilter =
+    scope === 'whatsapp' ? 'WHATSAPP_COEX' : scope === 'line' ? 'LINE_GROUP' : null;
+
+  const [intelligenceRow, latestScopedExtMsg, latestActivity, activityQuotationCount, dealBasic] =
+    await Promise.all([
+      prisma.dealIntelligenceState.findUnique({
+        where: { opportunityId: dealId },
+        select: { commercialSnapshotJson: true, updatedAt: true },
+      }),
+      platformFilter
+        ? prisma.externalMessage.findFirst({
+            where: {
+              thread: { status: 'ACTIVE', platform: platformFilter, OR: threadScopeOr },
+            },
+            orderBy: { occurredAt: 'desc' },
+            select: { id: true, occurredAt: true, batchStatus: true },
+          })
+        : Promise.resolve(null),
+      scope === 'activity'
+        ? prisma.activityLog.findFirst({
+            where: { opportunityId: dealId, parentId: null, type: 'COMMENT' },
+            orderBy: { createdAt: 'desc' },
+            select: { createdAt: true },
+          })
+        : Promise.resolve(null),
+      scope === 'activity'
+        ? prisma.quotation.count({ where: { opportunityId: dealId } })
+        : Promise.resolve(0),
+      prisma.opportunity.findUnique({
+        where: { id: dealId },
+        select: { topic: true },
+      }),
+    ]);
+
+  const dealTopicLabel = dealBasic?.topic || 'Deal';
+
+  const buildZeroTokenEmptyOverview = (targetScope: AiOverviewScope): DealAiOverviewDTO => {
+    const emptyLabel =
+      targetScope === 'activity'
+        ? 'ยังไม่มีบันทึก Activity ในการ์ดนี้'
+        : targetScope === 'gmail'
+        ? 'ยังไม่มีประวัติอีเมล Gmail กับลูกค้ารายนี้'
+        : targetScope === 'whatsapp'
+        ? 'ยังไม่มีข้อความแชทใน WhatsApp'
+        : 'ยังไม่มีข้อความในกลุ่ม LINE';
+    return {
+      scope: targetScope,
+      leadBeforeHighlight: `${dealTopicLabel}:`,
+      highlightedPhrase: emptyLabel,
+      leadAfterHighlight: '',
+      leadSources: [
+        targetScope === 'activity'
+          ? 'ACTIVITY'
+          : targetScope === 'gmail'
+          ? 'EMAIL'
+          : targetScope === 'whatsapp'
+          ? 'WHATSAPP'
+          : 'LINE',
+      ],
+      sectionHeading: targetScope === 'activity' ? 'สถานะแท็บ Activity' : 'สถานะช่องทางนี้',
+      bullets: [],
+      closingNote:
+        targetScope === 'activity'
+          ? 'ยังไม่มีการอัปเดตความคืบหน้าหรือใบเสนอราคาในแท็บนี้ เมื่อทีมขายบันทึก Activity แล้ว AI Overview จะสรุปให้เฉพาะข้อมูลจริงในการ์ดนี้'
+          : targetScope === 'gmail'
+          ? 'เมื่อมีอีเมลโต้ตอบเข้ามากับลูกค้า AI Overview จะสรุปประเด็นและคำถามค้างให้อัตโนมัติ'
+          : 'เมื่อมีข้อความใหม่เข้ามาในช่องทางนี้ AI Overview จะสรุปให้เฉพาะช่องทางนี้โดยไม่ปนกับแท็บอื่น',
+      unknownProducts: [],
+      sourcePreviews: [],
+      riskLevel: 'NONE',
+      generatedAt: new Date().toISOString(),
+      hasInteractiveChat: false,
+      activeInteractiveChannel: null,
+    };
+  };
+
+  // Strict 0-token honest empty guard BEFORE checking stale caches:
+  // Never invent or serve stale cached insights when the requested tab actually has 0 records!
+  if (scope === 'activity' && !latestActivity && activityQuotationCount === 0) {
+    return { success: true, data: buildZeroTokenEmptyOverview('activity') };
+  }
+  if ((scope === 'whatsapp' || scope === 'line') && !latestScopedExtMsg) {
+    return { success: true, data: buildZeroTokenEmptyOverview(scope) };
+  }
 
   const cached = parseCachedSnapshot(intelligenceRow?.commercialSnapshotJson);
-  const cachedTimeMs = cached.aiOverview?.generatedAt
-    ? new Date(cached.aiOverview.generatedAt).getTime()
+  const cachedScoped = cached.scopedOverviews[scope] ?? null;
+  const cachedVersion = cached.scopedOverviewVersions[scope] ?? 0;
+  const cachedTimeMs = cachedScoped?.generatedAt
+    ? new Date(cachedScoped.generatedAt).getTime()
     : 0;
-  const hasNewerActivity = Boolean(
-    latestActivity && cachedTimeMs > 0 && latestActivity.createdAt.getTime() > cachedTimeMs
-  );
 
-  // Instant 0-token cache hit when nothing changed since last overview
+  let cacheIsFresh = false;
   if (
     !options?.forceRefresh &&
-    cached.aiOverview &&
-    pendingExtCount === 0 &&
-    !hasNewerActivity
+    cachedScoped &&
+    cachedTimeMs > 0 &&
+    cachedVersion === SCOPED_OVERVIEW_CACHE_VERSION
   ) {
-    return { success: true, data: cached.aiOverview };
+    if (scope === 'activity') {
+      const hasNewerActivity = Boolean(
+        latestActivity && latestActivity.createdAt.getTime() > cachedTimeMs
+      );
+      cacheIsFresh = !hasNewerActivity;
+    } else if (scope === 'whatsapp' || scope === 'line') {
+      const hasNewerMsg = Boolean(
+        latestScopedExtMsg &&
+          (latestScopedExtMsg.occurredAt.getTime() > cachedTimeMs ||
+            latestScopedExtMsg.batchStatus === 'PENDING')
+      );
+      cacheIsFresh = !hasNewerMsg;
+    } else if (scope === 'gmail') {
+      // Cache Gmail overview for 10 minutes unless user clicks Refresh (0-token tab switching!)
+      cacheIsFresh = Date.now() - cachedTimeMs < 10 * 60_000;
+    }
+  }
+
+  if (cacheIsFresh && cachedScoped) {
+    return { success: true, data: { ...cachedScoped, scope } };
   }
 
   const apiKey =
@@ -498,16 +633,125 @@ export async function getOrGenerateDealAiOverviewForActor(
     return { success: false, error: 'Deal not found.' };
   }
 
-  const pendingExtMessages = ctx.externalMessages
+  const humanActivities = ctx.activities.filter((a) => a.type === 'COMMENT');
+  const scopedMessages =
+    scope === 'whatsapp'
+      ? ctx.externalMessages.filter((m) => m.platform === 'WHATSAPP_COEX')
+      : scope === 'line'
+      ? ctx.externalMessages.filter((m) => m.platform === 'LINE_GROUP')
+      : [];
+
+  // 0-token fast path when a tab/channel has zero real content
+  if (
+    (scope === 'activity' && humanActivities.length === 0 && ctx.quotations.length === 0) ||
+    (scope === 'gmail' && (!ctx.recentGmailThreads || ctx.recentGmailThreads.length === 0)) ||
+    (scope === 'whatsapp' && scopedMessages.length === 0) ||
+    (scope === 'line' && scopedMessages.length === 0)
+  ) {
+    return { success: true, data: buildZeroTokenEmptyOverview(scope) };
+  }
+
+  const pendingExtMessages = scopedMessages
     .filter((m) => m.batchStatus === 'PENDING')
     .slice()
     .reverse();
 
+  // Strict zero-leak context isolation per tab:
+  // Strip cross-channel aiSummaryText, dealWorkingMemory, accountProfile, system logs, and other channels
+  // so Activity NEVER leaks LINE/WhatsApp facts and each channel tab summarizes ONLY its own evidence.
+  const emptyScopedMemory = {
+    openCustomerQuestions: [] as string[],
+    knownDealFacts: [] as string[],
+    updatedAt: null,
+  };
+  const emptyAccountProfile: AccountLivingProfile = {
+    preferredLanguage: null,
+    marketRegion: null,
+    buyerType: null,
+    communicationStyle: null,
+    keyContacts: [],
+    preferredProducts: [],
+    commercialPreferences: {
+      typicalOrderSize: null,
+      deliveryPreference: null,
+      specialRequirements: [],
+    },
+    relationshipSummary: null,
+    updatedAt: null,
+  };
+  const latestHumanActivityDate = humanActivities[0]?.createdAt ?? null;
+  const scopedActivityTiming =
+    scope === 'activity'
+      ? {
+          ...ctx.timing,
+          lastActivityAt: latestHumanActivityDate,
+        }
+      : ctx.timing;
+  const scopedCtx: DealIntelligenceContext =
+    scope === 'activity'
+      ? {
+          ...ctx,
+          timing: scopedActivityTiming,
+          activities: humanActivities,
+          notes: [],
+          teamChat: [],
+          boundChannels: [],
+          externalMessages: [],
+          recentGmailThreads: [],
+          detectedPhones: [],
+          siblingOpenDeals: [],
+          aiSummaryText: null,
+          dealWorkingMemory: emptyScopedMemory,
+          accountProfile: emptyAccountProfile,
+        }
+      : scope === 'gmail'
+      ? {
+          ...ctx,
+          activities: [],
+          notes: [],
+          teamChat: [],
+          quotations: [],
+          boundChannels: [],
+          externalMessages: [],
+          detectedPhones: [],
+          aiSummaryText: null,
+          dealWorkingMemory: emptyScopedMemory,
+          accountProfile: emptyAccountProfile,
+        }
+      : scope === 'whatsapp'
+      ? {
+          ...ctx,
+          activities: [],
+          notes: [],
+          teamChat: [],
+          quotations: [],
+          boundChannels: ctx.boundChannels.filter((c) => c.platform === 'WHATSAPP_COEX'),
+          externalMessages: scopedMessages,
+          recentGmailThreads: [],
+          aiSummaryText: null,
+          dealWorkingMemory: emptyScopedMemory,
+          accountProfile: emptyAccountProfile,
+        }
+      : {
+          ...ctx,
+          activities: [],
+          notes: [],
+          teamChat: [],
+          quotations: [],
+          boundChannels: ctx.boundChannels.filter((c) => c.platform === 'LINE_GROUP'),
+          externalMessages: scopedMessages,
+          recentGmailThreads: [],
+          detectedPhones: [],
+          aiSummaryText: null,
+          dealWorkingMemory: emptyScopedMemory,
+          accountProfile: emptyAccountProfile,
+        };
+
   const searchBlob = [
     ctx.deal.topic,
-    ctx.aiSummaryText || '',
-    ...ctx.externalMessages.slice(0, 15).map((m) => `${m.textContent || ''} ${m.transcriptOrOcr || ''}`),
-    ...ctx.activities.slice(0, 8).map((a) => a.content),
+    ...scopedCtx.externalMessages.slice(0, 15).map((m) => `${m.textContent || ''} ${m.transcriptOrOcr || ''}`),
+    ...(scopedCtx.recentGmailThreads ?? []).map((t) => `${t.subject} ${t.snippet}`),
+    ...scopedCtx.activities.slice(0, 20).map((a) => a.content),
   ].join('\n');
 
   const [productBrain, playbookText] = await Promise.all([
@@ -515,26 +759,39 @@ export async function getOrGenerateDealAiOverviewForActor(
       companyId: ctx.deal.companyId,
       searchText: searchBlob,
     }),
-    loadPlaybookAndFewShot(ctx, pendingExtMessages.length > 0),
+    loadPlaybookAndFewShot(
+      { ...scopedCtx, hasInteractiveChatChannel: scope === 'whatsapp' || scope === 'line' },
+      pendingExtMessages.length > 0
+    ),
   ]);
 
-  const formattedContext = formatDealContextForPrompt(ctx);
-  const activeInteractiveChannel =
-    ctx.boundChannels.find(
-      (ch) => ch.platform === 'LINE_GROUP' || ch.platform === 'WHATSAPP_COEX'
-    )?.platform ?? null;
+  const formattedContext = formatDealContextForPrompt(scopedCtx, {
+    activityInlineLimit: 900,
+    externalInlineLimit: 900,
+  });
+
+  const scopeDirective =
+    scope === 'activity'
+      ? 'โฟกัสเฉพาะแท็บ "Activity" ของการ์ดนี้: สรุปความคืบหน้าจาก Activity Logs, ใบเสนอราคา, Due Date และสถานะดีลเท่านั้น (ไม่ต้องพูดถึงแชทภายนอก เพราะแต่ละช่องทางมี AI Overview แยกของตัวเองแล้ว)'
+      : scope === 'gmail'
+      ? `โฟกัสเฉพาะแท็บ "Gmail": สรุปสาระสำคัญและคำถามค้างจากอีเมล Gmail ที่เกี่ยวกับดีล "${ctx.deal.topic}" เท่านั้น (คัดแยกอีเมลของโปรเจกต์/การ์ดอื่นออกตาม siblingOpenDeals) พร้อมแนวทางการตอบอีเมล`
+      : scope === 'whatsapp'
+      ? `โฟกัสเฉพาะแท็บ "WhatsApp": สรุปการสนทนาและความต้องการของลูกค้าในแชท WhatsApp ที่เกี่ยวกับดีล "${ctx.deal.topic}" เท่านั้น (แยกโปรเจกต์อื่นออกตาม siblingOpenDeals) พร้อมคำแนะนำในการตอบ WhatsApp`
+      : `โฟกัสเฉพาะแท็บ "LINE (Read-only)": สรุปความเคลื่อนไหวและประเด็นสำคัญจากกลุ่ม LINE ที่เกี่ยวกับดีล "${ctx.deal.topic}" เท่านั้น (แยกเรื่องคุยเล่นหรือโปรเจกต์อื่นออก) พร้อมคำแนะนำที่ทีมขายควรนำไปตอบในแอป LINE`;
 
   const systemInstruction = `คุณคือ "SB Interlab AI Overview & Sales Advisor" ผู้ช่วยที่ปรึกษาการขายระดับมืออาชีพของโรงงานเครื่องสำอาง OEM/ODM (SB Interlab)
+ขอบเขตแท็บปัจจุบัน: ${scopeDirective}
+
 สไตล์การตอบของคุณต้องเหมือน "Google AI Overview" เป๊ะ:
 1. สงบ กระชับ สแกนอ่านจบใน 5 วินาที — ห้ามยัดเยียดเป็น Step 1, 2, 3, 4 หรือสั่งให้กดติ๊กถูก
-2. สรุปสถานการณ์จริงล่าสุดของการ์ดจากประวัติ Activity + แชททุกภาษา (ไทย / อังกฤษ / จีนตัวย่อ-ตัวเต็ม จาก LINE / WhatsApp / Email) + ใบเสนอราคา + แค็ตตาล็อกสินค้าจริง (Shared Product Brain) โดยแปลและสรุปให้ทีมขายอ่านเข้าใจง่ายเป็นภาษาไทย
-3. ยึดข้อเท็จจริง 100% ห้ามแต่งราคา จำนวนขวดต่อลัง สต็อก หรือวันส่งมอบเอง
-4. แยกโปรเจกต์ของลูกค้ารายเดียวกันอย่างเคร่งครัด: หากแชทมีข้อความคุยเล่นหรือพูดถึงโปรเจกต์อื่นของลูกค้าคนเดียวกัน ให้โฟกัสเฉพาะเรื่องที่เกี่ยวกับการ์ดนี้เท่านั้น
+2. สรุปเฉพาะข้อมูลในขอบเขตแท็บปัจจุบัน + แค็ตตาล็อกสินค้าจริง (Shared Product Brain) โดยแปลและสรุปให้ทีมขายอ่านเข้าใจง่ายเป็นภาษาไทย
+3. ยึดข้อเท็จจริง 100% ห้ามแต่งราคา จำนวนขวดต่อลัง สต็อก วันส่งมอบ หรือเดาบริบทเองจากชื่อการ์ด/วันที่สร้างการ์ด และห้ามนำเหตุการณ์/รายการสินค้าจากคนละวันหรือคนละแท็บมารวมกัน
+4. แยกโปรเจกต์ของลูกค้ารายเดียวกันอย่างเคร่งครัด: หากแชท/เมลมีข้อความคุยเล่นหรือพูดถึงโปรเจกต์อื่นของลูกค้าคนเดียวกัน ให้โฟกัสเฉพาะเรื่องที่เกี่ยวกับการ์ด "${ctx.deal.topic}" เท่านั้น
 5. การเชื่อมโยงแค็ตตาล็อกสินค้า (Shared Product Brain):
    - ถ้าลูกค้าถามเรื่องสินค้า (เช่น จำนวนขวดต่อลัง, สูตร, ราคา) และพบสินค้าตรงในแค็ตตาล็อกหรือพจนานุกรม AI Quick Quote ที่ให้มา ให้ระบุตัวเลขจริง (เช่น กี่ชิ้น/ลัง, สูตร) ลงใน Bullet พร้อมแท็กแหล่งข้อมูล CATALOG ทันที
-   - ถ้าลูกค้าเอ่ยถึงชื่อ/คำเรียกสินค้าที่ **ไม่พบ** ในแค็ตตาล็อกและพจนานุกรมที่ให้มา ให้ใส่เฉพาะคำเรียกสั้นๆ ตามภาษาต้นฉบับที่ลูกค้าพิมพ์ (เช่น "Aloe Vera oil" หรือคำที่ลูกค้าใช้จริง) ลงใน unknownProducts เพื่อให้ทีมช่วยระบุ (สูงสุด 2 คำ) — ห้ามใส่คำทั่วไปที่ไม่ใช่สินค้า
-6. ใส่ bullets ไม่เกิน 3-4 ข้อ ข้อละ 1-2 ประโยคที่ช่วยทีมขายตัดสินใจได้จริง (เช่น ความต้องการลูกค้า, ข้อมูลสินค้าจาก Catalog, ข้อแนะนำจาก Sales Advisor)
-7. ระบุแหล่งที่มาของแต่ละข้อด้วย tags: LINE, WHATSAPP, EMAIL, ACTIVITY, QUOTATION, CATALOG เฉพาะที่มีข้อมูลจริงเท่านั้น`;
+   - ถ้าลูกค้าเอ่ยถึงชื่อ/คำเรียกสินค้าที่ **ไม่พบ** ในแค็ตตาล็อกและพจนานุกรมที่ให้มา ให้ใส่เฉพาะคำเรียกสั้นๆ ตามภาษาต้นฉบับที่ลูกค้าพิมพ์ลงใน unknownProducts (สูงสุด 2 คำ) — ห้ามใส่คำทั่วไปที่ไม่ใช่สินค้า
+6. ใส่ bullets ไม่เกิน 3-4 ข้อ ข้อละ 1-2 ประโยคที่ช่วยทีมขายตัดสินใจได้จริง
+7. ระบุแหล่งที่มาของแต่ละข้อด้วย tags: LINE, WHATSAPP, EMAIL, ACTIVITY, QUOTATION, CATALOG เฉพาะที่มีข้อมูลจริงในแท็บนี้เท่านั้น`;
 
   const prompt = `${formattedContext}
 
@@ -584,16 +841,18 @@ ${playbookText ? `=== ความจำ Playbook ของทีม ===\n${play
     knownAliasNormalizedPhrases: productBrain.knownAliasNormalizedPhrases,
   });
 
+  const allowedSources = ALLOWED_SOURCES_BY_SCOPE[scope];
+
   const bullets: AiOverviewBullet[] = (Array.isArray(parsed.bullets) ? parsed.bullets : [])
     .filter((b) => b && typeof b.text === 'string' && b.text.trim().length > 0)
     .slice(0, 4)
     .map((b) => ({
       label: (b.label || '').trim() || 'ประเด็นสำคัญ',
       text: b.text.trim(),
-      sources: sanitizeSources(b.sources),
+      sources: sanitizeSources(b.sources, allowedSources),
     }));
 
-  const sourcePreviews: AiSourcePreviewItem[] = ctx.externalMessages
+  const sourcePreviews: AiSourcePreviewItem[] = scopedCtx.externalMessages
     .slice(0, 10)
     .reverse()
     .map((m): AiSourcePreviewItem => ({
@@ -611,10 +870,11 @@ ${playbookText ? `=== ความจำ Playbook ของทีม ===\n${play
     .filter((item) => item.text.length > 0);
 
   const overview: DealAiOverviewDTO = {
+    scope,
     leadBeforeHighlight: (parsed.leadBeforeHighlight || '').trim(),
     highlightedPhrase: (parsed.highlightedPhrase || ctx.deal.topic).trim(),
     leadAfterHighlight: (parsed.leadAfterHighlight || '').trim(),
-    leadSources: sanitizeSources(parsed.leadSources),
+    leadSources: sanitizeSources(parsed.leadSources, allowedSources),
     sectionHeading: (parsed.sectionHeading || 'สรุปและคำแนะนำจาก Sales Advisor').trim(),
     bullets,
     closingNote: parsed.closingNote?.trim() || null,
@@ -625,10 +885,12 @@ ${playbookText ? `=== ความจำ Playbook ของทีม ===\n${play
         ? parsed.riskLevel
         : 'NONE',
     generatedAt: new Date().toISOString(),
-    hasInteractiveChat: ctx.hasInteractiveChatChannel,
+    hasInteractiveChat: scope === 'whatsapp' || scope === 'line',
     activeInteractiveChannel:
-      activeInteractiveChannel === 'LINE_GROUP' || activeInteractiveChannel === 'WHATSAPP_COEX'
-        ? activeInteractiveChannel
+      scope === 'whatsapp'
+        ? 'WHATSAPP_COEX'
+        : scope === 'line'
+        ? 'LINE_GROUP'
         : null,
   };
 
@@ -645,31 +907,54 @@ ${playbookText ? `=== ความจำ Playbook ของทีม ===\n${play
       : [],
   });
 
+  const nextScopedOverviews: Partial<Record<AiOverviewScope, DealAiOverviewDTO>> = {
+    ...cached.scopedOverviews,
+    [scope]: overview,
+  };
+  const nextScopedOverviewVersions: Partial<Record<AiOverviewScope, number>> = {
+    ...cached.scopedOverviewVersions,
+    [scope]: SCOPED_OVERVIEW_CACHE_VERSION,
+  };
+  const nextActivityOverview = nextScopedOverviews.activity ?? cached.aiOverview ?? overview;
+
   // Viewing ≠ Handling:
-  // Persist overview snapshot + working memory and mark consumed external messages PROCESSED (0-token reopen),
-  // WITHOUT clearing `hasPendingAiPlan`! Red border clears ONLY on real human handling or explicit Mark Handled.
+  // Persist per-scope overview snapshot + version and mark consumed external messages PROCESSED (0-token reopen),
+  // WITHOUT clearing `hasPendingAiPlan`! Only `activity` scope updates DealIntelligenceState.summaryText & workingMemory
+  // so WhatsApp/LINE/Gmail never contaminate the Activity tab.
   await prisma.$transaction(async (tx) => {
     await tx.dealIntelligenceState.upsert({
       where: { opportunityId: dealId },
       update: {
-        summaryText: compactSummaryText,
+        ...(scope === 'activity' ? { summaryText: compactSummaryText } : {}),
         commercialSnapshotJson: {
-          aiOverview: overview,
+          aiOverview: nextActivityOverview,
+          scopedOverviews: nextScopedOverviews,
+          scopedOverviewVersions: nextScopedOverviewVersions,
           dismissedUnknownPhrases: cached.dismissedUnknownPhrases,
         } as unknown as Prisma.InputJsonValue,
-        openCommitmentsJson: nextWorkingMemory as unknown as Prisma.InputJsonValue,
-        riskFlagsJson: (nextRiskLevel ? [nextRiskLevel] : []) as unknown as Prisma.InputJsonValue,
+        ...(scope === 'activity'
+          ? { openCommitmentsJson: nextWorkingMemory as unknown as Prisma.InputJsonValue }
+          : {}),
+        ...(scope === 'activity'
+          ? { riskFlagsJson: (nextRiskLevel ? [nextRiskLevel] : []) as unknown as Prisma.InputJsonValue }
+          : {}),
         version: { increment: 1 },
       },
       create: {
         opportunityId: dealId,
-        summaryText: compactSummaryText,
+        summaryText: scope === 'activity' ? compactSummaryText : '',
         commercialSnapshotJson: {
-          aiOverview: overview,
+          aiOverview: nextActivityOverview,
+          scopedOverviews: nextScopedOverviews,
+          scopedOverviewVersions: nextScopedOverviewVersions,
           dismissedUnknownPhrases: cached.dismissedUnknownPhrases,
         } as unknown as Prisma.InputJsonValue,
-        openCommitmentsJson: nextWorkingMemory as unknown as Prisma.InputJsonValue,
-        riskFlagsJson: (nextRiskLevel ? [nextRiskLevel] : []) as unknown as Prisma.InputJsonValue,
+        openCommitmentsJson: (scope === 'activity'
+          ? nextWorkingMemory
+          : emptyScopedMemory) as unknown as Prisma.InputJsonValue,
+        riskFlagsJson: (scope === 'activity' && nextRiskLevel
+          ? [nextRiskLevel]
+          : []) as unknown as Prisma.InputJsonValue,
       },
     });
 
@@ -699,123 +984,6 @@ ${playbookText ? `=== ความจำ Playbook ของทีม ===\n${play
   return { success: true, data: overview };
 }
 
-const AI_ADVISOR_ASK_SCHEMA = {
-  type: 'object',
-  properties: {
-    replyText: {
-      type: 'string',
-      description:
-        'คำตอบของ Senior Sales Advisor ภาษาเดียวกับที่ผู้ใช้ถาม (กระชับ ชัดเจน เป็นมืออาชีพ ยึดข้อมูลจริงจากบริบทและแค็ตตาล็อก — หากอ้างถึงสินค้าต้องระบุสเปกสำคัญที่มีในแค็ตตาล็อกเช่น ขนาด/จำนวนชิ้นต่อลัง/สูตร/ราคาให้ครบในทีเดียว ไม่ต้องใส่คำถามถามต่อซ้ำในช่องนี้ถ้าใส่ใน clarifyingQuestions แล้ว)',
-    },
-    sources: {
-      type: 'array',
-      items: {
-        type: 'string',
-        enum: ['LINE', 'WHATSAPP', 'EMAIL', 'ACTIVITY', 'QUOTATION', 'CATALOG'],
-      },
-    },
-    clarifyingQuestions: {
-      type: 'array',
-      description:
-        'คำถามสั้นๆ 0-2 ข้อ เฉพาะเรื่องที่ "จำเป็นต้องรู้จริงๆ" เพื่อปิดช่องว่างก่อนตอบลูกค้าหรือเดินดีลต่อ (เช่น ขนาด/สินค้าทดแทนที่จะเสนอ, สต็อกร้านตัวแทนหรือรับที่โรงงาน, ราคา/เงื่อนไขจัดส่งที่ยังไม่ชัด) — ห้ามถามเรื่องที่มีคำตอบอยู่แล้วในแชท/แค็ตตาล็อก/ประวัติสนทนา และส่ง [] ทันทีหากข้อมูลครบแล้วหรือเป็นคำถามเช็กข้อมูลธรรมดาที่ไม่ต้องตัดสินใจต่อ',
-      items: { type: 'string' },
-    },
-    suggestedNextCommand: {
-      type: 'string',
-      nullable: true,
-      enum: ['reply', 'activity', 'todo', 'due'],
-      description:
-        'คำสั่งถัดไปที่เหมาะที่สุดหลังจบรอบนี้ (เช่น "reply" ถ้ารอตอบลูกค้า, "todo" ถ้าต้องเช็กสต็อก/โทรหาตัวแทนก่อน) — ส่ง null หากสร้าง draftAction ไปแล้วหรือไม่มีความจำเป็น',
-    },
-    draftAction: {
-      type: 'object',
-      nullable: true,
-      description:
-        'ส่งเฉพาะเมื่อผู้ใช้เรียกใช้คำสั่ง /reply, /activity, /todo, /due หรือสั่งชัดเจนให้ช่วยร่าง/ลง Activity, สร้าง To-Do, ตั้ง Due Date หรือร่างข้อความตอบลูกค้าเท่านั้น (ห้ามส่งเองหากผู้ใช้แค่แจ้งข้อมูลหรือถามคำถามทั่วไป!)',
-      properties: {
-        actionType: {
-          type: 'string',
-          enum: ['LOG_ACTIVITY', 'CREATE_TODO', 'SEND_EXTERNAL_REPLY', 'SET_DUE_DATE'],
-        },
-        title: {
-          type: 'string',
-          description: 'หัวข้อสั้นๆ ของร่างนี้ (เช่น "Activity Update Draft", "To-Do Task Draft", "Customer Reply Draft")',
-        },
-        draftText: {
-          type: 'string',
-          description:
-            'ข้อความที่ร่างขึ้นมาโดยเฉพาะให้เหมาะกับประเภทงานนั้น (เช่น Activity Log แบบสั้นกระชับ, To-Do ที่ลงมือทำได้ทันที, หรือข้อความตอบกลับลูกค้าภาษาเดียวกับลูกค้า)',
-        },
-        grade: {
-          type: 'string',
-          enum: ['PROGRESS_27H', 'OUTREACH_27H'],
-          nullable: true,
-        },
-        dueDateIso: {
-          type: 'string',
-          nullable: true,
-          description: 'YYYY-MM-DD ในอนาคต เฉพาะเมื่อ actionType = SET_DUE_DATE',
-        },
-        dueDateReason: {
-          type: 'string',
-          nullable: true,
-        },
-      },
-      required: ['actionType', 'title', 'draftText'],
-    },
-    unknownProducts: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          rawPhrase: { type: 'string' },
-          contextNote: { type: 'string', nullable: true },
-        },
-        required: ['rawPhrase'],
-      },
-    },
-    memoryUpdates: {
-      type: 'object',
-      nullable: true,
-      description:
-        'อัปเดตความจำระยะสั้นของการ์ด (และข้อมูลระยะยาวของ Account เฉพาะที่มีหลักฐานชัด) เมื่อทีมขายให้ข้อเท็จจริงใหม่หรือตอบคำถามค้าง — ส่ง null หากไม่มีข้อเท็จจริงใหม่',
-      properties: {
-        resolvedQuestions: {
-          type: 'array',
-          description: 'รายการคำถามจาก [ ] Open Customer Questions ที่ทีมขายตอบครบแล้วในรอบนี้',
-          items: { type: 'string' },
-        },
-        newDealFacts: {
-          type: 'array',
-          description: 'ข้อเท็จจริง/เงื่อนไขใหม่ของการ์ดนี้ที่ทีมขายเพิ่งยืนยัน (สั้นๆ สูงสุด 2 ข้อ)',
-          items: { type: 'string' },
-        },
-        accountProfilePatch: {
-          type: 'object',
-          nullable: true,
-          description:
-            'ข้อมูลระยะยาวระดับ Account เท่านั้น (ประเทศ, ภาษา, ประเภทลูกค้า, สินค้าที่ชอบ, เงื่อนไขพิเศษเช่น Halal/อย.) — ห้ามใส่ข้อมูลชั่วคราวของดีลเดียว และห้ามเดาเพศ/อายุเอง',
-          properties: {
-            preferredLanguage: {
-              type: 'string',
-              nullable: true,
-              enum: ['th', 'en', 'zh-Hans', 'zh-Hant', 'mixed'],
-            },
-            marketRegion: { type: 'string', nullable: true },
-            buyerType: { type: 'string', nullable: true },
-            communicationStyle: { type: 'string', nullable: true },
-            preferredProducts: { type: 'array', items: { type: 'string' } },
-            typicalOrderSize: { type: 'string', nullable: true },
-            deliveryPreference: { type: 'string', nullable: true },
-            specialRequirements: { type: 'array', items: { type: 'string' } },
-          },
-        },
-      },
-    },
-  },
-  required: ['replyText', 'sources', 'clarifyingQuestions'],
-};
-
 interface AdvisorAskLlmResponse {
   replyText: string;
   sources?: string[];
@@ -825,6 +993,9 @@ interface AdvisorAskLlmResponse {
     actionType: AiAdvisorActionType;
     title: string;
     draftText: string;
+    channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | 'EMAIL' | null;
+    emailTo?: string | null;
+    emailSubject?: string | null;
     grade?: 'PROGRESS_27H' | 'OUTREACH_27H' | null;
     dueDateIso?: string | null;
     dueDateReason?: string | null;
@@ -837,11 +1008,34 @@ interface AdvisorAskLlmResponse {
   } | null;
 }
 
+const ADVISOR_STATIC_SYSTEM_INSTRUCTION = `คุณคือ "SB Interlab AI Senior Sales Advisor" คู่คิดเชิงกลยุทธ์ประจำการ์ดดีลนี้
+
+กฎเหล็กด้านความแม่นยำและการใช้เครื่องมือ (MANDATORY GROUNDING & JIT TOOL RULES):
+1. ห้ามตอบจากข้อความที่ถูกตัดทอนเด็ดขาด (Zero Silent Truncation):
+   - หากรายการใน Activity Logs Index, Quotations Index, Team Chat Index หรือ External Messages Index มีป้าย [TRUNCATED +... chars — MUST call ...] หรือ [call get_quotation_details(...)] และคำถามของผู้ใช้เกี่ยวข้องกับรายการนั้น (เช่น ถามรายชื่อสินค้าที่เคยเสนอ, รายละเอียดการเข้าพบ, ราคาในใบเสนอราคา, หรือข้อความแชท/OCR) -> **คุณต้องเรียก tool อ่านข้อมูลฉบับเต็มก่อน (get_activity_details, get_quotation_details, search_deal_messages) แล้วจึงสรุปคำตอบเสมอ!**
+   - ห้ามแกล้งทำเป็นว่าพรีวิวที่เห็นคือข้อมูลทั้งหมดเด็ดขาด
+2. ห้ามผสมเหตุการณ์จากคนละวันเข้าด้วยกัน (Strict Chronological Attribution):
+   - ระบุวันที่และผู้โพสต์กำกับข้อเท็จจริงสำคัญเสมอ
+   - หากมีหลายเหตุการณ์คนละวัน (เช่น เข้าพบวันที่ 20/05/2026 มีรายการสินค้า 16 รายการ แต่วันที่ 18/09/2026 บันทึกแค่ว่า "เอาสินค้าไปเสนอใหม่ ยังไม่มี Feedback" โดยไม่ได้ระบุชื่อสินค้า) -> **ต้องแยกสรุปตามวันที่ชัดเจน และแจ้งตรงๆ ว่ารอบวันที่ 18/09/2026 ไม่ได้บันทึกรายชื่อสินค้าไว้ในระบบ** ห้ามนำรายการของวันเก่าไปแปะว่าเป็นของวันใหม่!
+3. การตรวจสอบแค็ตตาล็อกสินค้า (Shared Product Brain + Live Catalog Search):
+   - อิงข้อเท็จจริง 100% จากข้อมูลการ์ด, Account Living Profile, Deal Working State, แชททุกภาษา (ไทย/อังกฤษ/จีน), และ Catalog — ห้ามแต่งราคา, สต็อก, MOQ หรือจำนวนชิ้นต่อลังเอง
+   - หากผู้ใช้ถามถึงสเปก/ราคา/จำนวนชิ้นต่อลังของสินค้าที่ยังไม่ปรากฏใน Shared Product Brain เบื้องต้น ให้เรียก \`search_product_catalog\` เพื่อตรวจจากฐานข้อมูลจริงทันที
+   - เมื่อพูดถึงสินค้าหรือสินค้าทดแทน ให้ดึงสเปกจริงจาก Catalog (ขนาด, ชิ้น/ลัง, สูตร, ราคา) มาให้ครบในคำตอบเดียว
+4. กฎการแยกขอบเขตเมื่อลูกค้ารายเดียวกันมีหลายการ์ด (Strict Topic-Scoped Isolation):
+   - Gmail, WhatsApp และ LINE เป็นช่องทางรวมระดับบริษัท (Account-Shared) ซึ่งอาจมีการคุยหลายโปรเจกต์ในแชทหรือเมลเดียวกัน
+   - ยึดหัวข้อการ์ดนี้ + Activity Logs ของการ์ดนี้เป็นแกนหลักเสมอ และใช้รายชื่อ \`siblingOpenDeals\` แยกเรื่องของการ์ดอื่นออก ห้ามนำความคืบหน้าของโปรเจกต์อื่นมาปนกับการ์ดนี้!
+5. รูปแบบคำตอบและการส่งผลลัพธ์:
+   - ห้ามเขียนคำถามถามต่อซ้ำลงใน \`replyText\` หากใส่ไว้ใน \`clarifyingQuestions\` แล้ว
+   - ใส่ \`unknownProducts\` เฉพาะชื่อสินค้าที่ลูกค้าเอ่ยถึงแต่ไม่พบใน Catalog ตามคำต้นฉบับ (สูงสุด 2 รายการ)
+   - เมื่อร่างข้อความตอบกลับ (\`actionType = SEND_EXTERNAL_REPLY\`): เลือก \`channel\` ให้ตรงช่องทางจริง (\`EMAIL\` พร้อม \`emailTo\` + \`emailSubject\` สำหรับตอบเมล, \`WHATSAPP_COEX\` สำหรับ WhatsApp, หรือ \`LINE_GROUP\` สำหรับร่างคัดลอกไปวางใน LINE)
+   - เมื่อตรวจสอบข้อมูลครบถ้วนแล้ว ให้เรียกเครื่องมือ \`submit_advisor_response\` เป็นขั้นตอนสุดท้ายเสมอ`;
+
 /**
- * Conversational "Ask anything" Sales Advisor & Pull-Based Action Drafter:
- * - Answers follow-up questions using Deal 360 Context + Shared Product Brain + Playbook.
- * - When the user picks a `+` quick action OR asks AI to draft/log/reply, generates a
- *   tailor-made editable draft (NEVER blindly pastes the overview and NEVER executes without Approve!).
+ * Conversational "Ask anything" Hybrid JIT Tool-Calling Sales Advisor & Pull-Based Action Drafter:
+ * - Static Prefix / Dynamic Tail separation maximizes Gemini 2.5 Implicit Context Caching (up to 90% discount).
+ * - Thinking Mode + read-only JIT Prisma tools (`get_activity_details`, `get_quotation_details`,
+ *   `search_product_catalog`, `search_deal_messages`) eliminate silent truncation and date conflation.
+ * - Generates tailor-made editable drafts ONLY when asked, and NEVER executes without explicit human Approve.
  */
 export async function askDealAiAdvisorForActor(
   _actor: PipelineActor,
@@ -872,7 +1066,7 @@ export async function askDealAiAdvisorForActor(
     ctx.deal.topic,
     ctx.aiSummaryText || '',
     ...ctx.externalMessages.slice(0, 12).map((m) => `${m.textContent || ''} ${m.transcriptOrOcr || ''}`),
-    ...ctx.activities.slice(0, 6).map((a) => a.content),
+    ...ctx.activities.slice(0, 20).map((a) => a.content),
   ].join('\n');
 
   const [productBrain, playbookText, intelligenceRow] = await Promise.all([
@@ -888,7 +1082,10 @@ export async function askDealAiAdvisorForActor(
   ]);
 
   const cached = parseCachedSnapshot(intelligenceRow?.commercialSnapshotJson);
-  const formattedContext = formatDealContextForPrompt(ctx);
+  const { staticPrefix, dynamicTail } = formatDealContextSections(ctx, {
+    activityInlineLimit: 500,
+    externalInlineLimit: 900,
+  });
   const activeInteractiveChannel =
     ctx.boundChannels.find(
       (ch) => ch.platform === 'LINE_GROUP' || ch.platform === 'WHATSAPP_COEX'
@@ -902,7 +1099,7 @@ export async function askDealAiAdvisorForActor(
 
   const recentHistoryText = (input.history ?? [])
     .slice(-8)
-    .map((m) => `${m.role === 'user' ? 'Sales' : 'AI Advisor'}: ${m.text.slice(0, 500)}`)
+    .map((m) => `${m.role === 'user' ? 'Sales' : 'AI Advisor'}: ${m.text.slice(0, 800)}`)
     .join('\n');
 
   const scopedDirective = buildScopedAdvisorDirective({
@@ -911,56 +1108,55 @@ export async function askDealAiAdvisorForActor(
     todayBangkokIso: ctx.timing.todayBangkokIso,
   });
 
-  const systemInstruction = `คุณคือ "SB Interlab AI Senior Sales Advisor" คู่คิดเชิงกลยุทธ์ประจำการ์ดดีลนี้
-หลักการแกนกลาง (Core Rules):
-1. อิงข้อเท็จจริง 100% จากข้อมูลการ์ด, Account Living Profile, Deal Working State, แชททุกภาษา (ไทย/อังกฤษ/จีน), และ Shared Product Brain (Catalog) — ห้ามแต่งราคา สต็อก หรือจำนวนชิ้นต่อลังเอง
-2. เมื่อพูดถึงสินค้าหรือสินค้าทดแทน ให้ดึงสเปกจริงจาก Catalog (ขนาด, ชิ้น/ลัง, สูตร, ราคา) มาให้ครบในคำตอบเดียวทันที
-3. ห้ามเขียนคำถามซ้ำลงใน replyText หากใส่ไว้ใน clarifyingQuestions แล้ว และใส่ unknownProducts เฉพาะชื่อสินค้าที่ไม่อยู่ใน Catalog ตามคำต้นฉบับ
+  // Stable cacheable prefix (byte-identical across follow-up turns & multi-round tool calls on this card)
+  const staticContextPrefix = [
+    staticPrefix,
+    ...(playbookText ? ['', '=== ความจำ Playbook ของทีม ===', playbookText] : []),
+  ].join('\n');
 
-${scopedDirective}`;
+  // Per-turn dynamic tail (clock/working state + question-matched catalog + turn directive + chat history + question)
+  const dynamicUserTurn = [
+    dynamicTail,
+    '',
+    '=== แค็ตตาล็อกสินค้าจริงและพจนานุกรม AI Quick Quote (Shared Product Brain เบื้องต้น) ===',
+    productBrain.promptBlock,
+    '',
+    '=== โหมดการทำงานในรอบนี้ ===',
+    scopedDirective,
+    ...(recentHistoryText ? ['', '=== บทสนทนาก่อนหน้าในห้องนี้ ===', recentHistoryText] : []),
+    '',
+    parsedSlash.command
+      ? `คำสั่งที่ทีมขายเลือก: ${parsedSlash.command.slash} (${effectiveActionType})\nแนวทาง/คำอธิบายจากทีมขาย:`
+      : 'คำถาม/คำสั่งล่าสุดจากทีมขาย:',
+    '"""',
+    effectiveUserInstruction.slice(0, 2000),
+    '"""',
+    '',
+    'ตรวจสอบก่อนตอบ: หากข้อมูลที่เกี่ยวข้องถูกตัดทอน ([TRUNCATED ...]) หรือต้องตรวจรายการสินค้า/ใบเสนอราคา/แค็ตตาล็อกเพิ่มเติม ให้เรียกเครื่องมืออ่านข้อมูลจริงก่อน แล้วปิดท้ายด้วยการเรียก submit_advisor_response',
+  ].join('\n');
 
-  const prompt = `${formattedContext}
+  const toolScope = {
+    dealId: ctx.deal.id,
+    companyId: ctx.deal.companyId,
+  };
 
-=== แค็ตตาล็อกสินค้าจริงและพจนานุกรม AI Quick Quote (Shared Product Brain) ===
-${productBrain.promptBlock}
+  const loopRes = await runGeminiAdvisorAgentLoop<AdvisorAskLlmResponse>({
+    apiKey,
+    modelId: 'gemini-2.5-flash',
+    fallbackModelId: 'gemini-2.5-flash-lite',
+    systemInstruction: ADVISOR_STATIC_SYSTEM_INSTRUCTION,
+    staticContextPrefix,
+    dynamicUserTurn,
+    toolDeclarations: ADVISOR_TOOL_DECLARATIONS,
+    terminalToolName: ADVISOR_TERMINAL_TOOL_NAME,
+    executeTool: (name, args) => executeAdvisorReadTool(toolScope, name, args),
+    maxToolRounds: 3,
+    thinkingBudget: 512,
+    temperature: 0.2,
+    timeoutMs: 35000,
+  });
 
-${playbookText ? `=== ความจำ Playbook ของทีม ===\n${playbookText}\n` : ''}
-${recentHistoryText ? `=== บทสนทนาก่อนหน้าในห้องนี้ ===\n${recentHistoryText}\n` : ''}
-${parsedSlash.command ? `คำสั่งที่ทีมขายเลือก: ${parsedSlash.command.slash} (${effectiveActionType})\nแนวทาง/คำอธิบายจากทีมขาย:` : 'คำถาม/คำสั่งล่าสุดจากทีมขาย:'}
-"""
-${effectiveUserInstruction.slice(0, 2000)}
-"""
-
-กรุณาตอบกลับเป็น JSON ตาม Schema`;
-
-  const adapter = aiGateway.getAdapter('GOOGLE_GEMINI');
-  let aiRes;
-  try {
-    aiRes = await adapter.generateStructured<AdvisorAskLlmResponse>({
-      providerKey: 'GOOGLE_GEMINI',
-      modelId: 'gemini-2.5-flash',
-      secretKey: apiKey,
-      systemInstruction,
-      prompt,
-      schema: AI_ADVISOR_ASK_SCHEMA,
-      temperature: 0.25,
-      timeoutMs: 25000,
-    });
-  } catch (err) {
-    console.warn('[AI-ADVISOR-ASK] gemini-2.5-flash failed, trying flash-lite:', err);
-    aiRes = await adapter.generateStructured<AdvisorAskLlmResponse>({
-      providerKey: 'GOOGLE_GEMINI',
-      modelId: 'gemini-2.5-flash-lite',
-      secretKey: apiKey,
-      systemInstruction,
-      prompt,
-      schema: AI_ADVISOR_ASK_SCHEMA,
-      temperature: 0.25,
-      timeoutMs: 25000,
-    });
-  }
-
-  const parsed = aiRes.data;
+  const parsed = loopRes.data;
   let draftAction: AiAdvisorDraftAction | null = null;
   if (parsed.draftAction && parsed.draftAction.draftText?.trim()) {
     const type = parsed.draftAction.actionType;
@@ -973,17 +1169,38 @@ ${effectiveUserInstruction.slice(0, 2000)}
       );
 
     if (isValidDueDate) {
+      const requestedChannel = parsed.draftAction.channel ?? null;
+      const inferredChannel =
+        type === 'SEND_EXTERNAL_REPLY'
+          ? requestedChannel === 'EMAIL' ||
+            requestedChannel === 'WHATSAPP_COEX' ||
+            requestedChannel === 'LINE_GROUP'
+            ? requestedChannel
+            : activeInteractiveChannel === 'LINE_GROUP' ||
+                activeInteractiveChannel === 'WHATSAPP_COEX'
+              ? activeInteractiveChannel
+              : null
+          : null;
+      const fallbackEmail =
+        ctx.deal.company?.emails?.[0] ||
+        ctx.deal.company?.email ||
+        ctx.deal.company?.contacts?.find((c) => c.email)?.email ||
+        null;
+
       draftAction = {
         actionType: type,
         title: parsed.draftAction.title?.trim() || type,
         draftText: parsed.draftAction.draftText.trim(),
-        channel:
-          type === 'SEND_EXTERNAL_REPLY'
-            ? activeInteractiveChannel === 'LINE_GROUP' ||
-              activeInteractiveChannel === 'WHATSAPP_COEX'
-              ? activeInteractiveChannel
-              : null
+        channel: inferredChannel,
+        emailTo:
+          inferredChannel === 'EMAIL'
+            ? parsed.draftAction.emailTo?.trim() || fallbackEmail
             : null,
+        emailSubject:
+          inferredChannel === 'EMAIL'
+            ? parsed.draftAction.emailSubject?.trim() || `Re: ${ctx.deal.topic}`
+            : null,
+        emailMailboxSlot: inferredChannel === 'EMAIL' ? 'primary' : null,
         grade:
           parsed.draftAction.grade === 'OUTREACH_27H' ? 'OUTREACH_27H' : 'PROGRESS_27H',
         dueDateIso: parsed.draftAction.dueDateIso?.trim() || null,
@@ -1090,7 +1307,13 @@ export async function executeDealAiAdvisorActionForActor(
     actionType: AiAdvisorActionType;
     draftText: string;
     originalDraftText?: string;
-    channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | null;
+    channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | 'EMAIL' | null;
+    emailTo?: string | null;
+    emailSubject?: string | null;
+    emailMailboxSlot?: 'primary' | 'secondary' | null;
+    emailThreadId?: string | null;
+    emailInReplyTo?: string | null;
+    emailReferences?: string | null;
     grade?: 'PROGRESS_27H' | 'OUTREACH_27H';
     dueDateIso?: string | null;
     dueDateReason?: string | null;
@@ -1208,79 +1431,81 @@ export async function executeDealAiAdvisorActionForActor(
     boardDealChanged = true;
     deliveryNote = `Due date set to ${formattedDisplay}`;
   } else if (input.actionType === 'SEND_EXTERNAL_REPLY') {
-    const targetThread = input.channel
-      ? await prisma.channelThread.findFirst({
-          where: {
-            pinnedOpportunityId: deal.id,
-            platform: input.channel,
-            status: 'ACTIVE',
-          },
-          select: { id: true, platform: true, externalThreadId: true, phoneE164: true },
-        })
-      : await prisma.channelThread.findFirst({
-          where: {
-            pinnedOpportunityId: deal.id,
-            platform: { in: ['WHATSAPP_COEX', 'LINE_GROUP'] },
-            status: 'ACTIVE',
-          },
-          select: { id: true, platform: true, externalThreadId: true, phoneE164: true },
-        });
-
-    if (targetThread?.platform === 'LINE_GROUP') {
-      const pushRes = await pushLineText(targetThread.externalThreadId, cleanText);
-      if (!pushRes.ok) {
-        return { success: false, error: pushRes.error || 'Failed to send LINE message.' };
+    if (input.channel === 'EMAIL') {
+      const toAddr = (input.emailTo || '').trim();
+      const subjectLine = (input.emailSubject || `Re: ${deal.topic}`).trim();
+      if (!toAddr) {
+        return { success: false, error: 'Recipient email (To) is required to send via Gmail.' };
       }
-      const nowTs = new Date();
-      await prisma.externalMessage.create({
-        data: {
-          threadId: targetThread.id,
-          externalMessageId: `crm_adv_line_${Date.now()}`,
-          direction: 'OUTBOUND_CRM',
-          senderType: 'STAFF',
-          senderUserId: actor.id,
-          senderDisplayName: actor.name || 'Sales',
-          messageType: 'TEXT',
-          textContent: cleanText,
-          opportunityId: deal.id,
-          batchStatus: 'PROCESSED',
-          occurredAt: nowTs,
-        },
+      const slot = input.emailMailboxSlot === 'secondary' ? 'secondary' : 'primary';
+      const sent = await sendAccountGmailMessage({
+        mailboxSlot: slot,
+        to: toAddr,
+        subject: subjectLine,
+        body: cleanText,
+        threadId: input.emailThreadId || null,
+        inReplyTo: input.emailInReplyTo || null,
+        references: input.emailReferences || null,
       });
-      await prisma.channelThread.update({
-        where: { id: targetThread.id },
-        data: { lastMessageAt: nowTs, lastStaffMessageAt: nowTs },
-      });
-      deliveryNote = 'Sent to LINE Group';
-    } else if (targetThread?.platform === 'WHATSAPP_COEX') {
-      const targetPhone = targetThread.phoneE164 || targetThread.externalThreadId;
-      const waRes = await sendWhatsAppTextMessage(targetPhone, cleanText);
-      if (!waRes.ok) {
-        return { success: false, error: waRes.error || 'Failed to send WhatsApp message.' };
-      }
-      const nowTs = new Date();
-      await prisma.externalMessage.create({
-        data: {
-          threadId: targetThread.id,
-          externalMessageId: waRes.messageId || `crm_adv_wa_${Date.now()}`,
-          direction: 'OUTBOUND_CRM',
-          senderType: 'STAFF',
-          senderUserId: actor.id,
-          senderDisplayName: actor.name || 'Sales',
-          messageType: 'TEXT',
-          textContent: cleanText,
-          opportunityId: deal.id,
-          batchStatus: 'PROCESSED',
-          occurredAt: nowTs,
-        },
-      });
-      await prisma.channelThread.update({
-        where: { id: targetThread.id },
-        data: { lastMessageAt: nowTs, lastStaffMessageAt: nowTs },
-      });
-      deliveryNote = 'Sent to WhatsApp';
+      deliveryNote = `Sent via Gmail (${sent.fromEmail})`;
     } else {
-      deliveryNote = 'Confirmed — ready to copy & send';
+      const threadScopeOr = [
+        { pinnedOpportunityId: deal.id },
+        ...(deal.companyId ? [{ companyId: deal.companyId }] : []),
+      ];
+      const targetThread = input.channel
+        ? await prisma.channelThread.findFirst({
+            where: {
+              OR: threadScopeOr,
+              platform: input.channel,
+              status: 'ACTIVE',
+            },
+            orderBy: [{ lastMessageAt: 'desc' }],
+            select: { id: true, platform: true, externalThreadId: true, phoneE164: true },
+          })
+        : await prisma.channelThread.findFirst({
+            where: {
+              OR: threadScopeOr,
+              platform: { in: ['WHATSAPP_COEX', 'LINE_GROUP'] },
+              status: 'ACTIVE',
+            },
+            orderBy: [{ lastMessageAt: 'desc' }],
+            select: { id: true, platform: true, externalThreadId: true, phoneE164: true },
+          });
+
+      if (targetThread?.platform === 'LINE_GROUP' || input.channel === 'LINE_GROUP') {
+        // LINE Group is strictly read-only to protect LINE OA Push quota (multiplied by member count).
+        deliveryNote = 'Copied for LINE (read-only — paste in LINE app to save quota)';
+      } else if (targetThread?.platform === 'WHATSAPP_COEX') {
+        const targetPhone = targetThread.phoneE164 || targetThread.externalThreadId;
+        const waRes = await sendWhatsAppTextMessage(targetPhone, cleanText);
+        if (!waRes.ok) {
+          return { success: false, error: waRes.error || 'Failed to send WhatsApp message.' };
+        }
+        const nowTs = new Date();
+        await prisma.externalMessage.create({
+          data: {
+            threadId: targetThread.id,
+            externalMessageId: waRes.messageId || `crm_adv_wa_${Date.now()}`,
+            direction: 'OUTBOUND_CRM',
+            senderType: 'STAFF',
+            senderUserId: actor.id,
+            senderDisplayName: actor.name || 'Sales',
+            messageType: 'TEXT',
+            textContent: cleanText,
+            opportunityId: deal.id,
+            batchStatus: 'PROCESSED',
+            occurredAt: nowTs,
+          },
+        });
+        await prisma.channelThread.update({
+          where: { id: targetThread.id },
+          data: { lastMessageAt: nowTs, lastStaffMessageAt: nowTs },
+        });
+        deliveryNote = 'Sent to WhatsApp';
+      } else {
+        deliveryNote = 'Confirmed — ready to copy & send';
+      }
     }
   }
 

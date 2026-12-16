@@ -1,7 +1,8 @@
 "use client";
 
 import React, { memo, useState } from "react";
-import { Star, Bot } from "lucide-react";
+import { Star } from "lucide-react";
+import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import type { AccountCardDTO } from "@/lib/contact/account-card-dto";
 import type { AccountCardDensity } from "@/lib/contact/account-card-density-shared";
 import { normalizeCountryName } from "@/lib/data/countries";
@@ -104,7 +105,7 @@ export const AccountCardRow = memo(function AccountCardRow({
                 }}
                 className="w-5 h-5 rounded transition-colors shrink-0 cursor-pointer flex items-center justify-center text-[#C7F33C] hover:text-[#d4f85e] hover:bg-[#C7F33C]/15"
               >
-                <Bot className="w-3.5 h-3.5" />
+                <GeminiIcon className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
@@ -229,7 +230,7 @@ export const AccountCardRow = memo(function AccountCardRow({
                 }}
                 className="w-5 h-5 rounded shrink-0 cursor-pointer flex items-center justify-center text-[#C7F33C] hover:bg-[#C7F33C]/15"
               >
-                <Bot className="w-3.5 h-3.5" />
+                <GeminiIcon className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
@@ -292,7 +293,7 @@ export const AccountCardRow = memo(function AccountCardRow({
                 }}
                 className="w-5 h-5 rounded transition-colors shrink-0 cursor-pointer flex items-center justify-center text-[#C7F33C] hover:text-[#d4f85e] hover:bg-[#C7F33C]/15"
               >
-                <Bot className="w-4 h-4" />
+                <GeminiIcon className="w-4 h-4" />
               </button>
             )}
           </div>
@@ -386,7 +387,7 @@ export const AccountCardRow = memo(function AccountCardRow({
                   }}
                   className="w-5 h-5 rounded transition-colors shrink-0 cursor-pointer flex items-center justify-center text-[#C7F33C] hover:text-[#d4f85e] hover:bg-[#C7F33C]/15"
                 >
-                  <Bot className="w-3.5 h-3.5" />
+                  <GeminiIcon className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>

@@ -348,14 +348,14 @@ export function isAiActionPlanKey(key: unknown): boolean {
 
 /**
  * On-demand SWR key factory for a deal's bound channels (LINE/WhatsApp/Email/Phone).
- * Fetches ONLY when the panel is open on the Bot ('summary') tab.
+ * Fetches ONLY when the Card Actions drawer ('actions') or legacy summary surface is open.
  */
 export function dealChannelsKey(
   dealId?: string,
   activeTab?: string,
   isOpen?: boolean
 ): ['deal-ai-channels', string] | null {
-  if (!isOpen || activeTab !== 'summary' || !dealId) {
+  if (!isOpen || (activeTab !== 'actions' && activeTab !== 'summary') || !dealId) {
     return null;
   }
   return ['deal-ai-channels', dealId];
@@ -388,7 +388,10 @@ export interface AiOverviewUnknownProduct {
   contextNote?: string | null;
 }
 
+export type AiOverviewScope = 'activity' | 'gmail' | 'whatsapp' | 'line';
+
 export interface DealAiOverviewDTO {
+  scope?: AiOverviewScope;
   leadBeforeHighlight: string;
   highlightedPhrase: string;
   leadAfterHighlight: string;
@@ -414,7 +417,13 @@ export interface AiAdvisorDraftAction {
   actionType: AiAdvisorActionType;
   title: string;
   draftText: string;
-  channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | null;
+  channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | 'EMAIL' | null;
+  emailTo?: string | null;
+  emailSubject?: string | null;
+  emailMailboxSlot?: 'primary' | 'secondary' | null;
+  emailThreadId?: string | null;
+  emailInReplyTo?: string | null;
+  emailReferences?: string | null;
   grade?: 'PROGRESS_27H' | 'OUTREACH_27H';
   dueDateIso?: string | null;
   dueDateReason?: string | null;
@@ -460,6 +469,32 @@ export function dealAiOverviewKey(
     return null;
   }
   return ['deal-ai-overview', dealId];
+}
+
+const VALID_OVERVIEW_SCOPES = new Set<AiOverviewScope>([
+  'activity',
+  'gmail',
+  'whatsapp',
+  'line',
+]);
+
+/**
+ * Per-tab on-demand SWR key factory for channel-scoped AI Overviews.
+ * Loads strictly for the currently active tab ('activity' | 'gmail' | 'whatsapp' | 'line').
+ */
+export function dealScopedAiOverviewKey(
+  dealId?: string,
+  activeTab?: string,
+  isOpen?: boolean,
+  shouldLoadOverview?: boolean
+): ['deal-ai-overview', string, AiOverviewScope] | null {
+  if (!isOpen || !dealId || !shouldLoadOverview || !activeTab) {
+    return null;
+  }
+  if (!VALID_OVERVIEW_SCOPES.has(activeTab as AiOverviewScope)) {
+    return null;
+  }
+  return ['deal-ai-overview', dealId, activeTab as AiOverviewScope];
 }
 
 export function isDealAiOverviewKey(key: unknown): boolean {
