@@ -163,9 +163,10 @@ export async function getExportTrackingSnapshot(options?: {
         .count({
           where: {
             replyStatus: "UNREPLIED",
-            aiCategory: {
-              in: ["B2B_BUYER_LEAD", "RETAIL_SMALL_ORDER", "PARTNER_SERVICE"],
-            },
+            OR: [
+              { aiCategory: { in: ["B2B_BUYER_LEAD", "RETAIL_SMALL_ORDER"] } },
+              { sourceType: "WEBFLOW_FORM", aiCategory: "PARTNER_SERVICE" },
+            ],
           },
         })
         .catch(() => 0),

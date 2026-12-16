@@ -65,6 +65,7 @@ import {
 } from '@/lib/line/line-flex';
 import {
   normalizeWhatsAppPhoneE164,
+  verifyChakraWebhookSignature,
   verifyWhatsAppWebhookSignature,
 } from '@/lib/whatsapp/whatsapp-client';
 import {
@@ -1233,4 +1234,16 @@ test('deal working memory & scoped prompts: ticks off resolved questions and iso
   });
   assert.ok(generalPrompt.includes('Open Customer Questions'));
   assert.ok(generalPrompt.includes('memoryUpdates'));
+});
+
+test('chakra pass-through: verifies X-Chakra-Signature-256 raw hex HMAC and rejects tampered body', () => {
+  const secret = 'chakra_secret_test_key';
+  const rawBody = JSON.stringify({ object: 'whatsapp_business_account', entry: [] });
+  const validHex = crypto.createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');
+
+  assert.equal(verifyChakraWebhookSignature(rawBody, validHex, secret), true);
+  assert.equal(verifyChakraWebhookSignature(rawBody, `sha256=${validHex}`, secret), true);
+  assert.equal(verifyChakraWebhookSignature(`${rawBody} `, validHex, secret), false);
+  assert.equal(verifyChakraWebhookSignature(rawBody, 'deadbeef', secret), false);
+  assert.equal(verifyChakraWebhookSignature(rawBody, validHex, ''), false);
 });

@@ -68,6 +68,98 @@ function buildRawMimeReply(params: {
     .replace(/=+$/, "");
 }
 
+type AuthenticatedGmailApi = NonNullable<
+  Awaited<ReturnType<typeof getAuthenticatedGmailClient>>
+>["gmail"];
+
+async function checkSingleLogReplyStatus(
+  gmail: AuthenticatedGmailApi,
+  myEmail: string,
+  log: {
+    sourceType: string;
+    fromEmail: string;
+    gmailThreadId: string | null;
+    emailDate: Date | null;
+    createdAt: Date;
+  }
+): Promise<{
+  replied: boolean;
+  repliedAt: Date | null;
+  repliedByEmail: string | null;
+}> {
+  const inboundDateMs = (log.emailDate ?? log.createdAt).getTime();
+  let check = {
+    replied: false,
+    repliedAt: null as Date | null,
+    repliedByEmail: null as string | null,
+  };
+
+  // 1. Thread-level check (fast metadata-only fetch)
+  if (log.gmailThreadId && log.sourceType !== "WEBFLOW_FORM") {
+    try {
+      const tRes = await gmail.users.threads.get({
+        userId: "me",
+        id: log.gmailThreadId,
+        format: "metadata",
+        metadataHeaders: ["From", "To", "Date"],
+      });
+      const msgs = (tRes.data.messages || []).map((m) => ({
+        fromRaw: getHeader(m.payload?.headers, "From"),
+        labelIds: m.labelIds ?? [],
+        dateMs: m.internalDate ? Number(m.internalDate) : 0,
+      }));
+      check = detectTeamRepliedInThread(msgs, inboundDateMs, myEmail);
+    } catch {
+      // Fall through to counterparty check
+    }
+  }
+
+  // 2. Counterparty check (essential for Webflow Contact Forms & separate-thread replies)
+  const customerEmail = extractEmailAddress(log.fromEmail);
+  if (!check.replied && customerEmail) {
+    try {
+      const afterSec = Math.max(0, Math.floor((inboundDateMs - 60_000) / 1000));
+      const listRes = await gmail.users.messages.list({
+        userId: "me",
+        q: `(to:${customerEmail}) after:${afterSec}`,
+        maxResults: 5,
+      });
+      const candidateMsgs = listRes.data.messages || [];
+      if (candidateMsgs.length > 0) {
+        const metas = await Promise.all(
+          candidateMsgs.slice(0, 3).map(async (cm) => {
+            if (!cm.id) return null;
+            try {
+              const mRes = await gmail.users.messages.get({
+                userId: "me",
+                id: cm.id,
+                format: "metadata",
+                metadataHeaders: ["From"],
+              });
+              return {
+                fromRaw: getHeader(mRes.data.payload?.headers, "From"),
+                labelIds: mRes.data.labelIds ?? [],
+                dateMs: mRes.data.internalDate ? Number(mRes.data.internalDate) : 0,
+              };
+            } catch {
+              return null;
+            }
+          })
+        );
+        check = detectTeamRepliedInThread(
+          metas.filter((x): x is NonNullable<typeof x> => Boolean(x)),
+          inboundDateMs,
+          myEmail
+        );
+      }
+    } catch {
+      // Ignore transient Gmail search error
+    }
+  }
+
+  return check;
+}
+
 /**
  * 0-Token Reply Status Verification:
  * Checks all UNREPLIED inbound logs against Gmail threads (and direct sent emails
@@ -87,9 +179,10 @@ export async function refreshInboundReplyStatuses(options?: {
     where: {
       replyStatus: "UNREPLIED",
       isHumanLocked: false,
-      aiCategory: {
-        in: ["B2B_BUYER_LEAD", "RETAIL_SMALL_ORDER", "PARTNER_SERVICE"],
-      },
+      OR: [
+        { aiCategory: { in: ["B2B_BUYER_LEAD", "RETAIL_SMALL_ORDER"] } },
+        { sourceType: "WEBFLOW_FORM", aiCategory: "PARTNER_SERVICE" },
+      ],
     },
     orderBy: [{ emailDate: "desc" }],
     take: limit,
@@ -108,76 +201,7 @@ export async function refreshInboundReplyStatuses(options?: {
   let markedReplied = 0;
 
   await mapWithConcurrency(pendingLogs, 5, async (log) => {
-    const inboundDateMs = (log.emailDate ?? log.createdAt).getTime();
-    let check = {
-      replied: false,
-      repliedAt: null as Date | null,
-      repliedByEmail: null as string | null,
-    };
-
-    // 1. Thread-level check (fast metadata-only fetch)
-    if (log.gmailThreadId && log.sourceType !== "WEBFLOW_FORM") {
-      try {
-        const tRes = await gmail.users.threads.get({
-          userId: "me",
-          id: log.gmailThreadId,
-          format: "metadata",
-          metadataHeaders: ["From", "To", "Date"],
-        });
-        const msgs = (tRes.data.messages || []).map((m) => ({
-          fromRaw: getHeader(m.payload?.headers, "From"),
-          labelIds: m.labelIds ?? [],
-          dateMs: m.internalDate ? Number(m.internalDate) : 0,
-        }));
-        check = detectTeamRepliedInThread(msgs, inboundDateMs, myEmail);
-      } catch {
-        // Fall through to counterparty check
-      }
-    }
-
-    // 2. Counterparty check (essential for Webflow Contact Forms where Sales replies in a new thread)
-    const customerEmail = extractEmailAddress(log.fromEmail);
-    if (!check.replied && customerEmail) {
-      try {
-        const afterSec = Math.max(0, Math.floor((inboundDateMs - 60_000) / 1000));
-        const listRes = await gmail.users.messages.list({
-          userId: "me",
-          q: `(to:${customerEmail}) after:${afterSec}`,
-          maxResults: 5,
-        });
-        const candidateMsgs = listRes.data.messages || [];
-        if (candidateMsgs.length > 0) {
-          const metas = await Promise.all(
-            candidateMsgs.slice(0, 3).map(async (cm) => {
-              if (!cm.id) return null;
-              try {
-                const mRes = await gmail.users.messages.get({
-                  userId: "me",
-                  id: cm.id,
-                  format: "metadata",
-                  metadataHeaders: ["From"],
-                });
-                return {
-                  fromRaw: getHeader(mRes.data.payload?.headers, "From"),
-                  labelIds: mRes.data.labelIds ?? [],
-                  dateMs: mRes.data.internalDate ? Number(mRes.data.internalDate) : 0,
-                };
-              } catch {
-                return null;
-              }
-            })
-          );
-          check = detectTeamRepliedInThread(
-            metas.filter((x): x is NonNullable<typeof x> => Boolean(x)),
-            inboundDateMs,
-            myEmail
-          );
-        }
-      } catch {
-        // Ignore transient Gmail search error
-      }
-    }
-
+    const check = await checkSingleLogReplyStatus(gmail, myEmail, log);
     if (check.replied) {
       markedReplied++;
       await prisma.exportInboundEmailLog.update({
@@ -350,10 +374,14 @@ export async function sendReplyForInboundLog(params: {
   subject: string;
   body: string;
   userId: string;
+  forceSend?: boolean;
 }): Promise<{
   gmailMessageId: string | null;
   gmailThreadId: string | null;
   learnedFromEdit: boolean;
+  blockedAlreadyReplied?: boolean;
+  repliedByEmail?: string | null;
+  repliedAt?: string | null;
 }> {
   const auth = await getAuthenticatedGmailClient();
   if (!auth) throw new Error("Gmail is not connected.");
@@ -362,6 +390,34 @@ export async function sendReplyForInboundLog(params: {
     where: { id: params.logId },
   });
   if (!log) throw new Error("Inbound email log not found.");
+
+  // Live Pre-Send Double-Reply Guard (0 AI tokens): blocks accidental duplicate replies
+  // if a teammate already replied in Gmail since the last 15-minute Cron sync.
+  if (!params.forceSend && log.replyStatus === "UNREPLIED") {
+    const liveCheck = await checkSingleLogReplyStatus(
+      auth.gmail,
+      auth.emailAddress,
+      log
+    );
+    if (liveCheck.replied) {
+      await prisma.exportInboundEmailLog.update({
+        where: { id: log.id },
+        data: {
+          replyStatus: "REPLIED_BY_SALES",
+          repliedAt: liveCheck.repliedAt ?? new Date(),
+          repliedByEmail: liveCheck.repliedByEmail,
+        },
+      });
+      return {
+        gmailMessageId: null,
+        gmailThreadId: log.gmailThreadId,
+        learnedFromEdit: false,
+        blockedAlreadyReplied: true,
+        repliedByEmail: liveCheck.repliedByEmail,
+        repliedAt: liveCheck.repliedAt?.toISOString() ?? null,
+      };
+    }
+  }
 
   const toEmail = extractEmailAddress(params.to || log.fromEmail);
   if (!toEmail) throw new Error("Recipient email address is invalid.");

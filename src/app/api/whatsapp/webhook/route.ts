@@ -1,6 +1,7 @@
 import { after, NextRequest, NextResponse } from 'next/server';
 import {
   getWhatsAppConfig,
+  verifyChakraWebhookSignature,
   verifyWhatsAppWebhookSignature,
 } from '@/lib/whatsapp/whatsapp-client';
 import {
@@ -9,7 +10,7 @@ import {
 } from '@/lib/ai-agent/whatsapp-ingestion';
 
 /**
- * Meta WhatsApp Cloud API Webhook Verification (GET).
+ * Meta WhatsApp Cloud API / ChakraHQ Webhook Verification (GET).
  */
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
@@ -33,21 +34,31 @@ export async function GET(request: NextRequest) {
 }
 
 /**
- * Meta WhatsApp Cloud API & Coexistence Webhook Receiver (POST).
- * Supports both inbound customer `messages` and staff `smb_message_echoes`.
+ * Meta WhatsApp Cloud API & ChakraHQ Pass-Through Coexistence Webhook Receiver (POST).
+ * Supports both:
+ * - ChakraHQ Pass-Through (`X-Chakra-Signature-256` with `CHAKRA_WEBHOOK_SECRET`)
+ * - Direct Meta Cloud API (`x-hub-signature-256` with `WHATSAPP_APP_SECRET`)
  */
 export async function POST(request: NextRequest) {
   const rawBody = await request.text();
-  const signature = request.headers.get('x-hub-signature-256');
-  const { appSecret } = getWhatsAppConfig();
+  const chakraSig = request.headers.get('x-chakra-signature-256');
+  const metaSig = request.headers.get('x-hub-signature-256');
+  const { appSecret, chakraWebhookSecret } = getWhatsAppConfig();
 
-  if (!appSecret) {
-    console.error('[WHATSAPP-WEBHOOK] WHATSAPP_APP_SECRET is not configured');
+  if (!appSecret && !chakraWebhookSecret) {
+    console.error('[WHATSAPP-WEBHOOK] Neither CHAKRA_WEBHOOK_SECRET nor WHATSAPP_APP_SECRET is configured');
     return NextResponse.json({ error: 'WhatsApp webhook is not configured' }, { status: 500 });
   }
 
-  if (!verifyWhatsAppWebhookSignature(rawBody, signature, appSecret)) {
-    console.warn('[WHATSAPP-WEBHOOK] 401 Invalid x-hub-signature-256');
+  const verifiedByChakra =
+    Boolean(chakraWebhookSecret && chakraSig) &&
+    verifyChakraWebhookSignature(rawBody, chakraSig, chakraWebhookSecret);
+  const verifiedByMeta =
+    Boolean(appSecret && metaSig) &&
+    verifyWhatsAppWebhookSignature(rawBody, metaSig, appSecret);
+
+  if (!verifiedByChakra && !verifiedByMeta) {
+    console.warn('[WHATSAPP-WEBHOOK] 401 Invalid webhook signature');
     return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
   }
 

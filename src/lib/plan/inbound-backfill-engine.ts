@@ -7,11 +7,13 @@ import { getResolvedExportApiSecrets } from "./config";
 import { mapWithConcurrency } from "./core/gmail-helpers";
 import {
   buildCompactInboundLeadPrompt,
+  computeInboundQueuePriority,
   CURRENT_CLASSIFIER_VERSION,
   CURRENT_PREFILTER_VERSION,
   detectTeamRepliedInThread,
   estimateGeminiFlashLiteCostUsd,
   estimateTargetedRecheckCost,
+  extractAttachmentFilenames,
   extractSenderDisplayName,
   INBOUND_LEAD_TRIAGE_SCHEMA,
   INBOUND_LEAD_TRIAGE_SYSTEM_INSTRUCTION,
@@ -21,6 +23,7 @@ import {
   type InboundAiCategory,
   type InboundLeadAiResult,
 } from "./core/inbound-lead-triage";
+import { loadInboundMutedMatchers } from "./inbound-muted-domains";
 import {
   extractCorporateDomainFromEmail,
   extractEmailAddress,
@@ -405,21 +408,29 @@ export async function runHistoricalBackfillChunk(options: {
   );
   const unseenThreadIds = threadIds.filter((id) => !loggedThreadSet.has(id));
 
-  // Load known CRM + Tracked entities + Gemini key in parallel
-  const [trackedEntities, crmCompanies, crmContacts, secrets] = await Promise.all([
-    prisma.exportEntity.findMany({
-      where: { status: "ACTIVE", trackingStage: { not: null } },
-      select: {
-        generalEmail: true,
-        rootDomain: true,
-        website: true,
-        contacts: { select: { email: true } },
-      },
-    }),
-    prisma.company.findMany({ select: { email: true, emails: true } }),
-    prisma.contact.findMany({ select: { email: true, emails: true } }),
-    getResolvedExportApiSecrets(),
-  ]);
+  // Load tracked entities + QUALIFIED CRM accounts (preserve Future Pool) + muted matchers + Gemini key
+  const [trackedEntities, crmCompanies, crmContacts, mutedMatchers, secrets] =
+    await Promise.all([
+      prisma.exportEntity.findMany({
+        where: { status: "ACTIVE", trackingStage: { not: null } },
+        select: {
+          generalEmail: true,
+          rootDomain: true,
+          website: true,
+          contacts: { select: { email: true } },
+        },
+      }),
+      prisma.company.findMany({
+        where: { status: "QUALIFIED" },
+        select: { email: true, emails: true },
+      }),
+      prisma.contact.findMany({
+        where: { isActive: true, company: { status: "QUALIFIED" } },
+        select: { email: true, emails: true },
+      }),
+      loadInboundMutedMatchers(),
+      getResolvedExportApiSecrets(),
+    ]);
 
   const trackedEmails = new Set<string>();
   const trackedDomains = new Set<string>();
@@ -547,6 +558,14 @@ export async function runHistoricalBackfillChunk(options: {
   let totalTokens = 0;
   let oldestDateMs = state.backfillOldestDateReached?.getTime() ?? Number.MAX_SAFE_INTEGER;
 
+  // Phase A: Run 0-token pre-filter + team-replied check across ALL threads first
+  const priorityCandidates: Array<{
+    item: (typeof validThreads)[number];
+    emailDate: Date;
+    preMeta: ReturnType<typeof shouldSkipInboundZeroToken>;
+    priority: number;
+  }> = [];
+
   for (const item of validThreads) {
     const m = item.targetMsg;
     if (m.dateMs > 0 && m.dateMs < oldestDateMs) {
@@ -555,7 +574,7 @@ export async function runHistoricalBackfillChunk(options: {
 
     const emailDate = m.dateMs > 0 ? new Date(m.dateMs) : new Date();
 
-    // Quick 0-token pre-filter using metadata + snippet first
+    // Quick 0-token pre-filter using metadata + snippet + muted domains first
     const preMeta = shouldSkipInboundZeroToken({
       fromRaw: m.fromRaw,
       subject: m.subject,
@@ -568,6 +587,8 @@ export async function runHistoricalBackfillChunk(options: {
       trackedDomains,
       existingCrmEmails,
       existingCrmDomains,
+      mutedEmails: mutedMatchers.mutedEmails,
+      mutedDomains: mutedMatchers.mutedDomains,
     });
 
     // Stage 2: Skip at 0 tokens if pre-filter hit OR team ALREADY replied in this historical thread!
@@ -607,6 +628,27 @@ export async function runHistoricalBackfillChunk(options: {
       continue;
     }
 
+    priorityCandidates.push({
+      item,
+      emailDate,
+      preMeta,
+      priority: computeInboundQueuePriority({
+        isWebflow: preMeta.isWebflow,
+        subject: m.subject,
+        snippet: m.snippet,
+        effectiveDomain: preMeta.effectiveDomain,
+      }),
+    });
+  }
+
+  // Phase B: Priority sort so Webflow Forms (100) & Buyer Intent inquiries (75) NEVER starve into DEFERRED
+  priorityCandidates.sort(
+    (a, b) => b.priority - a.priority || b.emailDate.getTime() - a.emailDate.getTime()
+  );
+
+  for (const { item, emailDate, preMeta } of priorityCandidates) {
+    const m = item.targetMsg;
+
     // Budget cap guard: store as DEFERRED so Smart Recheck can process without losing the thread
     if (aiAnalyzedCount >= maxAi || !adapter) {
       deferredCount++;
@@ -638,8 +680,9 @@ export async function runHistoricalBackfillChunk(options: {
       continue;
     }
 
-    // Stage 3: Fetch full body ONLY for genuine unreplied external threads!
+    // Stage 3: Fetch full body + attachment names ONLY for genuine unreplied external threads!
     let fullBody = m.snippet;
+    let attachmentNames: string[] = [];
     try {
       const fullRes = await gmail.users.messages.get({
         userId: "me",
@@ -650,6 +693,7 @@ export async function runHistoricalBackfillChunk(options: {
         fullRes.data.payload as GmailMimePart | undefined
       );
       if (extracted) fullBody = extracted;
+      attachmentNames = extractAttachmentFilenames(fullRes.data.payload);
     } catch {
       // Fall back to snippet safely
     }
@@ -668,6 +712,8 @@ export async function runHistoricalBackfillChunk(options: {
           trackedDomains,
           existingCrmEmails,
           existingCrmDomains,
+          mutedEmails: mutedMatchers.mutedEmails,
+          mutedDomains: mutedMatchers.mutedDomains,
         })
       : preMeta;
 
@@ -677,6 +723,7 @@ export async function runHistoricalBackfillChunk(options: {
       subject: m.subject,
       bodyText: fullBody,
       parsedWebflow: preFull.parsedWebflow,
+      attachmentNames,
     });
 
     let aiData: InboundLeadAiResult | null = null;
@@ -715,6 +762,7 @@ export async function runHistoricalBackfillChunk(options: {
       aiData.category === "B2B_BUYER_LEAD" ||
       aiData.category === "PARTNER_SERVICE" ||
       aiData.category === "RETAIL_SMALL_ORDER" ||
+      aiData.category === "OPERATIONAL_EXISTING" ||
       aiData.category === "SPAM_VENDOR"
         ? aiData.category
         : "SPAM_VENDOR";
@@ -762,7 +810,9 @@ export async function runHistoricalBackfillChunk(options: {
           aiReasonTh: reasonTh,
           tokensUsed: msgTok,
           modelUsed: "gemini-2.5-flash",
-          replyStatus: isActionableReplyCategory(category) ? "UNREPLIED" : "NOT_NEEDED",
+          replyStatus: isActionableReplyCategory(category, preFull.sourceType)
+            ? "UNREPLIED"
+            : "NOT_NEEDED",
           prefilterRuleVersion: CURRENT_PREFILTER_VERSION,
           classifierVersion: CURRENT_CLASSIFIER_VERSION,
           isBackfill: true,
@@ -826,6 +876,11 @@ export async function runHistoricalBackfillChunk(options: {
       },
     }),
   ]);
+
+  if (missedLeadsFound > 0 || retailFiltered > 0) {
+    // 0-token counterparty reply check catches out-of-thread replies (e.g. Webflow Forms / new threads)
+    await refreshInboundReplyStatuses({ limit: 15 }).catch(() => undefined);
+  }
 
   if (completedNow) {
     await notifyBackfillCompletedAutoRetired({
@@ -909,19 +964,57 @@ export async function previewTargetedRecheck(slice: TargetedRecheckSlice) {
 
 /**
  * Executes a Targeted AI Recheck on up to 25 unlocked records in the selected slice.
+ * Applies Layer-1 Zero-Token Pre-Filter v3 + Muted Domains FIRST (saving tokens on noise)
+ * and fetches full Gmail body for DEFERRED/Webflow rows so no form field is ever truncated.
  */
 export async function executeTargetedRecheck(slice: TargetedRecheckSlice): Promise<{
   processed: number;
+  skippedZeroToken: number;
   upgradedToLead: number;
   tokensUsed: number;
   estimatedCostUsd: number;
 }> {
   const { rows } = await findTargetedRecheckCandidates(slice, 25);
   if (rows.length === 0) {
-    return { processed: 0, upgradedToLead: 0, tokensUsed: 0, estimatedCostUsd: 0 };
+    return {
+      processed: 0,
+      skippedZeroToken: 0,
+      upgradedToLead: 0,
+      tokensUsed: 0,
+      estimatedCostUsd: 0,
+    };
   }
 
-  const secrets = await getResolvedExportApiSecrets();
+  const [
+    secrets,
+    auth,
+    mutedMatchers,
+    trackedEntities,
+    crmCompanies,
+    crmContacts,
+  ] = await Promise.all([
+    getResolvedExportApiSecrets(),
+    getAuthenticatedGmailClient().catch(() => null),
+    loadInboundMutedMatchers(),
+    prisma.exportEntity.findMany({
+      where: { status: "ACTIVE", trackingStage: { not: null } },
+      select: {
+        generalEmail: true,
+        rootDomain: true,
+        website: true,
+        contacts: { select: { email: true } },
+      },
+    }),
+    prisma.company.findMany({
+      where: { status: "QUALIFIED" },
+      select: { email: true, emails: true },
+    }),
+    prisma.contact.findMany({
+      where: { isActive: true, company: { status: "QUALIFIED" } },
+      select: { email: true, emails: true },
+    }),
+  ]);
+
   const geminiKey =
     secrets.geminiApiKey ||
     process.env.GOOGLE_GEMINI_API_KEY ||
@@ -931,19 +1024,137 @@ export async function executeTargetedRecheck(slice: TargetedRecheckSlice): Promi
     throw new Error("GOOGLE_GEMINI_API_KEY is not configured.");
   }
 
+  const trackedEmails = new Set<string>();
+  const trackedDomains = new Set<string>();
+  for (const e of trackedEntities) {
+    const ge = extractEmailAddress(e.generalEmail);
+    if (ge) trackedEmails.add(ge);
+    for (const c of e.contacts) {
+      const ce = extractEmailAddress(c.email);
+      if (ce) trackedEmails.add(ce);
+    }
+    const dom =
+      e.rootDomain?.toLowerCase().trim() ||
+      cleanDomainFromUrl(e.website) ||
+      extractCorporateDomainFromEmail(e.generalEmail);
+    if (dom) trackedDomains.add(dom);
+  }
+
+  const existingCrmEmails = new Set<string>();
+  const existingCrmDomains = new Set<string>();
+  for (const c of crmCompanies) {
+    for (const raw of [c.email, ...c.emails]) {
+      const em = extractEmailAddress(raw);
+      if (em) {
+        existingCrmEmails.add(em);
+        const cd = extractCorporateDomainFromEmail(em);
+        if (cd) existingCrmDomains.add(cd);
+      }
+    }
+  }
+  for (const ct of crmContacts) {
+    for (const raw of [ct.email, ...ct.emails]) {
+      const em = extractEmailAddress(raw);
+      if (em) {
+        existingCrmEmails.add(em);
+        const cd = extractCorporateDomainFromEmail(em);
+        if (cd) existingCrmDomains.add(cd);
+      }
+    }
+  }
+
+  const sortedRows = [...rows].sort((a, b) => {
+    const pa = computeInboundQueuePriority({
+      isWebflow: a.sourceType === "WEBFLOW_FORM",
+      subject: a.subject,
+      snippet: a.snippet,
+      effectiveDomain: extractCorporateDomainFromEmail(a.fromEmail),
+    });
+    const pb = computeInboundQueuePriority({
+      isWebflow: b.sourceType === "WEBFLOW_FORM",
+      subject: b.subject,
+      snippet: b.snippet,
+      effectiveDomain: extractCorporateDomainFromEmail(b.fromEmail),
+    });
+    return pb - pa;
+  });
+
   const adapter = aiGateway.getAdapter("GOOGLE_GEMINI");
+  const myEmail = auth?.emailAddress || "export@carebeau-enjoy.com";
   let processed = 0;
+  let skippedZeroToken = 0;
   let upgradedToLead = 0;
   let inputTokens = 0;
   let outputTokens = 0;
   let totalTokens = 0;
 
-  for (const row of rows) {
-    const prompt = buildCompactInboundLeadPrompt({
-      sourceType: row.sourceType === "WEBFLOW_FORM" ? "WEBFLOW_FORM" : "INBOUND_GMAIL",
-      fromRaw: row.senderName ? `${row.senderName} <${row.fromEmail}>` : row.fromEmail,
+  for (const row of sortedRows) {
+    const isWebflow = row.sourceType === "WEBFLOW_FORM";
+    const fromRaw = row.senderName
+      ? `${row.senderName} <${row.fromEmail}>`
+      : row.fromEmail;
+
+    // Fetch full Gmail body when recovering DEFERRED / Webflow rows so no fields are truncated
+    let bodyText = row.snippet;
+    let attachmentNames: string[] = [];
+    if (auth && row.gmailMessageId && (isWebflow || row.aiCategory === "DEFERRED")) {
+      try {
+        const msgRes = await auth.gmail.users.messages.get({
+          userId: "me",
+          id: row.gmailMessageId,
+          format: "full",
+        });
+        const extracted = extractGmailBodyText(
+          msgRes.data.payload as GmailMimePart | undefined
+        );
+        if (extracted) bodyText = extracted;
+        attachmentNames = extractAttachmentFilenames(msgRes.data.payload);
+      } catch {
+        // Fall back to stored snippet
+      }
+    }
+
+    // Layer-1 Zero-Token Pre-Filter v3 BEFORE spending any Gemini tokens
+    const pre = shouldSkipInboundZeroToken({
+      fromRaw,
       subject: row.subject,
-      bodyText: row.snippet,
+      bodyText,
+      myEmail,
+      trackedEmails,
+      trackedDomains,
+      existingCrmEmails,
+      existingCrmDomains,
+      mutedEmails: mutedMatchers.mutedEmails,
+      mutedDomains: mutedMatchers.mutedDomains,
+    });
+
+    if (pre.skip) {
+      skippedZeroToken++;
+      processed++;
+      await prisma.exportInboundEmailLog.update({
+        where: { id: row.id },
+        data: {
+          aiCategory: "SKIPPED_PREFILTER",
+          aiScore: 0,
+          aiReasonTh: `ข้ามอัตโนมัติ (0 Token v3): ${pre.reason || "PREFILTER"}`,
+          prefilterRuleVersion: CURRENT_PREFILTER_VERSION,
+          classifierVersion: CURRENT_CLASSIFIER_VERSION,
+          replyStatus:
+            row.replyStatus === "REPLIED_BY_SALES" || row.replyStatus === "MARKED_DONE"
+              ? row.replyStatus
+              : "NOT_NEEDED",
+        },
+      });
+      continue;
+    }
+
+    const prompt = buildCompactInboundLeadPrompt({
+      sourceType: pre.sourceType,
+      fromRaw,
+      subject: row.subject,
+      bodyText,
+      parsedWebflow: pre.parsedWebflow,
+      attachmentNames,
     });
 
     try {
@@ -960,10 +1171,12 @@ export async function executeTargetedRecheck(slice: TargetedRecheckSlice): Promi
       });
 
       const d = res.data;
+      const wf = pre.parsedWebflow;
       const category: InboundAiCategory =
         d.category === "B2B_BUYER_LEAD" ||
         d.category === "PARTNER_SERVICE" ||
         d.category === "RETAIL_SMALL_ORDER" ||
+        d.category === "OPERATIONAL_EXISTING" ||
         d.category === "SPAM_VENDOR"
           ? d.category
           : "SPAM_VENDOR";
@@ -983,18 +1196,27 @@ export async function executeTargetedRecheck(slice: TargetedRecheckSlice): Promi
       await prisma.exportInboundEmailLog.update({
         where: { id: row.id },
         data: {
+          fromEmail: pre.effectiveEmail || row.fromEmail,
+          senderName: wf?.fullName || d.senderName?.trim() || row.senderName,
+          companyName: wf?.companyName || d.companyName?.trim() || row.companyName,
+          countryCode:
+            wf?.countryCode ||
+            resolveCountryNameToIso2(d.countryCode) ||
+            row.countryCode,
+          phone: wf?.phone || row.phone,
+          topic: wf?.topic || d.interestedProducts?.slice(0, 120) || row.topic,
+          snippet: (wf?.message || bodyText || row.snippet).slice(0, 600),
           aiCategory: category,
           aiScore,
           aiReasonTh: (d.reasonTh || row.aiReasonTh).trim().slice(0, 220),
-          companyName: d.companyName?.trim() || row.companyName,
-          countryCode: resolveCountryNameToIso2(d.countryCode) || row.countryCode,
           tokensUsed: row.tokensUsed + msgTok,
           modelUsed: "gemini-2.5-flash",
+          prefilterRuleVersion: CURRENT_PREFILTER_VERSION,
           classifierVersion: CURRENT_CLASSIFIER_VERSION,
           replyStatus:
             row.replyStatus === "REPLIED_BY_SALES" || row.replyStatus === "MARKED_DONE"
               ? row.replyStatus
-              : isActionableReplyCategory(category)
+              : isActionableReplyCategory(category, pre.sourceType)
                 ? "UNREPLIED"
                 : "NOT_NEEDED",
         },
@@ -1008,6 +1230,7 @@ export async function executeTargetedRecheck(slice: TargetedRecheckSlice): Promi
 
   return {
     processed,
+    skippedZeroToken,
     upgradedToLead,
     tokensUsed: totalTokens,
     estimatedCostUsd: estimateGeminiFlashLiteCostUsd(inputTokens, outputTokens),

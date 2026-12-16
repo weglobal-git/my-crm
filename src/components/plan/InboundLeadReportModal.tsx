@@ -101,6 +101,7 @@ type CategoryFilter =
   | "B2B_BUYER_LEAD"
   | "RETAIL_SMALL_ORDER"
   | "PARTNER_SERVICE"
+  | "OPERATIONAL_EXISTING"
   | "SPAM_VENDOR"
   | "SKIPPED_PREFILTER"
   | "UNREVIEWED";
@@ -117,6 +118,10 @@ const CATEGORY_BADGES: Record<string, { label: string; cls: string }> = {
   PARTNER_SERVICE: {
     label: "Partner / 3PL",
     cls: "bg-violet-500/15 text-violet-300 border-violet-500/30",
+  },
+  OPERATIONAL_EXISTING: {
+    label: "Operational",
+    cls: "bg-slate-500/15 text-slate-300 border-slate-500/30",
   },
   SPAM_VENDOR: {
     label: "Spam / Vendor",
@@ -453,6 +458,7 @@ export function InboundLeadReportModal({
                   { id: "B2B_BUYER_LEAD", label: "B2B Leads" },
                   { id: "RETAIL_SMALL_ORDER", label: "Retail / Small" },
                   { id: "PARTNER_SERVICE", label: "Partner" },
+                  { id: "OPERATIONAL_EXISTING", label: "Ops" },
                   { id: "SPAM_VENDOR", label: "Spam" },
                   { id: "SKIPPED_PREFILTER", label: "0-Token Skip" },
                   { id: "UNREVIEWED", label: "Needs Review" },

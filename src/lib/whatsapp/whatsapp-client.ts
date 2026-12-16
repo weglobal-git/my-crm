@@ -3,8 +3,14 @@ import 'server-only';
 import crypto from 'crypto';
 
 const DEFAULT_GRAPH_API_VERSION = 'v21.0';
+const CHAKRA_API_BASE = 'https://api.chakrahq.com/v1/ext/plugin/whatsapp';
 
 export function getWhatsAppConfig() {
+  const chakraApiKey = (process.env.CHAKRA_API_KEY || '').trim();
+  const chakraPluginId = (process.env.CHAKRA_PLUGIN_ID || '').trim();
+  const chakraWebhookSecret = (process.env.CHAKRA_WEBHOOK_SECRET || '').trim();
+  const rawBoundOnly = (process.env.WHATSAPP_BOUND_ONLY_MODE || 'true').trim().toLowerCase();
+
   return {
     accessToken: (process.env.WHATSAPP_ACCESS_TOKEN || '').trim(),
     phoneNumberId: (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim(),
@@ -12,12 +18,24 @@ export function getWhatsAppConfig() {
     verifyToken: (process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '').trim(),
     businessPhoneE164: (process.env.WHATSAPP_BUSINESS_PHONE_E164 || '').trim(),
     apiVersion: (process.env.WHATSAPP_API_VERSION || DEFAULT_GRAPH_API_VERSION).trim(),
+    chakraApiKey,
+    chakraPluginId,
+    chakraWebhookSecret,
+    useChakraPassThrough: Boolean(chakraApiKey && chakraPluginId),
+    /**
+     * Privacy-first default (`true`): ONLY sync messages for customer phone numbers explicitly
+     * bound to a CRM deal card (`CHANNELS -> WhatsApp`). Personal/family/unmapped chats are
+     * silently ignored with zero database writes.
+     */
+    boundOnlyMode: rawBoundOnly !== 'false' && rawBoundOnly !== '0',
   };
 }
 
 export function isWhatsAppCloudConfigured(): boolean {
   const cfg = getWhatsAppConfig();
-  return Boolean(cfg.accessToken && cfg.phoneNumberId);
+  return Boolean(
+    cfg.phoneNumberId && (cfg.useChakraPassThrough || cfg.accessToken)
+  );
 }
 
 /**
@@ -58,7 +76,56 @@ export function verifyWhatsAppWebhookSignature(
 }
 
 /**
- * Sends a text reply via Official Meta WhatsApp Cloud API.
+ * Verifies ChakraHQ Pass-Through `X-Chakra-Signature-256` header (lowercase hex HMAC-SHA256,
+ * without `sha256=` prefix) using timing-safe comparison.
+ */
+export function verifyChakraWebhookSignature(
+  rawBody: string,
+  signatureHeader: string | null | undefined,
+  secret: string
+): boolean {
+  if (!signatureHeader || !secret) return false;
+  const receivedHex = signatureHeader.trim().replace(/^sha256=/i, '');
+  if (!/^[0-9a-fA-F]{64}$/.test(receivedHex)) return false;
+
+  try {
+    const expectedHex = crypto
+      .createHmac('sha256', secret)
+      .update(rawBody, 'utf8')
+      .digest('hex');
+    const a = Buffer.from(receivedHex.toLowerCase(), 'utf8');
+    const b = Buffer.from(expectedHex.toLowerCase(), 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+
+function getWhatsAppApiEndpointAndAuth(pathSuffix: string): {
+  url: string;
+  bearerToken: string;
+} | null {
+  const cfg = getWhatsAppConfig();
+  if (cfg.useChakraPassThrough) {
+    return {
+      url: `${CHAKRA_API_BASE}/${encodeURIComponent(cfg.chakraPluginId)}/api/${encodeURIComponent(
+        cfg.apiVersion
+      )}/${pathSuffix}`,
+      bearerToken: cfg.chakraApiKey,
+    };
+  }
+  if (cfg.accessToken) {
+    return {
+      url: `https://graph.facebook.com/${encodeURIComponent(cfg.apiVersion)}/${pathSuffix}`,
+      bearerToken: cfg.accessToken,
+    };
+  }
+  return null;
+}
+
+/**
+ * Sends a text reply via ChakraHQ Pass-Through API (when configured) or Official Meta Cloud API.
  * MUST ONLY be called after explicit human Approve confirmation in CRM or LINE 1-Click Postback.
  */
 export async function sendWhatsAppTextMessage(
@@ -66,10 +133,14 @@ export async function sendWhatsAppTextMessage(
   text: string
 ): Promise<{ ok: boolean; messageId?: string; error?: string }> {
   const cfg = getWhatsAppConfig();
-  if (!cfg.accessToken || !cfg.phoneNumberId) {
+  const target = cfg.phoneNumberId
+    ? getWhatsAppApiEndpointAndAuth(`${encodeURIComponent(cfg.phoneNumberId)}/messages`)
+    : null;
+  if (!target) {
     return {
       ok: false,
-      error: 'WhatsApp Cloud API credentials (WHATSAPP_ACCESS_TOKEN / WHATSAPP_PHONE_NUMBER_ID) not configured yet',
+      error:
+        'WhatsApp API credentials (CHAKRA_API_KEY + CHAKRA_PLUGIN_ID or WHATSAPP_ACCESS_TOKEN + WHATSAPP_PHONE_NUMBER_ID) not configured yet',
     };
   }
 
@@ -83,27 +154,24 @@ export async function sendWhatsAppTextMessage(
   const timeout = setTimeout(() => controller.abort(), 10_000);
 
   try {
-    const res = await fetch(
-      `https://graph.facebook.com/${cfg.apiVersion}/${encodeURIComponent(cfg.phoneNumberId)}/messages`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${cfg.accessToken}`,
-          'Content-Type': 'application/json',
+    const res = await fetch(target.url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${target.bearerToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: recipientDigits,
+        type: 'text',
+        text: {
+          preview_url: false,
+          body: cleanText,
         },
-        body: JSON.stringify({
-          messaging_product: 'whatsapp',
-          recipient_type: 'individual',
-          to: recipientDigits,
-          type: 'text',
-          text: {
-            preview_url: false,
-            body: cleanText,
-          },
-        }),
-        signal: controller.signal,
-      }
-    );
+      }),
+      signal: controller.signal,
+    });
 
     const rawText = await res.text();
     let parsed: { messages?: Array<{ id?: string }>; error?: { message?: string } } = {};
@@ -140,8 +208,8 @@ export async function downloadWhatsAppMedia(
   mediaId: string,
   maxBytes: number = 8 * 1024 * 1024
 ): Promise<{ ok: boolean; buffer?: Buffer; mimeType?: string; error?: string }> {
-  const cfg = getWhatsAppConfig();
-  if (!cfg.accessToken || !mediaId) {
+  const target = mediaId ? getWhatsAppApiEndpointAndAuth(encodeURIComponent(mediaId)) : null;
+  if (!target) {
     return { ok: false, error: 'WhatsApp token or mediaId missing' };
   }
 
@@ -149,14 +217,11 @@ export async function downloadWhatsAppMedia(
   const timeout = setTimeout(() => controller.abort(), 14_000);
 
   try {
-    const metaRes = await fetch(
-      `https://graph.facebook.com/${cfg.apiVersion}/${encodeURIComponent(mediaId)}`,
-      {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${cfg.accessToken}` },
-        signal: controller.signal,
-      }
-    );
+    const metaRes = await fetch(target.url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${target.bearerToken}` },
+      signal: controller.signal,
+    });
     if (!metaRes.ok) {
       return { ok: false, error: `WhatsApp media lookup failed (${metaRes.status})` };
     }
@@ -174,7 +239,7 @@ export async function downloadWhatsAppMedia(
 
     const binRes = await fetch(meta.url, {
       method: 'GET',
-      headers: { Authorization: `Bearer ${cfg.accessToken}` },
+      headers: { Authorization: `Bearer ${target.bearerToken}` },
       signal: controller.signal,
     });
     if (!binRes.ok) {

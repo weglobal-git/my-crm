@@ -5,6 +5,7 @@ import { aiGateway } from '@/lib/ai/gateway';
 import { GoogleGeminiAdapter } from '@/lib/ai/adapters/gemini';
 import {
   downloadWhatsAppMedia,
+  getWhatsAppConfig,
   normalizeWhatsAppPhoneE164,
 } from '@/lib/whatsapp/whatsapp-client';
 import { ensureAiAgentSystemUser } from './service';
@@ -351,13 +352,14 @@ export async function processWhatsAppWebhookEvents(
     return { ingestedCount: 0, batchedThreads: 0 };
   }
 
+  const { boundOnlyMode } = getWhatsAppConfig();
   const threadsToFlag = new Set<string>();
   const threadsToClear = new Set<string>();
   let ingestedCount = 0;
 
   for (const ev of events) {
     try {
-      // 1. Upsert ChannelThread per unique customer E.164 phone
+      // 1. Lookup ChannelThread per unique customer E.164 phone
       let thread = await prisma.channelThread.findUnique({
         where: {
           platform_externalThreadId: {
@@ -373,6 +375,20 @@ export async function processWhatsAppWebhookEvents(
           pinnedOpportunity: { select: { id: true, status: true, aiEnabled: true } },
         },
       });
+
+      // Bound-Only Whitelist Privacy Guard (default ON for personal/freelance WhatsApp Coexistence):
+      // Strictly ignore any phone number not explicitly bound to an OPEN CRM deal card.
+      // Zero DB writes, zero media downloads, zero Gemini calls for personal/family chats.
+      if (boundOnlyMode) {
+        if (
+          !thread ||
+          thread.status !== 'ACTIVE' ||
+          !thread.pinnedOpportunityId ||
+          thread.pinnedOpportunity?.status !== 'OPEN'
+        ) {
+          continue;
+        }
+      }
 
       if (!thread) {
         thread = await prisma.channelThread.create({
@@ -433,7 +449,7 @@ export async function processWhatsAppWebhookEvents(
         thread.pinnedOpportunity?.aiEnabled && thread.pinnedOpportunity?.status === 'OPEN'
       );
 
-      if (!opportunityId && ev.direction === 'INBOUND' && hasUsefulContent) {
+      if (!boundOnlyMode && !opportunityId && ev.direction === 'INBOUND' && hasUsefulContent) {
         opportunityId = await resolveOrCreateExportDealForWhatsAppThread({
           threadId: thread.id,
           phoneE164: ev.customerPhoneE164,

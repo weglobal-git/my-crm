@@ -3,9 +3,11 @@ import { test } from "node:test";
 import {
   buildCompactInboundLeadPrompt,
   computeEditDiffSignificance,
+  computeInboundQueuePriority,
   detectTeamRepliedInThread,
   estimateGeminiFlashLiteCostUsd,
   estimateTargetedRecheckCost,
+  extractAttachmentFilenames,
   isActionableReplyCategory,
   isWebflowContactFormEmail,
   parseWebflowContactFormBody,
@@ -207,8 +209,103 @@ test("estimateTargetedRecheckCost enforces hard cap & computes USD/THB accuratel
   assert.equal(est.estimatedTotalTokens, 25 * 725);
   assert.ok(est.estimatedUsd > 0 && est.estimatedUsd < 0.05);
   assert.ok(est.estimatedThb >= 0);
-  assert.equal(isActionableReplyCategory("RETAIL_SMALL_ORDER"), true);
-  assert.equal(isActionableReplyCategory("SPAM_VENDOR"), false);
+  assert.equal(isActionableReplyCategory("B2B_BUYER_LEAD", "INBOUND_GMAIL"), true);
+  assert.equal(isActionableReplyCategory("RETAIL_SMALL_ORDER", "INBOUND_GMAIL"), true);
+  assert.equal(isActionableReplyCategory("PARTNER_SERVICE", "INBOUND_GMAIL"), false);
+  assert.equal(isActionableReplyCategory("PARTNER_SERVICE", "WEBFLOW_FORM"), true);
+  assert.equal(isActionableReplyCategory("OPERATIONAL_EXISTING", "INBOUND_GMAIL"), false);
+  assert.equal(isActionableReplyCategory("SPAM_VENDOR", "INBOUND_GMAIL"), false);
+});
+
+test("v3 pre-filter skips Thai logistics, consignment ops, HR internships, calendar invites, and muted domains at 0 tokens", () => {
+  const base = {
+    myEmail: "export@carebeau-enjoy.com",
+    bodyText: "Details attached",
+    trackedEmails: new Set<string>(),
+    trackedDomains: new Set<string>(),
+    existingCrmEmails: new Set<string>(),
+    existingCrmDomains: new Set<string>(),
+    mutedEmails: new Set(["spammer@gmail.com"]),
+    mutedDomains: new Set(["pilotservices.co.th"]),
+  };
+
+  assert.equal(
+    shouldSkipInboundZeroToken({
+      ...base,
+      fromRaw: "Chutimon <chutimon@pilotservices.co.th>",
+      subject: "Re: รบกวนจองหัวลาก+ทำชิปปิ้ง EXPT2569-039, HAIPHONG",
+    }).reason,
+    "MUTED_OPERATIONAL_OR_VENDOR"
+  );
+
+  assert.equal(
+    shouldSkipInboundZeroToken({
+      ...base,
+      fromRaw: "Logistics <ops@newbroker.co.th>",
+      subject: "หนังสือมอบอำนาจ // DRAFT BL // DRAFT EXPORT ENTRY // 20GP",
+    }).reason,
+    "OPERATIONAL_LOGISTICS_OR_INTERNAL"
+  );
+
+  assert.equal(
+    shouldSkipInboundZeroToken({
+      ...base,
+      fromRaw: "Supplier <supplier@friday.co.th>",
+      subject: "ใบแจ้งการนำส่งสินค้า รอบจำหน่ายที่ : 01/2027 หมายเลข PO226005244",
+    }).reason,
+    "OPERATIONAL_LOGISTICS_OR_INTERNAL"
+  );
+
+  assert.equal(
+    shouldSkipInboundZeroToken({
+      ...base,
+      fromRaw: "Sabrina <yanes.sabrina5@gmail.com>",
+      subject: "Fwd: Internship application - Sabrina Yanes",
+    }).reason,
+    "OPERATIONAL_LOGISTICS_OR_INTERNAL"
+  );
+
+  assert.equal(
+    shouldSkipInboundZeroToken({
+      ...base,
+      fromRaw: "Jirayut <jirayut@ydmthailand.com>",
+      subject: "Invitation: (online) YDM X SB Interlab @ Wed Nov 25",
+    }).reason,
+    "OPERATIONAL_LOGISTICS_OR_INTERNAL"
+  );
+
+  // Genuine buyer on personal Gmail MUST NOT be skipped!
+  const turkeyLead = shouldSkipInboundZeroToken({
+    ...base,
+    fromRaw: "Batuhan <batuhansayar0909@gmail.com>",
+    subject: "Import Inquiry from Turkey – Distribution Partnership for Carebeau",
+  });
+  assert.equal(turkeyLead.skip, false);
+});
+
+test("computeInboundQueuePriority ensures Webflow forms & buyer inquiries never starve behind noise", () => {
+  const wf = computeInboundQueuePriority({
+    isWebflow: true,
+    subject: "Contact Form Site SB Intetlab",
+  });
+  const turkey = computeInboundQueuePriority({
+    isWebflow: false,
+    subject: "Import Inquiry from Turkey – Distribution Partnership for Carebeau",
+  });
+  const randomCorp = computeInboundQueuePriority({
+    isWebflow: false,
+    subject: "Hello from Acme",
+    effectiveDomain: "acme.co.th",
+  });
+  assert.ok(wf > turkey && turkey > randomCorp);
+
+  const files = extractAttachmentFilenames({
+    parts: [
+      { filename: "Company_Profile.pdf" },
+      { parts: [{ filename: "Order_List.xlsx" }] },
+    ],
+  });
+  assert.deepEqual(files, ["Company_Profile.pdf", "Order_List.xlsx"]);
 });
 
 test("computeEditDiffSignificance ignores whitespace tweaks and catches real policy edits", () => {

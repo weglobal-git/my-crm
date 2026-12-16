@@ -39,6 +39,7 @@ const PostActionSchema = z.discriminatedUnion("action", [
         "B2B_BUYER_LEAD",
         "PARTNER_SERVICE",
         "RETAIL_SMALL_ORDER",
+        "OPERATIONAL_EXISTING",
         "SPAM_VENDOR",
         "SKIPPED_PREFILTER",
       ])

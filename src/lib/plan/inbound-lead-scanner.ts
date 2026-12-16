@@ -14,9 +14,11 @@ import { resolveOrCreateEntity, upsertEntityContact } from "./core/entity-resolv
 import { mapWithConcurrency } from "./core/gmail-helpers";
 import {
   buildCompactInboundLeadPrompt,
+  computeInboundQueuePriority,
   CURRENT_CLASSIFIER_VERSION,
   CURRENT_PREFILTER_VERSION,
   estimateGeminiFlashLiteCostUsd,
+  extractAttachmentFilenames,
   extractSenderDisplayName,
   INBOUND_LEAD_TRIAGE_SCHEMA,
   INBOUND_LEAD_TRIAGE_SYSTEM_INSTRUCTION,
@@ -27,6 +29,7 @@ import {
   type InboundLeadAiResult,
   type InboundSourceType,
 } from "./core/inbound-lead-triage";
+import { loadInboundMutedMatchers } from "./inbound-muted-domains";
 import { refreshInboundReplyStatuses } from "./inbound-reply-service";
 import {
   extractCorporateDomainFromEmail,
@@ -75,6 +78,7 @@ const PREFILTER_REASON_TH: Record<string, string> = {
   ALREADY_TRACKED_ENTITY: "ข้ามอัตโนมัติ (0 Token): บริษัทนี้อยู่บนบอร์ด Tracking แล้ว (เข้า Reply Sync)",
   EXISTING_CRM_ACCOUNT: "ข้ามอัตโนมัติ (0 Token): มีชื่ออยู่ในฐานข้อมูลลูกค้า/คู่ค้า CRM เดิมแล้ว",
   OPERATIONAL_LOGISTICS_OR_INTERNAL: "ข้ามอัตโนมัติ (0 Token): อีเมลงานเอกสารขนส่ง/B/L/Operation ปกติ",
+  MUTED_OPERATIONAL_OR_VENDOR: "ข้ามอัตโนมัติ (0 Token): โดเมนคู่ค้าเดิม/ผู้ขายบริการที่ปิดแจ้งเตือนไว้",
   MISSING_SENDER_EMAIL: "ข้ามอัตโนมัติ (0 Token): ไม่พบอีเมลผู้ส่งที่ถูกต้อง",
 };
 
@@ -512,25 +516,29 @@ export async function runInboundGmailLeadScan(
     };
   }
 
-  // 3. Load known tracked entities + CRM accounts + Gemini API key in parallel
-  const [trackedEntities, crmCompanies, crmContacts, secrets] = await Promise.all([
-    prisma.exportEntity.findMany({
-      where: { status: "ACTIVE", trackingStage: { not: null } },
-      select: {
-        generalEmail: true,
-        rootDomain: true,
-        website: true,
-        contacts: { select: { email: true } },
-      },
-    }),
-    prisma.company.findMany({
-      select: { email: true, emails: true },
-    }),
-    prisma.contact.findMany({
-      select: { email: true, emails: true },
-    }),
-    getResolvedExportApiSecrets(),
-  ]);
+  // 3. Load tracked entities + QUALIFIED CRM accounts (never drop Future Pool UNQUALIFIED contacts) + muted matchers + Gemini key
+  const [trackedEntities, crmCompanies, crmContacts, mutedMatchers, secrets] =
+    await Promise.all([
+      prisma.exportEntity.findMany({
+        where: { status: "ACTIVE", trackingStage: { not: null } },
+        select: {
+          generalEmail: true,
+          rootDomain: true,
+          website: true,
+          contacts: { select: { email: true } },
+        },
+      }),
+      prisma.company.findMany({
+        where: { status: "QUALIFIED" },
+        select: { email: true, emails: true },
+      }),
+      prisma.contact.findMany({
+        where: { isActive: true, company: { status: "QUALIFIED" } },
+        select: { email: true, emails: true },
+      }),
+      loadInboundMutedMatchers(),
+      getResolvedExportApiSecrets(),
+    ]);
 
   const trackedEmails = new Set<string>();
   const trackedDomains = new Set<string>();
@@ -602,6 +610,7 @@ export async function runInboundGmailLeadScan(
       const snippet = (res.data.snippet || "").trim();
       const bodyText =
         extractGmailBodyText(res.data.payload as GmailMimePart | undefined) || snippet;
+      const attachmentNames = extractAttachmentFilenames(res.data.payload);
       const dateMs = res.data.internalDate ? Number(res.data.internalDate) : Date.now();
       return {
         id: msgId,
@@ -615,6 +624,7 @@ export async function runInboundGmailLeadScan(
         listUnsubscribe,
         snippet,
         bodyText,
+        attachmentNames,
         emailDate: Number.isFinite(dateMs) ? new Date(dateMs) : new Date(),
       };
     } catch {
@@ -640,6 +650,13 @@ export async function runInboundGmailLeadScan(
 
   const adapter = geminiKey.trim() ? aiGateway.getAdapter("GOOGLE_GEMINI") : null;
 
+  // Phase A: Zero-Token Pre-Filter across all fetched messages first
+  const aiQueue: Array<{
+    msg: (typeof validMessages)[number];
+    pre: ReturnType<typeof shouldSkipInboundZeroToken>;
+    priority: number;
+  }> = [];
+
   for (const msg of validMessages) {
     emailsScanned++;
 
@@ -655,6 +672,8 @@ export async function runInboundGmailLeadScan(
       trackedDomains,
       existingCrmEmails,
       existingCrmDomains,
+      mutedEmails: mutedMatchers.mutedEmails,
+      mutedDomains: mutedMatchers.mutedDomains,
     });
 
     // Layer 1: Zero-Token Pre-Filter Hit -> log once at 0 tokens so we never re-fetch
@@ -690,19 +709,39 @@ export async function runInboundGmailLeadScan(
       continue;
     }
 
+    aiQueue.push({
+      msg,
+      pre,
+      priority: computeInboundQueuePriority({
+        isWebflow: pre.isWebflow,
+        subject: msg.subject,
+        snippet: msg.snippet,
+        effectiveDomain: pre.effectiveDomain,
+      }),
+    });
+  }
+
+  // Phase B: Priority sort so Webflow Forms & genuine buyer inquiries NEVER starve behind low-signal mail
+  aiQueue.sort(
+    (a, b) =>
+      b.priority - a.priority || b.msg.emailDate.getTime() - a.msg.emailDate.getTime()
+  );
+
+  for (const { msg, pre } of aiQueue) {
     // Respect per-run AI cap (defer overflow cleanly to the next 15m run)
     if (aiAnalyzedCount >= maxAiPerRun || !adapter) {
       deferredToNextRun++;
       continue;
     }
 
-    // Layer 2: Ultra-Low-Token Gemini 2.5 Flash-Lite Classification
+    // Layer 2: Ultra-Low-Token Gemini Classification (v3 with Directional Test + Attachments)
     const compactPrompt = buildCompactInboundLeadPrompt({
       sourceType: pre.sourceType,
       fromRaw: msg.fromRaw,
       subject: msg.subject,
       bodyText: msg.bodyText,
       parsedWebflow: pre.parsedWebflow,
+      attachmentNames: msg.attachmentNames,
     });
 
     let modelUsed = "gemini-2.5-flash";
@@ -765,6 +804,7 @@ export async function runInboundGmailLeadScan(
       aiData.category === "B2B_BUYER_LEAD" ||
       aiData.category === "PARTNER_SERVICE" ||
       aiData.category === "RETAIL_SMALL_ORDER" ||
+      aiData.category === "OPERATIONAL_EXISTING" ||
       aiData.category === "SPAM_VENDOR"
         ? aiData.category
         : "SPAM_VENDOR";
@@ -877,7 +917,7 @@ export async function runInboundGmailLeadScan(
           modelUsed,
           linkedEntityId,
           crmCompanyId,
-          replyStatus: isActionableReplyCategory(category)
+          replyStatus: isActionableReplyCategory(category, pre.sourceType)
             ? "UNREPLIED"
             : "NOT_NEEDED",
           prefilterRuleVersion: CURRENT_PREFILTER_VERSION,

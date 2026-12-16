@@ -1,5 +1,5 @@
 /**
- * Pure Inbound Gmail & Webflow Contact Form Lead Qualification Engine.
+ * Pure Inbound Gmail & Webflow Contact Form Lead Qualification Engine (v3).
  * Zero `server-only` imports so cron routes, API handlers, and unit tests
  * share one authoritative zero-token pre-filter & AI triage contract.
  */
@@ -10,6 +10,12 @@ import {
   isInternalTeamEmail,
 } from "./gmail-helpers";
 import {
+  BUYER_INTENT_PRIORITY_PATTERN,
+  COUNTRY_NAME_ALIASES,
+  OPERATIONAL_SUBJECT_PATTERNS,
+  SYSTEM_PLATFORM_DOMAINS,
+} from "./inbound-lead-rules";
+import {
   extractCorporateDomainFromEmail,
   extractEmailAddress,
   type TrackingGoal,
@@ -17,13 +23,14 @@ import {
 
 export type InboundSourceType = "WEBFLOW_FORM" | "INBOUND_GMAIL";
 
-export const CURRENT_PREFILTER_VERSION = 2;
-export const CURRENT_CLASSIFIER_VERSION = 2;
+export const CURRENT_PREFILTER_VERSION = 3;
+export const CURRENT_CLASSIFIER_VERSION = 3;
 
 export type InboundAiCategory =
   | "B2B_BUYER_LEAD"
-  | "PARTNER_SERVICE"
   | "RETAIL_SMALL_ORDER"
+  | "PARTNER_SERVICE"
+  | "OPERATIONAL_EXISTING"
   | "SPAM_VENDOR"
   | "SKIPPED_PREFILTER"
   | "DEFERRED";
@@ -40,12 +47,80 @@ export type HumanFeedbackType =
   | "FALSE_NEGATIVE"
   | "WRONG_CATEGORY";
 
-export function isActionableReplyCategory(category: string): boolean {
-  return (
-    category === "B2B_BUYER_LEAD" ||
-    category === "RETAIL_SMALL_ORDER" ||
-    category === "PARTNER_SERVICE"
-  );
+/**
+ * Categories that belong in the active Sales "Needs Reply" Inbox queue.
+ * - B2B_BUYER_LEAD & RETAIL_SMALL_ORDER are always actionable buyer inquiries.
+ * - Webflow Contact Forms (except Spam/Operational) are always surfaced so zero website inquiries are missed.
+ * - Routine operational emails, vendor pitches, and cold PARTNER_SERVICE pitches stay OUT of Needs Reply.
+ */
+export function isActionableReplyCategory(
+  category: string,
+  sourceType?: string | null
+): boolean {
+  if (category === "B2B_BUYER_LEAD" || category === "RETAIL_SMALL_ORDER") {
+    return true;
+  }
+  if (sourceType === "WEBFLOW_FORM" && category === "PARTNER_SERVICE") {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Computes deterministic queue priority so Webflow Contact Forms and genuine buyer inquiries
+ * are ALWAYS analyzed before lower-signal external emails when hitting per-run AI caps.
+ */
+export function computeInboundQueuePriority(params: {
+  isWebflow: boolean;
+  subject: string;
+  snippet?: string | null;
+  effectiveDomain?: string | null;
+}): number {
+  if (params.isWebflow) return 100;
+  const text = `${params.subject || ""} ${params.snippet || ""}`;
+  if (BUYER_INTENT_PRIORITY_PATTERN.test(text)) return 75;
+  if (params.effectiveDomain) return 35;
+  return 15;
+}
+
+/**
+ * Extracts attachment filenames from a Gmail message payload (metadata or full)
+ * to improve AI distinction between buyer inquiries (Company_Profile.pdf)
+ * and operational/HR docs (DRAFT_BL.pdf, Tax_Invoice.pdf, Resume_CV.pdf).
+ */
+export function extractAttachmentFilenames(
+  payload:
+    | {
+        filename?: string | null;
+        parts?: Array<{
+          filename?: string | null;
+          parts?: unknown[];
+        }> | null;
+      }
+    | null
+    | undefined
+): string[] {
+  if (!payload) return [];
+  const names: string[] = [];
+  const seen = new Set<string>();
+
+  const walk = (node: { filename?: string | null; parts?: unknown[] | null }) => {
+    const fn = (node.filename || "").trim();
+    if (fn && !seen.has(fn.toLowerCase()) && names.length < 5) {
+      seen.add(fn.toLowerCase());
+      names.push(fn.slice(0, 80));
+    }
+    if (Array.isArray(node.parts)) {
+      for (const child of node.parts) {
+        if (child && typeof child === "object") {
+          walk(child as { filename?: string | null; parts?: unknown[] | null });
+        }
+      }
+    }
+  };
+
+  walk(payload);
+  return names;
 }
 
 /**
@@ -87,7 +162,7 @@ export function detectTeamRepliedInThread(
 
 /**
  * Dry-Run Cost Estimator shown to the user before running any Targeted AI Recheck.
- * Based on observed live averages (~720 total tokens/email on gemini-2.5-flash).
+ * Based on observed live averages (~725 total tokens/email on gemini-2.5-flash).
  */
 export function estimateTargetedRecheckCost(
   candidateCount: number,
@@ -104,7 +179,6 @@ export function estimateTargetedRecheckCost(
   const estimatedInputTokens = cappedCount * 610;
   const estimatedOutputTokens = cappedCount * 115;
   const estimatedTotalTokens = estimatedInputTokens + estimatedOutputTokens;
-  // gemini-2.5-flash pricing: $0.30 / 1M input, $2.50 / 1M output
   const estimatedUsd = Number(
     (
       (estimatedInputTokens / 1_000_000) * 0.3 +
@@ -182,6 +256,8 @@ export interface ZeroTokenPreFilterInput {
   trackedDomains: ReadonlySet<string>;
   existingCrmEmails: ReadonlySet<string>;
   existingCrmDomains: ReadonlySet<string>;
+  mutedEmails?: ReadonlySet<string>;
+  mutedDomains?: ReadonlySet<string>;
 }
 
 export interface ZeroTokenPreFilterDecision {
@@ -195,7 +271,12 @@ export interface ZeroTokenPreFilterDecision {
 }
 
 export interface InboundLeadAiResult {
-  category: "B2B_BUYER_LEAD" | "PARTNER_SERVICE" | "RETAIL_SMALL_ORDER" | "SPAM_VENDOR";
+  category:
+    | "B2B_BUYER_LEAD"
+    | "RETAIL_SMALL_ORDER"
+    | "PARTNER_SERVICE"
+    | "OPERATIONAL_EXISTING"
+    | "SPAM_VENDOR";
   score: number;
   companyName: string | null;
   senderName: string | null;
@@ -204,142 +285,6 @@ export interface InboundLeadAiResult {
   interestedProducts: string | null;
   reasonTh: string;
 }
-
-// Well-known SaaS, logistics carriers, banks, and notification domains that are never B2B cosmetic buyers
-const SYSTEM_PLATFORM_DOMAINS: ReadonlySet<string> = new Set([
-  "google.com",
-  "accounts.google.com",
-  "googlemail.com",
-  "github.com",
-  "vercel.com",
-  "render.com",
-  "neon.tech",
-  "stripe.com",
-  "paypal.com",
-  "facebookmail.com",
-  "mail.instagram.com",
-  "linkedin.com",
-  "canva.com",
-  "zoom.us",
-  "slack.com",
-  "notion.so",
-  "figma.com",
-  "webflow.com",
-  "support.webflow.com",
-  "n8n.io",
-  "cron-job.org",
-  "pusher.com",
-  "cloudinary.com",
-  "mailchimp.com",
-  "sendgrid.net",
-  "hubspot.com",
-  "salesforce.com",
-  "microsoft.com",
-  "apple.com",
-  "amazon.com",
-  "amazonaws.com",
-  "meta.com",
-  "line.me",
-  "shopee.co.th",
-  "shopee.com",
-  "lazada.co.th",
-  "lazada.com",
-  "dhl.com",
-  "fedex.com",
-  "ups.com",
-  "maersk.com",
-  "oocl.com",
-  "hapag-lloyd.com",
-  "msc.com",
-  "cma-cgm.com",
-  "one-line.com",
-  "evergreen-line.com",
-  "yangming.com",
-  "coscon.com",
-  "zim.com",
-  "kline.com",
-  "kasikornbank.com",
-  "scb.co.th",
-  "bangkokbank.com",
-  "krungsri.com",
-  "ktb.co.th",
-  "ttbbank.com",
-]);
-
-const OPERATIONAL_SUBJECT_PATTERNS: readonly RegExp[] = [
-  /\b(vgm|cont\/seal|delays?\s+notice|revised\s+re:|eta\/etd|sjo\s*\/|b\/l\s*#|bill\s+of\s+lading\s+draft|shipping\s+instruction|booking\s+confirmation|arrival\s+notice|debit\s+note|credit\s+note|tax\s+invoice|billing\s+statement|monthly\s+statement|receipt\s*#|payment\s+advice)\b/i,
-  /\b(sale\s+tracking\s+\d{4}|export\s+report\s*[-–]|daily\s+summary|weekly\s+digest|security\s+alert|sign-?in\s+attempt|verification\s+code|one-?time\s+password|otp)\b/i,
-  /(ใบกำกับภาษี|ใบเสร็จรับเงิน|ใบแจ้งหนี้|statement\s*เดือน|ขอ\s*artwork|นำส่ง\s*wording|ขอตัวอย่างสครับ|แจ้งชำระเงิน)/i,
-];
-
-const COUNTRY_NAME_ALIASES: Record<string, string> = {
-  vietnam: "VN",
-  "viet nam": "VN",
-  philippines: "PH",
-  "the philippines": "PH",
-  usa: "US",
-  "u.s.a.": "US",
-  "u.s.": "US",
-  "united states": "US",
-  "united states of america": "US",
-  uk: "GB",
-  "u.k.": "GB",
-  "united kingdom": "GB",
-  britain: "GB",
-  "great britain": "GB",
-  england: "GB",
-  uae: "AE",
-  "u.a.e.": "AE",
-  "united arab emirates": "AE",
-  dubai: "AE",
-  "south korea": "KR",
-  "korea, republic of": "KR",
-  "republic of korea": "KR",
-  korea: "KR",
-  "hong kong": "HK",
-  "hong kong sar": "HK",
-  "hong kong sar china": "HK",
-  taiwan: "TW",
-  "taiwan, province of china": "TW",
-  laos: "LA",
-  "lao pdr": "LA",
-  "lao people's democratic republic": "LA",
-  myanmar: "MM",
-  burma: "MM",
-  russia: "RU",
-  "russian federation": "RU",
-  brunei: "BN",
-  "brunei darussalam": "BN",
-  cambodia: "KH",
-  singapore: "SG",
-  malaysia: "MY",
-  indonesia: "ID",
-  thailand: "TH",
-  china: "CN",
-  japan: "JP",
-  australia: "AU",
-  india: "IN",
-  ghana: "GH",
-  nigeria: "NG",
-  kenya: "KE",
-  "saudi arabia": "SA",
-  ksa: "SA",
-  qatar: "QA",
-  kuwait: "KW",
-  oman: "OM",
-  bahrain: "BH",
-  france: "FR",
-  germany: "DE",
-  italy: "IT",
-  spain: "ES",
-  netherlands: "NL",
-  poland: "PL",
-  canada: "CA",
-  mexico: "MX",
-  brazil: "BR",
-  "new zealand": "NZ",
-  "south africa": "ZA",
-};
 
 const COUNTRY_CODE_SET = new Set(COUNTRIES.map((c) => c.code.toUpperCase()));
 const COUNTRY_BY_LOWER_NAME = new Map(
@@ -363,7 +308,6 @@ export function resolveCountryNameToIso2(
   const exact = COUNTRY_BY_LOWER_NAME.get(lower);
   if (exact) return exact;
 
-  // Partial fallback for e.g. "Vietnam (VN)" or "Philippines - Manila"
   const parenMatch = cleaned.match(/\(([A-Z]{2})\)/);
   if (parenMatch && COUNTRY_CODE_SET.has(parenMatch[1])) {
     return parenMatch[1];
@@ -490,9 +434,10 @@ export function extractSenderDisplayName(fromRaw: string | null | undefined): st
 }
 
 /**
- * Layer 1 — Zero-Token Deterministic Pre-Filter.
- * Eliminates internal emails, newsletters, shipping notifications, existing CRM accounts,
- * and already-tracked companies before spending a single AI token.
+ * Layer 1 — Zero-Token Deterministic Pre-Filter (v3).
+ * Eliminates internal emails, newsletters, muted operational/vendor domains,
+ * shipping/accounting/HR operations, qualified CRM accounts, and tracked entities
+ * BEFORE spending a single AI token.
  */
 export function shouldSkipInboundZeroToken(
   input: ZeroTokenPreFilterInput
@@ -558,6 +503,21 @@ export function shouldSkipInboundZeroToken(
     return {
       skip: true,
       reason: "INTERNAL_SB_TEAM",
+      sourceType: "INBOUND_GMAIL",
+      isWebflow: false,
+      effectiveEmail,
+      effectiveDomain,
+      parsedWebflow: null,
+    };
+  }
+
+  if (
+    (input.mutedEmails && input.mutedEmails.has(effectiveEmail)) ||
+    (effectiveDomain && input.mutedDomains && input.mutedDomains.has(effectiveDomain))
+  ) {
+    return {
+      skip: true,
+      reason: "MUTED_OPERATIONAL_OR_VENDOR",
       sourceType: "INBOUND_GMAIL",
       isWebflow: false,
       effectiveEmail,
@@ -657,8 +617,7 @@ export function shouldSkipInboundZeroToken(
 }
 
 /**
- * Gemini 2.5 Flash-Lite standard pricing:
- * $0.10 / 1M input tokens, $0.40 / 1M output tokens.
+ * Gemini 2.5 Flash-Lite / Flash cost estimator.
  */
 export function estimateGeminiFlashLiteCostUsd(
   inputTokens: number,
@@ -671,15 +630,21 @@ export function estimateGeminiFlashLiteCostUsd(
 }
 
 export const INBOUND_LEAD_TRIAGE_SYSTEM_INSTRUCTION = `You screen incoming emails & website contact forms for SB Interlab Co., Ltd. (Thailand B2B skincare & haircare manufacturer — Carebeau OBM & OEM/ODM).
+
+CRITICAL DIRECTIONAL TEST (apply first!):
+Ask: Does the sender want to PAY SB Interlab to BUY SB's finished cosmetics/haircare (OBM wholesale or OEM/ODM manufacturing)?
+OR is the sender trying to SELL something TO SB? OR coordinating existing shipping/accounting/HR operations?
+
 Classify accurately into ONE category:
-- B2B_BUYER_LEAD: Genuine B2B importer, distributor, wholesaler, pharmacy/salon chain, retail buyer, or OEM/ODM brand buyer inquiring about distributorship, wholesale pricing, catalog, MOQ, bulk orders, or private-label manufacturing.
-- PARTNER_SERVICE: 3PL fulfillment, freight forwarder, customs broker, FDA regulatory agency, trade show/booth organizer, or marketplace enabler offering services to SB (not buying wholesale stock).
-- RETAIL_SMALL_ORDER: Individual end-consumer or micro-reseller asking for small personal/retail quantities (e.g. 1-30 pieces, single-parcel personal delivery). Even if Topic says "Distributor/Reseller", if they only ask for 10 units for personal/local delivery, classify as RETAIL_SMALL_ORDER.
-- SPAM_VENDOR: Cold sales pitch trying to sell SEO, software, packaging machines, raw materials, logistics spam, or irrelevant solicitation.
+- B2B_BUYER_LEAD: Genuine B2B importer, distributor, wholesaler, pharmacy/salon chain, retail buyer, or OEM/ODM brand buyer wanting to BUY finished products or private-label manufacturing FROM SB Interlab (inquiring about distributorship, wholesale pricing, catalog, MOQ, bulk/container orders, or OEM/ODM).
+- RETAIL_SMALL_ORDER: Individual end-consumer or micro-reseller asking to BUY small personal/retail quantities (e.g. 1-30 pieces, personal parcel) or vague personal wholesale request with no company/B2B details.
+- OPERATIONAL_EXISTING: Existing logistics/freight/customs/trucking operations (booking trucks, Draft B/L, Export Entry, VGM, container local charges, shipping docs), domestic consignment/retail account ops (statements, POs, SKU codes, artwork checks, Mistine/Better Way/Friday), HR/internships/job applications/CVs, government/association training PR, calendar invites, or corporate admin notices. NOT a new buyer inquiry.
+- SPAM_VENDOR: Unsolicited pitch trying to SELL goods or services TO SB Interlab — including packaging/bottles/jars/caps/cushioning, raw materials/essential oils, lab testing, trade-show booths/conferences/exhibitions (e.g. Scientex, BeautyIstanbul), regulatory/BPOM/FDA/Halal consulting cold pitches, freight rate sheets, bus/truck transport services, software/SEO/B2B portals, or automated account verifications.
+- PARTNER_SERVICE: ONLY a genuine strategic overseas 3PL/marketplace enabler directly replying to SB's outreach or proposing a concrete joint overseas sales channel (NEVER routine shipping ops, NEVER cold booth/conference/consulting/vendor pitches).
 
 Rules:
-- score: 0-100 commercial B2B lead quality (80-100 hot B2B buyer with company/country/clear intent; 55-79 credible B2B inquiry; 20-54 partner or retail; 0-19 spam).
-- countryCode: ISO-2 uppercase (e.g. PH, VN, GH, US, MY) if inferable from text/country/phone/domain, else empty string.
+- score: 0-100 commercial B2B buyer quality (80-100 hot B2B buyer with company/country/clear intent; 55-79 credible B2B buyer; 25-54 retail/small buyer or strategic partner; 0-24 operational or spam/vendor).
+- countryCode: ISO-2 uppercase (e.g. PH, VN, JO, TR, GH, US, MY) if inferable from text/country/phone/domain, else empty string.
 - companyName: clean company name if stated or derivable from corporate domain; empty string if individual personal gmail with no company.
 - trackingGoal: OBM_DISTRIBUTOR | OEM_ODM | SERVICE_PARTNER | RETAIL_MARKETPLACE.
 - reasonTh: concise natural Thai (max 125 chars) explaining who they are and why this category was chosen.`;
@@ -691,8 +656,9 @@ export const INBOUND_LEAD_TRIAGE_SCHEMA = {
       type: "STRING",
       enum: [
         "B2B_BUYER_LEAD",
-        "PARTNER_SERVICE",
         "RETAIL_SMALL_ORDER",
+        "PARTNER_SERVICE",
+        "OPERATIONAL_EXISTING",
         "SPAM_VENDOR",
       ],
     },
@@ -721,6 +687,7 @@ export function buildCompactInboundLeadPrompt(params: {
   subject: string;
   bodyText: string;
   parsedWebflow?: ParsedWebflowForm | null;
+  attachmentNames?: string[] | null;
 }): string {
   const wf = params.parsedWebflow;
   if (params.sourceType === "WEBFLOW_FORM" && wf) {
@@ -736,10 +703,14 @@ export function buildCompactInboundLeadPrompt(params: {
     ].join("\n");
   }
 
-  return [
+  const lines = [
     `SOURCE: INBOUND_GMAIL`,
     `FROM: ${params.fromRaw.slice(0, 140)}`,
     `SUBJECT: ${params.subject.slice(0, 160)}`,
-    `BODY: ${params.bodyText.replace(/\s+/g, " ").trim().slice(0, 750)}`,
-  ].join("\n");
+  ];
+  if (params.attachmentNames && params.attachmentNames.length > 0) {
+    lines.push(`ATTACHMENTS: ${params.attachmentNames.join(", ").slice(0, 180)}`);
+  }
+  lines.push(`BODY: ${params.bodyText.replace(/\s+/g, " ").trim().slice(0, 750)}`);
+  return lines.join("\n");
 }

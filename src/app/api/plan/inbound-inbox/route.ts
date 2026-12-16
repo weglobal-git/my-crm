@@ -3,9 +3,16 @@ import { z } from "zod";
 import prisma from "@/lib/prisma";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import {
+  extractGmailBodyText,
+  getAuthenticatedGmailClient,
+  getGmailConnectionStatus,
+  type GmailMimePart,
+} from "@/lib/plan/gmail-client";
+import {
   promoteInboundEmailLogToLeads,
   saveInboundEmailLogToFuturePool,
 } from "@/lib/plan/inbound-lead-scanner";
+import { muteInboundSenderOrDomain } from "@/lib/plan/inbound-muted-domains";
 import {
   draftAiReplyForInboundLog,
   refreshInboundReplyStatuses,
@@ -26,6 +33,7 @@ const InboxActionSchema = z.discriminatedUnion("action", [
     to: z.string().trim().max(180).optional().nullable(),
     subject: z.string().trim().min(1).max(240),
     body: z.string().trim().min(3).max(8000),
+    forceSend: z.boolean().optional(),
   }),
   z.object({
     action: z.literal("MARK_DONE"),
@@ -46,6 +54,11 @@ const InboxActionSchema = z.discriminatedUnion("action", [
     action: z.literal("SAVE_FUTURE_POOL"),
     logId: z.string().min(1),
   }),
+  z.object({
+    action: z.literal("MUTE_DOMAIN"),
+    logId: z.string().min(1),
+    muteWholeDomain: z.boolean().optional(),
+  }),
 ]);
 
 /**
@@ -54,44 +67,96 @@ const InboxActionSchema = z.discriminatedUnion("action", [
  * with exact reply status (UNREPLIED | REPLIED_BY_SALES | MARKED_DONE) so Export Sales
  * never misses a human inquiry while working 100% inside /radar.
  */
-export async function GET() {
+export async function GET(request: Request) {
   try {
     await requirePlanAdmin();
 
-    const [items, unrepliedCount, missedBackfillCount] = await Promise.all([
-      prisma.exportInboundEmailLog.findMany({
-        where: {
-          aiCategory: {
-            in: ["B2B_BUYER_LEAD", "RETAIL_SMALL_ORDER", "PARTNER_SERVICE"],
-          },
+    const { searchParams } = new URL(request.url);
+    const fullLogId = searchParams.get("fullLogId")?.trim();
+    if (fullLogId) {
+      const log = await prisma.exportInboundEmailLog.findUnique({
+        where: { id: fullLogId },
+        select: {
+          id: true,
+          gmailMessageId: true,
+          fromEmail: true,
+          subject: true,
+          snippet: true,
+          emailDate: true,
         },
-        orderBy: [{ emailDate: "desc" }, { createdAt: "desc" }],
-        take: 100,
-      }),
-      prisma.exportInboundEmailLog.count({
-        where: {
-          replyStatus: "UNREPLIED",
-          aiCategory: {
-            in: ["B2B_BUYER_LEAD", "RETAIL_SMALL_ORDER", "PARTNER_SERVICE"],
+      });
+      if (!log) {
+        return NextResponse.json({ error: "Email not found" }, { status: 404 });
+      }
+      let fullBody = log.snippet;
+      let toHeader: string | null = null;
+      let ccHeader: string | null = null;
+      const auth = await getAuthenticatedGmailClient().catch(() => null);
+      if (auth && log.gmailMessageId) {
+        try {
+          const msgRes = await auth.gmail.users.messages.get({
+            userId: "me",
+            id: log.gmailMessageId,
+            format: "full",
+          });
+          const extracted = extractGmailBodyText(
+            msgRes.data.payload as GmailMimePart | undefined
+          );
+          if (extracted.trim()) fullBody = extracted.trim();
+          const headers = msgRes.data.payload?.headers || [];
+          toHeader =
+            headers.find((h) => h.name?.toLowerCase() === "to")?.value ?? null;
+          ccHeader =
+            headers.find((h) => h.name?.toLowerCase() === "cc")?.value ?? null;
+        } catch {
+          // Fall back cleanly to stored snippet
+        }
+      }
+      return NextResponse.json({
+        id: log.id,
+        fullBody,
+        to: toHeader,
+        cc: ccHeader,
+      });
+    }
+
+    const actionableWhere = {
+      OR: [
+        { aiCategory: { in: ["B2B_BUYER_LEAD", "RETAIL_SMALL_ORDER"] } },
+        { sourceType: "WEBFLOW_FORM", aiCategory: "PARTNER_SERVICE" },
+      ],
+    };
+
+    const [items, unrepliedCount, missedBackfillCount, gmailStatus] =
+      await Promise.all([
+        prisma.exportInboundEmailLog.findMany({
+          where: actionableWhere,
+          orderBy: [{ emailDate: "desc" }, { createdAt: "desc" }],
+          take: 100,
+        }),
+        prisma.exportInboundEmailLog.count({
+          where: {
+            replyStatus: "UNREPLIED",
+            ...actionableWhere,
           },
-        },
-      }),
-      prisma.exportInboundEmailLog.count({
-        where: {
-          isBackfill: true,
-          replyStatus: "UNREPLIED",
-          aiCategory: {
-            in: ["B2B_BUYER_LEAD", "PARTNER_SERVICE"],
+        }),
+        prisma.exportInboundEmailLog.count({
+          where: {
+            isBackfill: true,
+            replyStatus: "UNREPLIED",
+            ...actionableWhere,
           },
-        },
-      }),
-    ]);
+        }),
+        getGmailConnectionStatus().catch(() => null),
+      ]);
 
     return NextResponse.json({
+      connectedEmail: gmailStatus?.emailAddress ?? null,
       unrepliedCount,
       missedBackfillCount,
       items: items.map((l) => ({
         id: l.id,
+        gmailThreadId: l.gmailThreadId,
         sourceType: l.sourceType,
         fromEmail: l.fromEmail,
         senderName: l.senderName,
@@ -156,7 +221,20 @@ export async function POST(request: Request) {
         subject: body.subject,
         body: body.body,
         userId: actor.userId,
+        forceSend: body.forceSend,
       });
+      if (result.blockedAlreadyReplied) {
+        return NextResponse.json(
+          {
+            success: false,
+            blockedAlreadyReplied: true,
+            repliedByEmail: result.repliedByEmail,
+            repliedAt: result.repliedAt,
+            error: `Blocked duplicate send: already replied by ${result.repliedByEmail || "team"} in Gmail.`,
+          },
+          { status: 409 }
+        );
+      }
       return NextResponse.json({ success: true, ...result });
     }
 
@@ -195,6 +273,21 @@ export async function POST(request: Request) {
 
     if (body.action === "SAVE_FUTURE_POOL") {
       const res = await saveInboundEmailLogToFuturePool(body.logId);
+      return NextResponse.json({ success: true, ...res });
+    }
+
+    if (body.action === "MUTE_DOMAIN") {
+      const log = await prisma.exportInboundEmailLog.findUnique({
+        where: { id: body.logId },
+        select: { fromEmail: true },
+      });
+      if (!log) {
+        return NextResponse.json({ error: "Email log not found" }, { status: 404 });
+      }
+      const res = await muteInboundSenderOrDomain({
+        email: log.fromEmail,
+        muteWholeDomain: body.muteWholeDomain ?? true,
+      });
       return NextResponse.json({ success: true, ...res });
     }
 
