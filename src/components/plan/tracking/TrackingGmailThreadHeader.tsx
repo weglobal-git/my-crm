@@ -8,9 +8,9 @@ import {
   Inbox,
   ListFilter,
   RefreshCw,
-  Sparkles,
   SquarePen,
 } from "lucide-react";
+import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import type { GmailThreadGroup } from "@/lib/plan/core/gmail-helpers";
 
 export type GmailThreadViewMode = "inbox" | "dropdown";
@@ -327,13 +327,13 @@ export const TrackingGmailThreadHeader = React.memo(
             onClick={onToggleAiCoach}
             className={`p-1.5 rounded-full transition-colors cursor-pointer ${
               isAiPanelOpen
-                ? "bg-[#C7F33C]/20 text-[#C7F33C]"
-                : "text-slate-400 hover:text-[#C7F33C] hover:bg-[#3A3B3C]"
+                ? "bg-[#8AB4F8]/20 text-[#8AB4F8]"
+                : "text-slate-400 hover:text-[#8AB4F8] hover:bg-[#3A3B3C]"
             }`}
-            title="AI Reply Coach"
-            aria-label="AI Reply Coach"
+            title="AI Mode & Reply Assistant"
+            aria-label="AI Mode and Reply Assistant"
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <GeminiIcon className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>

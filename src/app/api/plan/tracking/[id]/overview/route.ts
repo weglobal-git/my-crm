@@ -14,10 +14,13 @@ import {
   computeTrackingOverviewFingerprint,
   TRACKING_AI_OVERVIEW_SCHEMA,
   TRACKING_AI_OVERVIEW_SYSTEM_INSTRUCTION,
+  TRACKING_GMAIL_OVERVIEW_SYSTEM_INSTRUCTION,
   type TrackingAiOverviewDto,
   type TrackingOverviewContextInput,
+  type TrackingOverviewScope,
   type TrackingOverviewSource,
 } from "@/lib/plan/core/tracking-ai-overview";
+import { fetchEntityGmailHistory } from "@/lib/plan/gmail-client";
 import {
   computeDaysSinceContact,
   doesCardNeedEmailReply,
@@ -80,8 +83,12 @@ export async function GET(
     const { id } = await context.params;
     const { searchParams } = new URL(request.url);
     const forceRefresh = searchParams.get("refresh") === "1";
+    const scope: TrackingOverviewScope =
+      searchParams.get("scope") === "gmail" ? "gmail" : "activity";
 
-    const requestHash = computeRequestHash({ entityId: id });
+    const requestHash = computeRequestHash(
+      scope === "gmail" ? { entityId: id, scope } : { entityId: id }
+    );
 
     // Parallel: minimal entity read + cache entry check + human activity count
     const [entity, cachedRow, totalHumanActivitiesCount] = await Promise.all([
@@ -202,8 +209,45 @@ export async function GET(
       lastEmailSentAt: entity.lastEmailSentAt?.toISOString() ?? null,
     });
 
+    let scopedActivities = entity.trackingActivities.map((a) => ({
+      id: a.id,
+      activityType: a.activityType,
+      createdAtIso: a.createdAt.toISOString(),
+      emailSubject: a.emailSubject,
+      emailFrom: a.emailFrom,
+      content: a.content,
+    }));
+
+    if (scope === "gmail") {
+      const emailOnlyActivities = scopedActivities.filter(
+        (a) => a.activityType === "EMAIL_SENT" || a.activityType === "EMAIL_REPLY"
+      );
+      if (emailOnlyActivities.length > 0) {
+        scopedActivities = emailOnlyActivities;
+      } else {
+        try {
+          const gmailHistory = await fetchEntityGmailHistory(id);
+          const humanMsgs = gmailHistory.messages
+            .filter((m) => !m.isAutomatedNoise)
+            .slice(-6)
+            .reverse();
+          scopedActivities = humanMsgs.map((m) => ({
+            id: m.id,
+            activityType: m.direction === "RECEIVED" ? "EMAIL_REPLY" : "EMAIL_SENT",
+            createdAtIso: m.date,
+            emailSubject: m.subject,
+            emailFrom: m.from,
+            content: m.bodyText.slice(0, 320) || m.snippet,
+          }));
+        } catch {
+          scopedActivities = [];
+        }
+      }
+    }
+
     const ctxInput: TrackingOverviewContextInput = {
       entityId: entity.id,
+      scope,
       companyName: entity.canonicalName,
       countryCode: entity.countryCode,
       countryName: getCountryDisplayName(entity.countryCode),
@@ -212,27 +256,24 @@ export async function GET(
       hasUnreadReply: realNeedsReply,
       daysSinceLastContact,
       nextFollowUpIso: entity.nextFollowUpAt?.toISOString() ?? null,
-      trackingNotes: entity.trackingNotes,
+      trackingNotes: scope === "gmail" ? null : entity.trackingNotes,
       baseFitScore: entity.baseFitScore,
       summarySnippet:
-        dossier?.verdictReason ||
-        entity.qualificationSummaryTh ||
-        latestResearch?.summaryTh ||
-        null,
-      verdict: dossier?.verdict ?? null,
-      financialOneLiner,
+        scope === "gmail"
+          ? null
+          : dossier?.verdictReason ||
+            entity.qualificationSummaryTh ||
+            latestResearch?.summaryTh ||
+            null,
+      verdict: scope === "gmail" ? null : dossier?.verdict ?? null,
+      financialOneLiner: scope === "gmail" ? null : financialOneLiner,
       contacts: entity.contacts,
-      recentActivities: entity.trackingActivities.map((a) => ({
-        id: a.id,
-        activityType: a.activityType,
-        createdAtIso: a.createdAt.toISOString(),
-        emailSubject: a.emailSubject,
-        emailFrom: a.emailFrom,
-        content: a.content,
-      })),
-      totalHumanActivitiesCount,
-      latestResearchId: latestResearch?.id ?? null,
-      financialUpdatedIso: entity.financialUpdatedAt?.toISOString() ?? null,
+      recentActivities: scopedActivities,
+      totalHumanActivitiesCount:
+        scope === "gmail" ? scopedActivities.length : totalHumanActivitiesCount,
+      latestResearchId: scope === "gmail" ? null : latestResearch?.id ?? null,
+      financialUpdatedIso:
+        scope === "gmail" ? null : entity.financialUpdatedAt?.toISOString() ?? null,
     };
 
     const fingerprint = computeTrackingOverviewFingerprint(ctxInput);
@@ -251,7 +292,28 @@ export async function GET(
       }
     }
 
-    // 2. Zero-Token Deterministic Fallback for Empty Brand-New Cards
+    // 2. Zero-Token Deterministic Fallback for Empty Brand-New Cards or Empty Gmail
+    if (scope === "gmail" && ctxInput.recentActivities.length === 0) {
+      return NextResponse.json({
+        overview: {
+          scope: "gmail",
+          leadBeforeHighlight: `${ctxInput.companyName}:`,
+          highlightedPhrase: "ยังไม่มีประวัติอีเมล Gmail กับลูกค้ารายนี้",
+          leadAfterHighlight: "",
+          leadSources: ["EMAIL"],
+          sectionHeading: "สรุปอีเมล Gmail",
+          bullets: [],
+          closingNote:
+            "เมื่อมีอีเมลโต้ตอบเข้ามากับลูกค้า AI Overview จะสรุปประเด็นและคำถามค้างให้อัตโนมัติ",
+          riskLevel: "NONE",
+          generatedAt: new Date().toISOString(),
+          cacheHit: false,
+          tokensUsed: 0,
+          modelUsed: "zero-token-local",
+        } satisfies TrackingAiOverviewDto,
+      });
+    }
+
     if (
       ctxInput.recentActivities.length === 0 &&
       !ctxInput.summarySnippet &&
@@ -278,6 +340,10 @@ export async function GET(
 
     const compactPrompt = buildCompactTrackingOverviewPrompt(ctxInput);
     const adapter = aiGateway.getAdapter("GOOGLE_GEMINI");
+    const systemInstruction =
+      scope === "gmail"
+        ? TRACKING_GMAIL_OVERVIEW_SYSTEM_INSTRUCTION
+        : TRACKING_AI_OVERVIEW_SYSTEM_INSTRUCTION;
 
     let modelUsed = "gemini-2.5-flash";
     let aiRes;
@@ -286,7 +352,7 @@ export async function GET(
         providerKey: "GOOGLE_GEMINI",
         modelId: modelUsed,
         secretKey: geminiKey.trim(),
-        systemInstruction: TRACKING_AI_OVERVIEW_SYSTEM_INSTRUCTION,
+        systemInstruction,
         prompt: compactPrompt,
         schema: TRACKING_AI_OVERVIEW_SCHEMA,
         temperature: 0.15,
@@ -294,12 +360,12 @@ export async function GET(
         timeoutMs: 12_000,
       });
     } catch {
-      modelUsed = "gemini-3.5-flash-lite";
+      modelUsed = "gemini-2.5-flash-lite";
       aiRes = await adapter.generateStructured<GeminiOverviewRaw>({
         providerKey: "GOOGLE_GEMINI",
         modelId: modelUsed,
         secretKey: geminiKey.trim(),
-        systemInstruction: TRACKING_AI_OVERVIEW_SYSTEM_INSTRUCTION,
+        systemInstruction,
         prompt: compactPrompt,
         schema: TRACKING_AI_OVERVIEW_SCHEMA,
         temperature: 0.15,
@@ -310,10 +376,11 @@ export async function GET(
 
     const raw = aiRes.data;
     const overview: TrackingAiOverviewDto = {
+      scope,
       leadBeforeHighlight: String(raw.leadBeforeHighlight || "").trim(),
       highlightedPhrase: String(raw.highlightedPhrase || "").trim(),
       leadAfterHighlight: String(raw.leadAfterHighlight || "").trim(),
-      leadSources: normalizeSources(raw.leadSources),
+      leadSources: scope === "gmail" ? ["EMAIL"] : normalizeSources(raw.leadSources),
       sectionHeading:
         String(raw.sectionHeading || "").trim() ||
         "ประเด็นสำคัญและคำแนะนำสำหรับทีมขาย",
@@ -324,7 +391,7 @@ export async function GET(
             .map((b) => ({
               label: String(b.label).trim(),
               text: String(b.text).trim(),
-              sources: normalizeSources(b.sources),
+              sources: scope === "gmail" ? ["EMAIL"] : normalizeSources(b.sources),
             }))
         : [],
       closingNote: raw.closingNote ? String(raw.closingNote).trim() : null,
@@ -352,7 +419,7 @@ export async function GET(
         provider: CACHE_PROVIDER,
         endpointKey: CACHE_ENDPOINT,
         requestHash,
-        canonicalParamsJson: { entityId: id },
+        canonicalParamsJson: { entityId: id, scope },
         status: "SUCCESS",
         httpStatus: 200,
         recordsReturned: 1,

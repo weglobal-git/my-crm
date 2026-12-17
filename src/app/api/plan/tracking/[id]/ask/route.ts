@@ -1,0 +1,432 @@
+import { NextRequest, NextResponse } from "next/server";
+import prisma from "@/lib/prisma";
+import { aiGateway } from "@/lib/ai/gateway";
+import { requirePlanAdmin } from "@/lib/plan/auth";
+import { getResolvedExportApiSecrets } from "@/lib/plan/config";
+import { getCountryConfig } from "@/lib/plan/constants";
+import { parseSbPartnerDossier } from "@/lib/plan/core/ai-auto-screen";
+import { ensureFullCompanySignature } from "@/lib/plan/core/gmail-helpers";
+import { getPitchBlocks } from "@/lib/plan/core/pitch-blocks";
+import {
+  extractSenderDisplayName,
+  shortenCompanyNameForProse,
+} from "@/lib/plan/core/pitch-builder";
+import {
+  B2B_HUMANIZER_PROMPT_RULES,
+  humanizeOutreachText,
+} from "@/lib/plan/core/pitch-humanizer";
+import type { TrackingOverviewSource } from "@/lib/plan/core/tracking-ai-overview";
+import type { GmailHistoryMessageDto } from "@/lib/plan/core/tracking-types";
+import { fetchExportLearningPromptBlock } from "@/lib/plan/export-ai-learning";
+import { fetchEntityGmailHistory } from "@/lib/plan/gmail-client";
+
+export const dynamic = "force-dynamic";
+
+export type TrackingAdvisorActionType = "SEND_EMAIL_REPLY" | "LOG_ACTIVITY";
+
+export interface TrackingAdvisorDraftAction {
+  actionType: TrackingAdvisorActionType;
+  draftText: string;
+  draftTextTh?: string | null;
+  emailTo?: string | null;
+  emailSubject?: string | null;
+}
+
+export interface TrackingAdvisorAskResponse {
+  replyText: string;
+  sources: TrackingOverviewSource[];
+  clarifyingQuestions: string[];
+  suggestedNextAction: TrackingAdvisorActionType | null;
+  draftAction: TrackingAdvisorDraftAction | null;
+}
+
+interface RawGeminiAskOutput {
+  replyText: string;
+  sources?: string[];
+  clarifyingQuestions?: string[];
+  suggestedNextAction?: "SEND_EMAIL_REPLY" | "LOG_ACTIVITY" | null;
+  draftAction?: {
+    actionType: "SEND_EMAIL_REPLY" | "LOG_ACTIVITY";
+    draftText: string;
+    draftTextTh?: string | null;
+    emailTo?: string | null;
+    emailSubject?: string | null;
+  } | null;
+}
+
+function normalizeSources(raw?: string[]): TrackingOverviewSource[] {
+  const valid = new Set<TrackingOverviewSource>([
+    "EMAIL",
+    "ACTIVITY",
+    "INTEL",
+    "FINANCE",
+  ]);
+  if (!Array.isArray(raw)) return [];
+  return Array.from(
+    new Set(
+      raw
+        .map((s) => String(s || "").toUpperCase() as TrackingOverviewSource)
+        .filter((s) => valid.has(s))
+    )
+  ).slice(0, 3);
+}
+
+const TRACKING_ADVISOR_ASK_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    replyText: { type: "STRING" },
+    sources: {
+      type: "ARRAY",
+      items: {
+        type: "STRING",
+        enum: ["EMAIL", "ACTIVITY", "INTEL", "FINANCE"],
+      },
+    },
+    clarifyingQuestions: {
+      type: "ARRAY",
+      items: { type: "STRING" },
+    },
+    suggestedNextAction: {
+      type: "STRING",
+      enum: ["SEND_EMAIL_REPLY", "LOG_ACTIVITY"],
+      nullable: true,
+    },
+    draftAction: {
+      type: "OBJECT",
+      nullable: true,
+      properties: {
+        actionType: {
+          type: "STRING",
+          enum: ["SEND_EMAIL_REPLY", "LOG_ACTIVITY"],
+        },
+        draftText: { type: "STRING" },
+        draftTextTh: { type: "STRING", nullable: true },
+        emailTo: { type: "STRING", nullable: true },
+        emailSubject: { type: "STRING", nullable: true },
+      },
+      required: ["actionType", "draftText"],
+    },
+  },
+  required: ["replyText", "sources"],
+};
+
+/**
+ * POST /api/plan/tracking/[id]/ask
+ *
+ * Shared AI Mode advisor endpoint for /radar (Activity + Gmail History tabs).
+ * Mirrors /pipeline's askDealAiAdvisor UX: conversational drill-down + editable
+ * 1-click Gmail Reply Draft (with EN/TH preview & company signature) or Activity Log Draft.
+ */
+export async function POST(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    await requirePlanAdmin();
+    const { id: entityId } = await context.params;
+    const body = (await request.json().catch(() => ({}))) as {
+      question?: string;
+      scope?: "activity" | "gmail";
+      history?: Array<{ role: "user" | "assistant"; text: string }>;
+      requestedActionType?: TrackingAdvisorActionType;
+      threadMessages?: GmailHistoryMessageDto[];
+      emailContext?: {
+        to?: string;
+        subject?: string;
+      };
+    };
+
+    const question = typeof body.question === "string" ? body.question.trim() : "";
+    if (!question) {
+      return NextResponse.json({ error: "Question is required" }, { status: 400 });
+    }
+
+    const [entity, latestArtifact, pitchBlocksState, secrets] = await Promise.all([
+      prisma.exportEntity.findUnique({
+        where: { id: entityId },
+        select: {
+          id: true,
+          canonicalName: true,
+          countryCode: true,
+          trackingStage: true,
+          trackingGoal: true,
+          trackingNotes: true,
+          carriedBrandsJson: true,
+          qualificationSummaryTh: true,
+          contacts: {
+            where: { employmentStatus: { not: "DEPARTED" } },
+            orderBy: [{ contactType: "asc" }, { confidence: "desc" }],
+            select: { fullName: true, jobTitle: true, email: true },
+            take: 8,
+          },
+          trackingActivities: {
+            where: {
+              isDeleted: false,
+              activityType: { notIn: ["STAGE_CHANGE", "SYSTEM"] },
+            },
+            orderBy: { createdAt: "desc" },
+            take: 10,
+            select: {
+              activityType: true,
+              createdAt: true,
+              emailSubject: true,
+              emailFrom: true,
+              content: true,
+            },
+          },
+        },
+      }),
+      prisma.exportResearchArtifact.findFirst({
+        where: { entityId, reviewStatus: "APPROVED" },
+        orderBy: { createdAt: "desc" },
+        select: { summaryTh: true, structuredFindingsJson: true },
+      }),
+      getPitchBlocks(prisma),
+      getResolvedExportApiSecrets(),
+    ]);
+
+    if (!entity) {
+      return NextResponse.json({ error: "Company not found" }, { status: 404 });
+    }
+
+    const geminiKey =
+      secrets.geminiApiKey ||
+      process.env.GOOGLE_GEMINI_API_KEY ||
+      process.env.GEMINI_API_KEY ||
+      "";
+    if (!geminiKey.trim()) {
+      return NextResponse.json(
+        { error: "GOOGLE_GEMINI_API_KEY is not configured." },
+        { status: 400 }
+      );
+    }
+
+    const learningBlock = await fetchExportLearningPromptBlock({
+      countryCode: entity.countryCode,
+      aiCategory:
+        entity.trackingGoal === "SERVICE_PARTNER"
+          ? "PARTNER_SERVICE"
+          : "B2B_BUYER_LEAD",
+    }).catch(() => "");
+
+    let threadMessages: GmailHistoryMessageDto[] = Array.isArray(body.threadMessages)
+      ? body.threadMessages
+      : [];
+    if (
+      threadMessages.length === 0 &&
+      (body.scope === "gmail" ||
+        body.requestedActionType === "SEND_EMAIL_REPLY" ||
+        /email|gmail|mail|reply|ตอบ|อีเมล/i.test(question))
+    ) {
+      try {
+        const fetched = await fetchEntityGmailHistory(entityId);
+        threadMessages = fetched.messages;
+      } catch {
+        threadMessages = [];
+      }
+    }
+
+    const cfg = getCountryConfig(entity.countryCode);
+    const shortCompany = shortenCompanyNameForProse(entity.canonicalName);
+    const senderName = extractSenderDisplayName(pitchBlocksState.blocks);
+    const signatureBlock = pitchBlocksState.blocks.find((b) => b.category === "SIGNATURE");
+    const signatureEn =
+      signatureBlock?.body ||
+      `Best regards,\n${senderName}\nOverseas Sales Manager\nSB Interlab Co., Ltd. | Thailand\nwww.carebeau-enjoy.com`;
+    const signatureTh =
+      signatureBlock?.bodyTh ||
+      `ขอแสดงความนับถือ\n${senderName}\nOverseas Sales Manager\nSB Interlab Co., Ltd. | Thailand\nwww.carebeau-enjoy.com`;
+
+    const dossier = parseSbPartnerDossier(latestArtifact?.structuredFindingsJson);
+    const humanMessages = threadMessages.filter((m) => !m.isAutomatedNoise);
+    const recentThread = (humanMessages.length > 0 ? humanMessages : threadMessages).slice(-8);
+    const lastMsg = recentThread[recentThread.length - 1] ?? null;
+
+    const fallbackRecipient =
+      body.emailContext?.to?.trim() ||
+      entity.contacts.find((c) => c.email?.trim())?.email?.trim() ||
+      "";
+    const lastSubject =
+      body.emailContext?.subject?.trim() ||
+      lastMsg?.subject ||
+      `Carebeau from Thailand for ${shortCompany}`;
+    const defaultReSubject = /^re:/i.test(lastSubject)
+      ? lastSubject
+      : lastMsg
+        ? `Re: ${lastSubject}`
+        : lastSubject;
+
+    const threadTranscript =
+      recentThread.length > 0
+        ? recentThread
+            .map((m, idx) => {
+              const role =
+                m.direction === "SENT" ? "US (SB Interlab)" : `CUSTOMER (${shortCompany})`;
+              return [
+                `--- Email ${idx + 1} [${role}] | Date: ${m.date} | Subject: ${m.subject} ---`,
+                `From: ${m.from} -> To: ${m.to}`,
+                m.bodyText.slice(0, 1200),
+              ].join("\n");
+            })
+            .join("\n\n")
+        : "No Gmail messages yet.";
+
+    const activityLines =
+      entity.trackingActivities.length > 0
+        ? entity.trackingActivities
+            .slice(0, 8)
+            .map(
+              (a) =>
+                `- ${a.createdAt.toISOString().slice(0, 10)} [${a.activityType}]${a.emailSubject ? ` "${a.emailSubject}"` : ""}: ${a.content.slice(0, 260)}`
+            )
+            .join("\n")
+        : "No recorded activities yet.";
+
+    const historyLines = Array.isArray(body.history)
+      ? body.history
+          .slice(-8)
+          .map(
+            (h) =>
+              `${h.role === "user" ? "SALES_USER" : "AI_ADVISOR"}: ${String(h.text || "").slice(0, 900)}`
+          )
+          .join("\n\n")
+      : "";
+
+    const systemInstruction = [
+      `You are "SB Interlab Export AI Mode" advising ${senderName} (Overseas Sales Manager at SB Interlab Co., Ltd., Thailand — direct manufacturer of Carebeau skincare/hair care, 40+ years, 300+ SKUs, 40+ countries, ASEAN ATIGA Form D, ISO 22716 GMP, CICOT Halal).`,
+      `1. Respond to the sales user in crisp, practical Thai (replyText) using short paragraphs or bullet points with **bold** highlights, grounded 100% in the real Gmail / Activity / Intel facts below. Never invent prices, certifications, or promises not supported by context.`,
+      `2. Respect the team's trackingGoal (e.g. OBM_DISTRIBUTOR, OEM_ODM, SERVICE_PARTNER, RETAIL_MARKETPLACE) — never tell the team to abandon a live conversation.`,
+      `3. Return a draftAction ONLY when the user explicitly asks to draft/reply/follow up/rewrite an email (or requestedActionType="SEND_EMAIL_REPLY") OR asks to log/summarize to Activity (or requestedActionType="LOG_ACTIVITY").`,
+      `4. When returning draftAction.actionType = "SEND_EMAIL_REPLY":`,
+      `   - Put the exact English Gmail body in draftText (70-150 words, plain warm human B2B email, NO signature at the bottom because we append it verbatim).`,
+      `   - Put a natural Thai translation of that email body in draftTextTh (NO signature).`,
+      `   - Put recipient email in emailTo (default "${fallbackRecipient}") and subject in emailSubject (default "${defaultReSubject}").`,
+      `5. When returning draftAction.actionType = "LOG_ACTIVITY":`,
+      `   - Put a concise 1-3 sentence Thai CRM activity update summarizing real facts in draftText.`,
+      `6. If the user is only asking a question without requesting a draft, set draftAction=null and optionally set suggestedNextAction to "SEND_EMAIL_REPLY" or "LOG_ACTIVITY" if helpful.`,
+      B2B_HUMANIZER_PROMPT_RULES,
+    ].join("\n");
+
+    const prompt = [
+      `COMPANY CONTEXT:`,
+      `- Company: ${entity.canonicalName} (call them "${shortCompany}" in prose) | Market: ${cfg.name} (${entity.countryCode})`,
+      `- Stage: ${entity.trackingStage || "PITCH_SENT"} | Goal: ${entity.trackingGoal || "OBM_DISTRIBUTOR"}`,
+      `- Contacts: ${entity.contacts.map((c) => `${c.fullName || ""} (${c.jobTitle || ""}, ${c.email || ""})`).join(" ; ") || "N/A"}`,
+      `- Known Brands: ${Array.isArray(entity.carriedBrandsJson) ? (entity.carriedBrandsJson as string[]).join(", ") : "N/A"}`,
+      `- Tracking Notes: ${entity.trackingNotes || "N/A"}`,
+      `- Research Summary: ${latestArtifact?.summaryTh || entity.qualificationSummaryTh || "N/A"}`,
+      ...(dossier
+        ? [
+            `- Partner Verdict: ${dossier.verdict} | Conflict (${dossier.conflictRisk}): ${dossier.conflictNotes}`,
+            `- Recommended Hero SKUs: ${dossier.recommendedHeroSkus.join(", ")}`,
+            `- Entry Angle: ${dossier.pitchAngle}`,
+          ]
+        : []),
+      ``,
+      `RECENT ACTIVITY LOGS (newest first):`,
+      activityLines,
+      ``,
+      `GMAIL CONVERSATION (chronological, oldest to newest):`,
+      threadTranscript,
+      ...(learningBlock ? ["", learningBlock] : []),
+      ...(historyLines ? ["", "CONVERSATION SO FAR:", historyLines] : []),
+      ``,
+      `ACTIVE TAB SCOPE: ${body.scope || "activity"}`,
+      ...(body.requestedActionType
+        ? [`REQUESTED ACTION TYPE: ${body.requestedActionType} (MUST return a ready-to-edit draftAction of this type)`]
+        : []),
+      `USER MESSAGE: ${question}`,
+    ].join("\n");
+
+    const adapter = aiGateway.getAdapter("GOOGLE_GEMINI");
+    let aiRes;
+    try {
+      aiRes = await adapter.generateStructured<RawGeminiAskOutput>({
+        providerKey: "GOOGLE_GEMINI",
+        modelId: "gemini-2.5-flash",
+        secretKey: geminiKey.trim(),
+        systemInstruction,
+        prompt,
+        schema: TRACKING_ADVISOR_ASK_SCHEMA,
+        temperature: 0.45,
+        maxOutputTokens: 1600,
+        timeoutMs: 25_000,
+      });
+    } catch {
+      aiRes = await adapter.generateStructured<RawGeminiAskOutput>({
+        providerKey: "GOOGLE_GEMINI",
+        modelId: "gemini-2.5-flash-lite",
+        secretKey: geminiKey.trim(),
+        systemInstruction,
+        prompt,
+        schema: TRACKING_ADVISOR_ASK_SCHEMA,
+        temperature: 0.45,
+        maxOutputTokens: 1600,
+        timeoutMs: 20_000,
+      });
+    }
+
+    const raw = aiRes.data;
+    let normalizedDraft: TrackingAdvisorDraftAction | null = null;
+
+    if (raw.draftAction && raw.draftAction.draftText?.trim()) {
+      const actionType: TrackingAdvisorActionType =
+        raw.draftAction.actionType === "LOG_ACTIVITY"
+          ? "LOG_ACTIVITY"
+          : "SEND_EMAIL_REPLY";
+
+      if (actionType === "SEND_EMAIL_REPLY") {
+        const cleanEn = humanizeOutreachText(raw.draftAction.draftText);
+        const finalEn = ensureFullCompanySignature(cleanEn, signatureEn, "EN");
+        const cleanTh = raw.draftAction.draftTextTh?.trim() || "";
+        const finalTh = cleanTh
+          ? ensureFullCompanySignature(cleanTh, signatureTh, "TH")
+          : null;
+
+        normalizedDraft = {
+          actionType: "SEND_EMAIL_REPLY",
+          draftText: finalEn,
+          draftTextTh: finalTh,
+          emailTo: (raw.draftAction.emailTo || fallbackRecipient).trim() || null,
+          emailSubject: humanizeOutreachText(
+            raw.draftAction.emailSubject || defaultReSubject
+          )
+            .replace(/\s+/g, " ")
+            .trim(),
+        };
+      } else {
+        normalizedDraft = {
+          actionType: "LOG_ACTIVITY",
+          draftText: raw.draftAction.draftText.trim(),
+          draftTextTh: null,
+          emailTo: null,
+          emailSubject: null,
+        };
+      }
+    }
+
+    const responsePayload: TrackingAdvisorAskResponse = {
+      replyText: String(raw.replyText || "").trim(),
+      sources: normalizeSources(raw.sources),
+      clarifyingQuestions: Array.isArray(raw.clarifyingQuestions)
+        ? raw.clarifyingQuestions.map((q) => String(q).trim()).filter(Boolean).slice(0, 3)
+        : [],
+      suggestedNextAction:
+        raw.suggestedNextAction === "SEND_EMAIL_REPLY" ||
+        raw.suggestedNextAction === "LOG_ACTIVITY"
+          ? raw.suggestedNextAction
+          : null,
+      draftAction: normalizedDraft,
+    };
+
+    return NextResponse.json({ success: true, data: responsePayload });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to run AI Mode";
+    const status = msg.includes("Forbidden")
+      ? 403
+      : msg.includes("Unauthorized")
+        ? 401
+        : 500;
+    return NextResponse.json({ error: msg }, { status });
+  }
+}

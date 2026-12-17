@@ -16,6 +16,7 @@ import { normalizeCountryName } from "@/lib/data/countries";
 import { notifyPipelineAudience } from "@/lib/pipeline-security";
 import { requireAnyMenuPermission } from "@/lib/access/menu-guard";
 import { dispatchDashboardInvalidation } from "@/lib/dashboard/dashboard-realtime-server";
+import { invalidateAccountGmailCaches } from "@/lib/gmail/account-gmail";
 import {
   actionFail,
   actionOk,
@@ -23,6 +24,13 @@ import {
   isUnfilteredAccountStatusQuery,
   sanitizeContactContactabilityInput,
 } from "@/lib/contact/action-result";
+import {
+  assertBulkDeleteKeepsActiveContacts,
+  buildInitialContactsForCompany,
+  LAST_CONTACT_DELETE_ERROR,
+  wouldLeaveAccountWithoutActiveContact,
+  type CreateCompanyContactInput,
+} from "@/lib/contact/account-people-invariant";
 
 const CONTACT_TX_OPTIONS = {
   maxWait: 10_000,
@@ -1124,6 +1132,7 @@ export async function updateContactSafe(
     }, CONTACT_TX_OPTIONS);
 
     invalidateInitialCompaniesCache(Boolean(input.companyCountry !== undefined));
+    invalidateAccountGmailCaches(current.companyId);
     safePusherTrigger("private-contacts", "account-updated", {
       action: "CONTACT_UPDATED",
       companyId: current.companyId,
@@ -1231,6 +1240,9 @@ export async function deleteContactSafe(
         `Cannot delete contact: There are ${openDeals.length} active (OPEN) project(s) linked to this account.`,
         "HAS_ACTIVE_DEALS"
       );
+    }
+    if (await wouldLeaveAccountWithoutActiveContact(prisma, contact.companyId, [contactId])) {
+      return actionFail(LAST_CONTACT_DELETE_ERROR, "LAST_CONTACT");
     }
 
     await prisma.contact.delete({
@@ -1380,6 +1392,7 @@ export async function createContactSafe(
     }
 
     invalidateInitialCompaniesCache(true);
+    invalidateAccountGmailCaches(result.companyId);
     safePusherTrigger("private-contacts", "account-updated", {
       action: "CONTACT_CREATED",
       companyId: result.companyId,
@@ -1780,6 +1793,7 @@ export async function updateCompanyDetailsSafe(
       normalizedCountry !== company.country ||
       (data.type !== undefined && data.type !== company.type);
     invalidateInitialCompaniesCache(metadataChanged);
+    invalidateAccountGmailCaches(companyId);
 
     safePusherTrigger("private-contacts", "account-updated", {
       action: "DETAILS_CHANGE",
@@ -1823,6 +1837,7 @@ export async function updateCompanyDetails(
 export interface SaveCompanyAccountAddressPatch {
   id: string;
   title?: string;
+  companyName?: string;
   type?: AddressType;
   taxId?: string;
   branchNumber?: string;
@@ -2021,6 +2036,10 @@ export async function saveCompanyAccount(
               where: { id: addr.id },
               data: {
                 title: addr.title !== undefined ? addr.title?.trim() || null : currentAddr.title,
+                companyName:
+                  addr.companyName !== undefined
+                    ? addr.companyName?.trim() || null
+                    : currentAddr.companyName,
                 type: addr.type !== undefined ? addr.type : currentAddr.type,
                 ...(addr.isDefault !== undefined ? { isDefault: addr.isDefault } : {}),
                 taxId: addr.taxId !== undefined ? addr.taxId?.trim() || null : currentAddr.taxId,
@@ -2059,6 +2078,7 @@ export async function saveCompanyAccount(
           data: {
             companyId,
             title: newAddress.title?.trim() || "Headquarters",
+            companyName: newAddress.companyName?.trim() || targetCompanyName || null,
             type: newAddress.type || "BRANCH",
             isDefault: company.addresses.length === 0 ? true : Boolean(newAddress.isDefault),
             taxId: newAddress.taxId?.trim() || null,
@@ -2101,6 +2121,7 @@ export async function saveCompanyAccount(
       normalizedCountry !== company.country ||
       (details.type !== undefined && details.type !== company.type);
     invalidateInitialCompaniesCache(metadataChanged);
+    invalidateAccountGmailCaches(companyId);
 
     safePusherTrigger("private-contacts", "account-updated", {
       action: "DETAILS_CHANGE",
@@ -2147,6 +2168,7 @@ export interface CreateCompanyInput {
   notes?: string;
   addresses?: CreateCompanyAddressInput[];
   address?: CreateCompanyAddressInput;
+  contacts?: CreateCompanyContactInput[];
 }
 
 export type CreatedCompanyPayload = Prisma.CompanyGetPayload<Record<string, never>> & {
@@ -2228,6 +2250,7 @@ export async function createCompanySafe(
           return {
             companyId: company.id,
             title: addr.title?.trim() || (i === 0 ? "Headquarters" : `Location ${i + 1}`),
+            companyName: addr.companyName?.trim() || company.name || null,
             type: addr.type || "HEADQUARTERS",
             isDefault,
             taxId: addr.taxId?.trim() || null,
@@ -2249,6 +2272,8 @@ export async function createCompanySafe(
         });
       }
 
+      const contactRows = buildInitialContactsForCompany(company, input.contacts);
+      await tx.contact.createMany({ data: contactRows });
       await tx.companyLog.create({
         data: {
           companyId: company.id,
@@ -2256,42 +2281,42 @@ export async function createCompanySafe(
           action: "CREATE",
           summary:
             validAddrs.length > 0
-              ? `Created account "${company.name}" with ${validAddrs.length} address${validAddrs.length === 1 ? "" : "es"}`
-              : `Created account "${company.name}"`,
+              ? `Created account "${company.name}" with ${contactRows.length} contact${contactRows.length === 1 ? "" : "s"} and ${validAddrs.length} address${validAddrs.length === 1 ? "" : "es"}`
+              : `Created account "${company.name}" with ${contactRows.length} contact${contactRows.length === 1 ? "" : "s"}`,
         },
       });
-
-      return company;
+      return { company, contactsCount: contactRows.length };
     }, CONTACT_TX_OPTIONS);
 
-    const revision = result.updatedAt.toISOString();
+    const revision = result.company.updatedAt.toISOString();
     invalidateInitialCompaniesCache(true);
+    invalidateAccountGmailCaches(result.company.id);
 
     safePusherTrigger("private-contacts", "account-updated", {
       action: "COMPANY_CREATED",
-      companyId: result.id,
+      companyId: result.company.id,
       revision,
       mutationId,
       company: {
-        id: result.id,
-        name: result.name,
-        displayName: result.displayName,
-        phone: result.phone,
-        email: result.email,
-        emails: result.emails,
-        phones: result.phones,
-        country: result.country,
-        status: result.status,
-        type: result.type,
-        starRating: result.starRating,
-        createdAt: result.createdAt,
-        updatedAt: result.updatedAt,
+        id: result.company.id,
+        name: result.company.name,
+        displayName: result.company.displayName,
+        phone: result.company.phone,
+        email: result.company.email,
+        emails: result.company.emails,
+        phones: result.company.phones,
+        country: result.company.country,
+        status: result.company.status,
+        type: result.company.type,
+        starRating: result.company.starRating,
+        createdAt: result.company.createdAt,
+        updatedAt: result.company.updatedAt,
         revision,
-        _count: { contacts: 0, opportunities: 0 },
+        _count: { contacts: result.contactsCount, opportunities: 0 },
       },
     });
 
-    return actionOk({ ...result, revision });
+    return actionOk({ ...result.company, revision });
   } catch (err) {
     console.error("[createCompanySafe] error:", err);
     return actionFail(toServerErrorMessage(err, "Failed to create account"));
@@ -2306,6 +2331,7 @@ export async function createCompany(input: CreateCompanyInput) {
 
 export interface CreateCompanyAddressInput {
   title?: string;
+  companyName?: string;
   type?: AddressType;
   taxId?: string;
   branchNumber?: string;
@@ -2355,6 +2381,7 @@ export async function createCompanyAddressSafe(
         data: {
           companyId,
           title: input.title?.trim() || "Headquarters",
+          companyName: input.companyName?.trim() || company.name || null,
           type: input.type || "BILLING",
           isDefault: Boolean(input.isDefault),
           taxId: input.taxId?.trim() || null,
@@ -2446,6 +2473,9 @@ export async function updateCompanyAddressSafe(
         where: { id: addressId },
         data: {
           ...(input.title !== undefined ? { title: input.title?.trim() || null } : {}),
+          ...(input.companyName !== undefined
+            ? { companyName: input.companyName?.trim() || null }
+            : {}),
           ...(input.type !== undefined ? { type: input.type } : {}),
           ...(input.isDefault !== undefined ? { isDefault: input.isDefault } : {}),
           ...(input.taxId !== undefined ? { taxId: input.taxId?.trim() || null } : {}),
@@ -2735,7 +2765,18 @@ export async function getAccountOverview(
           },
           orderBy: [{ isActive: "desc" }, { createdAt: "desc" }],
         },
-        ...(includeAddresses ? { addresses: { orderBy: { createdAt: "asc" as const } } } : {}),
+        ...(includeAddresses
+          ? {
+              addresses: { orderBy: { createdAt: "asc" as const } },
+              shippingMarks: {
+                orderBy: [
+                  { isDefault: "desc" as const },
+                  { lastUsedAt: "desc" as const },
+                  { createdAt: "desc" as const },
+                ],
+              },
+            }
+          : {}),
       },
     }),
     includeOpportunities
@@ -2989,6 +3030,7 @@ export async function getAccountOverview(
       logs: [] as OverviewCompanyLog[],
     },
     addresses: ((company as unknown as { addresses?: typeof company.addresses }).addresses || []) as NonNullable<typeof company.addresses>,
+    shippingMarks: ((company as unknown as { shippingMarks?: typeof company.shippingMarks }).shippingMarks || []) as NonNullable<typeof company.shippingMarks>,
     contacts: sanitizedContacts,
     deals,
     maskedOpportunityCount,
@@ -3019,7 +3061,7 @@ export async function deleteContactsBulk(contactIds: string[]) {
     throw new Error("Forbidden. Only Management or Admin can delete contacts.");
   }
   if (!contactIds.length) return { count: 0 };
-
+  await assertBulkDeleteKeepsActiveContacts(prisma, contactIds);
   const res = await prisma.contact.deleteMany({
     where: { id: { in: contactIds } },
   });

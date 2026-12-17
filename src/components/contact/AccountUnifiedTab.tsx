@@ -16,6 +16,11 @@ import {
   type CompanyMasterItem,
 } from "@/lib/actions/contact";
 import {
+  deleteCompanyShippingMarkSafe,
+  saveCompanyShippingMarkSafe,
+  setDefaultCompanyShippingMarkSafe,
+} from "@/lib/actions/shipping-mark";
+import {
   getAccountOverviewKey,
   getCompanySystemLogsKey,
   getContactSystemLogsKey,
@@ -69,6 +74,7 @@ function isAddressEqual(a: CompanyAddress, b?: CompanyAddress): boolean {
   if (!b) return false;
   return (
     (a.title || "").trim() === (b.title || "").trim() &&
+    (a.companyName || "").trim() === (b.companyName || "").trim() &&
     a.type === b.type &&
     (a.taxId || "").trim() === (b.taxId || "").trim() &&
     (a.branchNumber || "").trim() === (b.branchNumber || "").trim() &&
@@ -161,7 +167,7 @@ export const AccountUnifiedTab = React.memo(function AccountUnifiedTab({
 
   // Local profile draft synced cleanly when server overview arrives or company changes
   const serverSignature = overview
-    ? `${overview.company.id}:${overview.company.name}:${overview.company.displayName || ""}:${overview.company.country || ""}:${overview.company.type}:${(overview.company.emails || []).join(",")}:${(overview.company.phones || []).join(",")}:${overview.company.notes || ""}:${overview.addresses.map((a) => `${a.id}:${a.isDefault}:${a.addressLine1 || ""}`).join("|")}`
+    ? `${overview.company.id}:${overview.company.name}:${overview.company.displayName || ""}:${overview.company.country || ""}:${overview.company.type}:${(overview.company.emails || []).join(",")}:${(overview.company.phones || []).join(",")}:${overview.company.notes || ""}:${overview.addresses.map((a) => `${a.id}:${a.isDefault}:${a.companyName || ""}:${a.addressLine1 || ""}`).join("|")}`
     : "";
 
   const [draft, setDraft] = useState<ProfileFormDraft | null>(() =>
@@ -194,12 +200,13 @@ export const AccountUnifiedTab = React.memo(function AccountUnifiedTab({
       cid: string,
       companyPatch?: { name?: string; displayName?: string | null }
     ) => {
-      // Refresh Gmail & WhatsApp Inbox caches immediately when customer emails/phones change
+      // Refresh Gmail, WhatsApp Inbox & Channel Summary caches immediately when customer emails/phones change
       void globalMutate(
         (key) =>
           Array.isArray(key) &&
           ((key[0] === "account-gmail-inbox" && key[1] === cid) ||
-            (key[0] === "account-chat-inbox" && key[1] === cid))
+            (key[0] === "account-chat-inbox" && key[1] === cid) ||
+            (key[0] === "deal-channel-summary" && key[2] === cid))
       );
       if (companyPatch && (companyPatch.name || companyPatch.displayName !== undefined)) {
         void globalMutate(
@@ -300,6 +307,8 @@ export const AccountUnifiedTab = React.memo(function AccountUnifiedTab({
         draftAddress && draftAddress.addressLine1?.trim()
           ? {
               title: draftAddress.title || `Address #${nextIdx}`,
+              companyName:
+                draftAddress.companyName?.trim() || draft.name.trim() || undefined,
               type:
                 draftAddress.type ||
                 (nextIdx === 1 ? "HEADQUARTERS" : "BRANCH"),
@@ -336,6 +345,7 @@ export const AccountUnifiedTab = React.memo(function AccountUnifiedTab({
             updatedAddresses: dirtyAddresses.map((a) => ({
               id: a.id,
               title: a.title || "Address",
+              companyName: a.companyName?.trim() ?? "",
               type: a.type,
               taxId: a.taxId ?? "",
               branchNumber: a.branchNumber ?? "",
@@ -472,6 +482,119 @@ export const AccountUnifiedTab = React.memo(function AccountUnifiedTab({
       toast({
         title: "Error",
         description: getReadableActionError(err, "Failed to delete address"),
+        type: "error",
+      });
+    }
+  };
+
+  const handleAddShippingMark = async (mark: string): Promise<boolean> => {
+    if (!companyId) return false;
+    try {
+      const saved = unwrapActionResult(
+        await saveCompanyShippingMarkSafe(companyId, mark)
+      );
+      const nextMark = {
+        id: saved.id,
+        companyId: saved.companyId,
+        mark: saved.mark,
+        isDefault: saved.isDefault,
+        usageCount: saved.usageCount,
+        lastUsedAt: new Date(saved.lastUsedAt),
+        createdAt: new Date(saved.createdAt),
+        updatedAt: new Date(saved.lastUsedAt),
+      };
+      void mutateOverview(
+        (prev) => {
+          if (!prev) return prev;
+          const filtered = (prev.shippingMarks || []).filter(
+            (m) => m.id !== nextMark.id
+          );
+          const nextList = [nextMark, ...filtered].sort(
+            (a, b) =>
+              Number(b.isDefault) - Number(a.isDefault) ||
+              new Date(b.lastUsedAt).getTime() - new Date(a.lastUsedAt).getTime()
+          );
+          return { ...prev, shippingMarks: nextList };
+        },
+        false
+      );
+      void globalMutate(getCompanySystemLogsKey(companyId));
+      toast({ title: "Shipping mark saved", type: "success" });
+      return true;
+    } catch (err) {
+      toast({
+        title: "Error",
+        description: getReadableActionError(err, "Failed to save shipping mark"),
+        type: "error",
+      });
+      return false;
+    }
+  };
+
+  const handleSetDefaultShippingMark = async (markId: string) => {
+    if (!companyId || !overview) return;
+    const prevMarks = overview.shippingMarks || [];
+    const nextMarks = prevMarks
+      .map((m) => ({ ...m, isDefault: m.id === markId }))
+      .sort(
+        (a, b) =>
+          Number(b.isDefault) - Number(a.isDefault) ||
+          new Date(b.lastUsedAt).getTime() - new Date(a.lastUsedAt).getTime()
+      );
+    void mutateOverview(
+      (prev) => (prev ? { ...prev, shippingMarks: nextMarks } : prev),
+      false
+    );
+    try {
+      unwrapActionResult(
+        await setDefaultCompanyShippingMarkSafe(companyId, markId)
+      );
+      void globalMutate(getCompanySystemLogsKey(companyId));
+      toast({ title: "Default shipping mark updated", type: "success" });
+    } catch (err) {
+      void mutateOverview(
+        (prev) => (prev ? { ...prev, shippingMarks: prevMarks } : prev),
+        false
+      );
+      toast({
+        title: "Error",
+        description: getReadableActionError(
+          err,
+          "Failed to update default shipping mark"
+        ),
+        type: "error",
+      });
+    }
+  };
+
+  const handleDeleteShippingMark = async (markId: string, mark: string) => {
+    if (!companyId || !overview) return;
+    const ok = await confirm({
+      title: "Delete Shipping Mark?",
+      description: `Remove "${mark}" from this account?`,
+      confirmText: "Delete",
+      cancelText: "Cancel",
+      variant: "danger",
+    });
+    if (!ok) return;
+    const prevMarks = overview.shippingMarks || [];
+    const nextMarks = prevMarks.filter((m) => m.id !== markId);
+    void mutateOverview(
+      (prev) => (prev ? { ...prev, shippingMarks: nextMarks } : prev),
+      false
+    );
+    try {
+      unwrapActionResult(await deleteCompanyShippingMarkSafe(markId));
+      void globalMutate(getCompanySystemLogsKey(companyId));
+      toast({ title: "Shipping mark deleted", type: "success" });
+    } catch (err) {
+      void mutateOverview(
+        (prev) => (prev ? { ...prev, shippingMarks: prevMarks } : prev),
+        false
+      );
+      toast({
+        title: "Error",
+        description: getReadableActionError(err, "Failed to delete shipping mark"),
         type: "error",
       });
     }
@@ -791,6 +914,7 @@ export const AccountUnifiedTab = React.memo(function AccountUnifiedTab({
                   const nextIdx = draft.addresses.length + 1;
                   setDraftAddress({
                     title: `Address #${nextIdx}`,
+                    companyName: draft.name.trim() || draft.displayName.trim(),
                     type: nextIdx === 1 ? "HEADQUARTERS" : "BRANCH",
                     country: draft.country || "Thailand",
                     addressLine1: "",
@@ -814,6 +938,14 @@ export const AccountUnifiedTab = React.memo(function AccountUnifiedTab({
                 }
                 onDeleteAddress={(addrId, title) =>
                   void handleDeleteAddress(addrId, title)
+                }
+                shippingMarks={overview.shippingMarks || []}
+                onAddShippingMark={handleAddShippingMark}
+                onSetDefaultShippingMark={(markId) =>
+                  void handleSetDefaultShippingMark(markId)
+                }
+                onDeleteShippingMark={(markId, mark) =>
+                  void handleDeleteShippingMark(markId, mark)
                 }
                 aiLivingProfile={overview.aiLivingProfile ?? null}
                 legacyBusinessSummary={overview.businessSummary}

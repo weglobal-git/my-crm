@@ -159,6 +159,11 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
     phones: [""],
   });
 
+  const activeContactsCount = useMemo(
+    () => contacts.filter((c) => c.isActive).length,
+    [contacts]
+  );
+
   const filteredContacts = useMemo(() => {
     const prepared = prepareSmartSearchQuery(searchQuery);
     if (prepared.tokens.length === 0) return contacts;
@@ -631,10 +636,16 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
                         </button>
                         <button
                           type="button"
+                          disabled={contact.isActive && activeContactsCount <= 1}
+                          title={
+                            contact.isActive && activeContactsCount <= 1
+                              ? "Every account must have at least 1 active contact person"
+                              : "Delete contact"
+                          }
                           onClick={() =>
                             void onDeletePerson(contact.id, contact.name)
                           }
-                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[#9AA0A6] hover:text-rose-400 cursor-pointer"
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[#9AA0A6] hover:text-rose-400 disabled:opacity-35 disabled:hover:text-[#9AA0A6] disabled:cursor-not-allowed cursor-pointer"
                         >
                           <Trash2 className="w-3 h-3" />
                           Delete

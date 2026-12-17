@@ -30,7 +30,6 @@ import {
   DEFAULT_IMPORTANT_NOTES,
   DEFAULT_QUOTATION_LAYOUT_OPTIONS,
   FREE_KEY_CHARGE_PRESETS,
-  FreeKeyCategory,
   QUOTATION_DOCUMENT_TYPE_META,
   QuotationBankAccount,
   QuotationCurrency,
@@ -49,9 +48,13 @@ import {
   calculateQuotationLineTotals,
   compareCustomerVsExportPrice,
   convertThbToQuoteCurrency,
-  normalizeFreeKeyCategory,
   sanitizeDocumentNumber,
 } from "@/lib/quotation/quotation-dto";
+import {
+  ComposerRowState,
+  downloadFormalQuotationCsv,
+  mapSeedItemsToComposerRows,
+} from "@/lib/quotation/composer-helpers";
 import {
   FormalDocumentData,
   FormalDocumentEditHandlers,
@@ -61,30 +64,14 @@ import {
   AiCatalogProductSummary,
   AiQuickQuoteAppliedItem,
 } from "@/lib/quotation/quotation-ai-parser";
-
-type ComposerRowPriceMode = "AUTO" | "EXPORT_STEP" | "COMPANY_PRICE" | "MANUAL";
-
-interface ComposerRowState {
-  rowKey: string;
-  itemType: "PRODUCT" | "FREE_KEY";
-  freeKeyCategory: FreeKeyCategory;
-  productId: string | null;
-  selectedVariantId: string | null;
-  customProductName: string | null;
-  customThaiDescription: string | null;
-  customHsCode: string | null;
-  customCartonDim: string | null;
-  cartons: number; // #CTN
-  directUnits: number; // Units when cartons === 0
-  manualNetWeightOverride: number | null;
-  manualWeightOverride: number | null;
-  manualCbmOverride: number | null;
-  priceMode: ComposerRowPriceMode;
-  manualUnitPrice: number | null; // In active currency
-  // Snapshot fallbacks for requote rows whose live product was deleted or free-key
-  freeKeyName: string;
-  freeKeySubNote: string;
-}
+import {
+  applyAddressSelection,
+  applyContactSelection,
+  buildCrmCustomerBaseline,
+  buildInitialCustomerSelection,
+  resolveSelectedAddressIdFromSnapshot,
+} from "@/lib/quotation/customer-selection";
+import { useQuotationShippingMarks } from "./useQuotationShippingMarks";
 
 interface UseFormalQuotationComposerParams {
   isActive: boolean;
@@ -198,6 +185,9 @@ export function useFormalQuotationComposer({
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(
     initialQuotationSeed?.companyId || defaultCompanyId || null
   );
+  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(
+    initialQuotationSeed?.customerSnapshot?.addressId || null
+  );
   const [selectedContactId, setSelectedContactId] = useState<string | null>(
     initialQuotationSeed?.contactId || null
   );
@@ -217,6 +207,9 @@ export function useFormalQuotationComposer({
   >(() =>
     initialQuotationSeed?.customerSnapshot
       ? {
+          addressId: initialQuotationSeed.customerSnapshot.addressId || null,
+          accountDisplayName:
+            initialQuotationSeed.customerSnapshot.accountDisplayName || null,
           companyName: initialQuotationSeed.customerSnapshot.companyName,
           contactName: initialQuotationSeed.customerSnapshot.contactName,
           email: initialQuotationSeed.customerSnapshot.email,
@@ -226,6 +219,8 @@ export function useFormalQuotationComposer({
           taxId: initialQuotationSeed.customerSnapshot.taxId || null,
         }
       : {
+          addressId: null,
+          accountDisplayName: null,
           companyName: "",
           contactName: "",
           email: "",
@@ -296,50 +291,7 @@ export function useFormalQuotationComposer({
   // Rows (1 row per Product by default, plus any split formulas or free-key items)
   const [rows, setRows] = useState<ComposerRowState[]>(() => {
     if (initialQuotationSeed && initialQuotationSeed.items.length > 0) {
-      return initialQuotationSeed.items.map((item, idx) => {
-        if (item.itemType === "FREE_KEY" || !item.productId) {
-          return {
-            rowKey: makeRowKey(`fk_${idx}`),
-            itemType: "FREE_KEY" as const,
-            freeKeyCategory: normalizeFreeKeyCategory(item.freeKeyCategory),
-            productId: null,
-            selectedVariantId: null,
-            customProductName: null,
-            customThaiDescription: null,
-            customHsCode: null,
-            customCartonDim: null,
-            cartons: item.quantity || 0,
-            directUnits: item.quantity > 0 ? 0 : item.units || 1,
-            manualNetWeightOverride: item.totalNetWeight ?? null,
-            manualWeightOverride: item.totalWeight ?? null,
-            manualCbmOverride: item.totalCBM ?? null,
-            priceMode: "MANUAL" as const,
-            manualUnitPrice: item.unitPrice,
-            freeKeyName: item.productNameSnapshot || "",
-            freeKeySubNote: item.thaiDescriptionSnapshot || "",
-          };
-        }
-        return {
-          rowKey: makeRowKey(`prod_${item.productId}_${idx}`),
-          itemType: "PRODUCT" as const,
-          freeKeyCategory: "CUSTOM" as const,
-          productId: item.productId,
-          selectedVariantId: item.variantId || null,
-          customProductName: null,
-          customThaiDescription: null,
-          customHsCode: null,
-          customCartonDim: null,
-          cartons: item.quantity || 0,
-          directUnits: item.quantity > 0 ? 0 : item.units || 0,
-          manualNetWeightOverride: null,
-          manualWeightOverride: null,
-          manualCbmOverride: null,
-          priceMode: item.isManualPrice ? ("MANUAL" as const) : ("AUTO" as const),
-          manualUnitPrice: item.isManualPrice ? item.unitPrice : null,
-          freeKeyName: "",
-          freeKeySubNote: "",
-        };
-      });
+      return mapSeedItemsToComposerRows(initialQuotationSeed.items, makeRowKey);
     }
 
     return selectedProducts.map((sp, idx) => ({
@@ -482,41 +434,35 @@ export function useFormalQuotationComposer({
     const cust = customers.find((c) => c.id === defaultCompanyId);
     if (!cust) return;
     didHydrateDefaultCustomerRef.current = true;
-    const firstContact = cust.contacts[0] || null;
-    const displayName = cust.displayName || cust.name;
+    const init = buildInitialCustomerSelection(cust);
     setSelectedCustomerId(cust.id);
-    setSelectedContactId(firstContact?.id || null);
+    setSelectedAddressId(init.addressId);
+    setSelectedContactId(init.contactId);
     if (defaultOpportunityId) {
       setSelectedOpportunityId(defaultOpportunityId);
     }
-    setCustomerFields({
-      companyName: displayName,
-      contactName: firstContact?.name || displayName,
-      email: firstContact?.email || cust.email || "",
-      phone: firstContact?.phone || cust.phone || "",
-      address: cust.address || "",
-      country: cust.country || "",
-      taxId: cust.taxId || "",
-    });
-    if (cust.country) {
-      setShippedTo((prev) => prev || cust.country || "");
-    }
+    setCustomerFields(init.fields);
+    if (init.shippedTo) setShippedTo((prev) => prev || init.shippedTo);
+    if (init.shippingMark) setShippingMark((prev) => prev || init.shippingMark);
   }, [customers, defaultCompanyId, defaultOpportunityId, initialQuotationSeed]);
 
-  // Hydrate selectedContactId from loaded CRM contacts when re-quoting an existing document
+  // Hydrate selectedAddressId & selectedContactId when re-quoting an existing document
   useEffect(() => {
-    if (!selectedCustomerId || selectedContactId || customers.length === 0) return;
+    if (!selectedCustomerId || customers.length === 0) return;
     const cust = customers.find((c) => c.id === selectedCustomerId);
-    if (!cust || cust.contacts.length === 0) return;
-    const matched = cust.contacts.find(
-      (ct) =>
-        customerFields.contactName &&
-        ct.name.trim().toLowerCase() === customerFields.contactName.trim().toLowerCase()
-    );
-    if (matched) {
-      setSelectedContactId(matched.id);
+    if (!cust) return;
+    if (!selectedAddressId && cust.addresses.length > 0) {
+      const matchedAddrId = resolveSelectedAddressIdFromSnapshot(cust, customerFields);
+      if (matchedAddrId) setSelectedAddressId(matchedAddrId);
     }
-  }, [customers, selectedCustomerId, selectedContactId, customerFields.contactName]);
+    if (!selectedContactId && cust.contacts.length > 0 && customerFields.contactName) {
+      const matched = cust.contacts.find(
+        (ct) =>
+          ct.name.trim().toLowerCase() === customerFields.contactName!.trim().toLowerCase()
+      );
+      if (matched) setSelectedContactId(matched.id);
+    }
+  }, [customers, selectedCustomerId, selectedAddressId, selectedContactId, customerFields]);
 
   // Lazy-load customer's Last Quoted Prices whenever CRM customer changes
   useEffect(() => {
@@ -643,6 +589,18 @@ export function useFormalQuotationComposer({
     setHasEditedDraft(true);
     setHasUnsavedChanges((prev) => (savedQuotation ? true : prev));
   }, [savedQuotation]);
+
+  const {
+    handleSaveShippingMark,
+    handleSetDefaultShippingMark,
+    handleDeleteShippingMark,
+    refreshAccountShippingMarks,
+  } = useQuotationShippingMarks({
+    selectedCustomerId,
+    setCustomers,
+    setShippingMark,
+    markDirty,
+  });
 
   // 2-Column FG Product & Formula Picker state (supports Add, Insert-After, and Replace modes)
   const [fgPickerState, setFgPickerState] = useState<{
@@ -841,18 +799,10 @@ export function useFormalQuotationComposer({
     [customers, selectedCustomerId]
   );
 
-  const crmCustomerBaseline = useMemo(() => {
-    if (!selectedCustomer) return null;
-    const matchedContact = selectedContactId
-      ? selectedCustomer.contacts.find((ct) => ct.id === selectedContactId) || null
-      : null;
-    return {
-      address: (selectedCustomer.address || "").trim(),
-      email: (matchedContact?.email || selectedCustomer.email || "").trim(),
-      phone: (matchedContact?.phone || selectedCustomer.phone || "").trim(),
-      taxId: (selectedCustomer.taxId || "").trim(),
-    };
-  }, [selectedCustomer, selectedContactId]);
+  const crmCustomerBaseline = useMemo(
+    () => buildCrmCustomerBaseline(selectedCustomer, selectedAddressId, selectedContactId),
+    [selectedCustomer, selectedAddressId, selectedContactId]
+  );
 
   const isCustomerInfoModifiedFromCrm = useMemo(() => {
     if (!crmCustomerBaseline) return false;
@@ -1299,6 +1249,12 @@ export function useFormalQuotationComposer({
     if (!selectedCustomerId) return null;
     return {
       companyId: selectedCustomerId,
+      addressId: selectedAddressId,
+      accountDisplayName:
+        customerFields.accountDisplayName ||
+        selectedCustomer?.displayName ||
+        selectedCustomer?.name ||
+        null,
       companyName: customerFields.companyName,
       contactName: customerFields.contactName || null,
       email: customerFields.email || null,
@@ -1307,7 +1263,7 @@ export function useFormalQuotationComposer({
       country: customerFields.country || null,
       taxId: customerFields.taxId || null,
     };
-  }, [selectedCustomerId, customerFields]);
+  }, [selectedCustomerId, selectedAddressId, selectedCustomer, customerFields]);
 
   // Document type switch also smartly toggles Packing List pricing visibility
   const handleChangeDocumentType = useCallback(
@@ -1333,9 +1289,12 @@ export function useFormalQuotationComposer({
     (customer: QuotationCustomerOptionDTO | null) => {
       if (!customer) {
         setSelectedCustomerId(null);
+        setSelectedAddressId(null);
         setSelectedContactId(null);
         setSelectedOpportunityId(null);
         setCustomerFields({
+          addressId: null,
+          accountDisplayName: null,
           companyName: "",
           contactName: "",
           email: "",
@@ -1344,11 +1303,10 @@ export function useFormalQuotationComposer({
           country: "",
           taxId: "",
         });
+        setShippingMark("");
         setUseCustomerPrices(false);
         setRows((prev) =>
-          prev.map((r) =>
-            r.itemType === "PRODUCT" ? { ...r, priceMode: "AUTO" } : r
-          )
+          prev.map((r) => (r.itemType === "PRODUCT" ? { ...r, priceMode: "AUTO" } : r))
         );
         setSavedQuotation(null);
         setSyncPricesResult(null);
@@ -1358,28 +1316,17 @@ export function useFormalQuotationComposer({
         return;
       }
 
-      const firstContact = customer.contacts[0] || null;
-      const displayName = customer.displayName || customer.name;
+      const init = buildInitialCustomerSelection(customer);
       setSelectedCustomerId(customer.id);
-      setSelectedContactId(firstContact?.id || null);
+      setSelectedAddressId(init.addressId);
+      setSelectedContactId(init.contactId);
       setSelectedOpportunityId(null);
-      setCustomerFields({
-        companyName: displayName,
-        contactName: firstContact?.name || displayName,
-        email: firstContact?.email || customer.email || "",
-        phone: firstContact?.phone || customer.phone || "",
-        address: customer.address || "",
-        country: customer.country || "",
-        taxId: customer.taxId || "",
-      });
-      if (customer.country && !shippedTo) {
-        setShippedTo(customer.country);
-      }
+      setCustomerFields(init.fields);
+      setShippedTo(init.shippedTo);
+      setShippingMark(init.shippingMark);
       setUseCustomerPrices(false);
       setRows((prev) =>
-        prev.map((r) =>
-          r.itemType === "PRODUCT" ? { ...r, priceMode: "AUTO" } : r
-        )
+        prev.map((r) => (r.itemType === "PRODUCT" ? { ...r, priceMode: "AUTO" } : r))
       );
       setSavedQuotation(null);
       setSyncPricesResult(null);
@@ -1387,7 +1334,26 @@ export function useFormalQuotationComposer({
       setHasUnsavedChanges(false);
       setSaveError(null);
     },
-    [shippedTo]
+    []
+  );
+
+  const handleSelectAddressId = useCallback(
+    (addressId: string | null) => {
+      setSelectedAddressId(addressId);
+      const cust = customers.find((c) => c.id === selectedCustomerId);
+      if (!cust) return;
+      const matched = addressId
+        ? cust.addresses.find((a) => a.id === addressId) || null
+        : null;
+      setCustomerFields((prev) => applyAddressSelection(cust, addressId, prev));
+      if (matched?.country) {
+        setShippedTo((prev) =>
+          !prev || prev === customerFields.country ? matched.country || prev : prev
+        );
+      }
+      markDirty();
+    },
+    [customers, selectedCustomerId, customerFields.country, markDirty]
   );
 
   const handleSelectContactId = useCallback(
@@ -1395,16 +1361,7 @@ export function useFormalQuotationComposer({
       setSelectedContactId(contactId);
       const cust = customers.find((c) => c.id === selectedCustomerId);
       if (!cust) return;
-      const displayName = cust.displayName || cust.name;
-      const matched = contactId
-        ? cust.contacts.find((ct) => ct.id === contactId) || null
-        : null;
-      setCustomerFields((prev) => ({
-        ...prev,
-        contactName: matched?.name || displayName,
-        email: matched?.email || cust.email || prev.email,
-        phone: matched?.phone || cust.phone || prev.phone,
-      }));
+      setCustomerFields((prev) => applyContactSelection(cust, contactId, prev));
       markDirty();
     },
     [customers, selectedCustomerId, markDirty]
@@ -1870,6 +1827,7 @@ export function useFormalQuotationComposer({
       },
       onSelectSalesOwnerId: handleSelectSalesOwnerId,
       onSelectCustomer: handleSelectCustomer,
+      onSelectAddressId: handleSelectAddressId,
       onRequestChangeCompany: requestSelectCustomer,
       onSelectContactId: handleSelectContactId,
       onResetCustomerFieldsToCrm: handleResetCustomerFieldsToCrm,
@@ -1886,6 +1844,9 @@ export function useFormalQuotationComposer({
         setShippingMark(val);
         markDirty();
       },
+      onSaveShippingMark: handleSaveShippingMark,
+      onSetDefaultShippingMark: handleSetDefaultShippingMark,
+      onDeleteShippingMark: handleDeleteShippingMark,
       onChangePaymentTerm: (val) => {
         setPaymentTerm(val);
         markDirty();
@@ -2117,9 +2078,13 @@ export function useFormalQuotationComposer({
       handleChangeDocumentType,
       handleSelectSalesOwnerId,
       handleSelectCustomer,
+      handleSelectAddressId,
       requestSelectCustomer,
       handleSelectContactId,
       handleResetCustomerFieldsToCrm,
+      handleSaveShippingMark,
+      handleSetDefaultShippingMark,
+      handleDeleteShippingMark,
       markDirty,
       fetchAutoNumber,
       documentType,
@@ -2227,6 +2192,9 @@ export function useFormalQuotationComposer({
         setSavedQuotation(res.quotation);
         setHasEditedDraft(false);
         setHasUnsavedChanges(false);
+        if (shippingMark.trim()) {
+          void refreshAccountShippingMarks(selectedCustomerId);
+        }
         onQuotationSaved?.(res.quotation);
         return true;
       } catch (err) {
@@ -2276,66 +2244,20 @@ export function useFormalQuotationComposer({
       bankAccount,
       importantNotes,
       layoutOptions,
+      refreshAccountShippingMarks,
       onQuotationSaved,
     ]
   );
 
   // Export current formal document rows to CSV
   const exportDocumentCsv = useCallback(() => {
-    const headers = [
-      "Document No",
-      "Document Type",
-      "Customer",
-      "No.",
-      "Product Descriptions",
-      "Thai-Description",
-      "HS.Code",
-      "#CTN",
-      "CTN-NW (KG)",
-      "CTN-GW (KG)",
-      "CBM",
-      "Units",
-      `Unit Price (${currency})`,
-      `Total (${currency})`,
-    ];
-    const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const csvRows = [headers.map(esc).join(",")];
-    computedRows.forEach((r, idx) => {
-      csvRows.push(
-        [
-          documentNumber,
-          documentType,
-          customerFields.companyName,
-          idx + 1,
-          r.productName,
-          r.thaiDescription,
-          r.hsCode,
-          r.cartons || "",
-          r.ctnNwTotal || "",
-          r.ctnGwTotal || "",
-          r.cbmTotal || "",
-          r.units || "",
-          r.unitPrice.toFixed(2),
-          r.lineTotal.toFixed(2),
-        ]
-          .map(esc)
-          .join(",")
-      );
+    downloadFormalQuotationCsv({
+      rows: computedRows,
+      currency,
+      documentNumber,
+      documentType,
+      companyName: customerFields.companyName,
     });
-    const blob = new Blob(["\uFEFF" + csvRows.join("\r\n")], {
-      type: "text/csv;charset=utf-8;",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.setAttribute(
-      "download",
-      `${sanitizeDocumentNumber(documentNumber || "SB_QUOTATION")}.csv`
-    );
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
   }, [computedRows, currency, documentNumber, documentType, customerFields.companyName]);
 
   const documentData: FormalDocumentData = useMemo(
@@ -2354,8 +2276,11 @@ export function useFormalQuotationComposer({
       customer: activeCustomerSnapshot,
       customerOptions: customers,
       isLoadingCustomers,
+      selectedAddressId,
+      addressOptions: selectedCustomer?.addresses || [],
       selectedContactId,
       contactOptions: selectedCustomer?.contacts || [],
+      shippingMarkOptions: selectedCustomer?.shippingMarks || [],
       isCustomerInfoModifiedFromCrm,
       currency,
       countryOfOrigin,
@@ -2397,6 +2322,7 @@ export function useFormalQuotationComposer({
       activeCustomerSnapshot,
       customers,
       isLoadingCustomers,
+      selectedAddressId,
       selectedContactId,
       selectedCustomer,
       isCustomerInfoModifiedFromCrm,
@@ -2466,10 +2392,13 @@ export function useFormalQuotationComposer({
       setPreparedBy(seed.preparedBy || preparedByDefault);
       setSelectedSalesOwnerId(seed.salesOwnerId || preparedByUserId || null);
       setSelectedCustomerId(seed.companyId || null);
+      setSelectedAddressId(seed.customerSnapshot.addressId || null);
       setSelectedContactId(seed.contactId || null);
       setSelectedOpportunityId(seed.opportunityId || null);
       setRequoteWarnings(seed.warnings || []);
       setCustomerFields({
+        addressId: seed.customerSnapshot.addressId || null,
+        accountDisplayName: seed.customerSnapshot.accountDisplayName || null,
         companyName: seed.customerSnapshot.companyName,
         contactName: seed.customerSnapshot.contactName,
         email: seed.customerSnapshot.email,
@@ -2510,52 +2439,7 @@ export function useFormalQuotationComposer({
         }
         return base;
       });
-      setRows(
-        seed.items.map((item, idx) => {
-          if (item.itemType === "FREE_KEY" || !item.productId) {
-            return {
-              rowKey: makeRowKey(`fk_${idx}`),
-              itemType: "FREE_KEY" as const,
-              freeKeyCategory: normalizeFreeKeyCategory(item.freeKeyCategory),
-              productId: null,
-              selectedVariantId: null,
-              customProductName: null,
-              customThaiDescription: null,
-              customHsCode: null,
-              customCartonDim: null,
-              cartons: item.quantity || 0,
-              directUnits: item.quantity > 0 ? 0 : item.units || 1,
-              manualNetWeightOverride: item.totalNetWeight ?? null,
-              manualWeightOverride: item.totalWeight ?? null,
-              manualCbmOverride: item.totalCBM ?? null,
-              priceMode: "MANUAL" as const,
-              manualUnitPrice: item.unitPrice,
-              freeKeyName: item.productNameSnapshot || "",
-              freeKeySubNote: item.thaiDescriptionSnapshot || "",
-            };
-          }
-          return {
-            rowKey: makeRowKey(`prod_${item.productId}_${idx}`),
-            itemType: "PRODUCT" as const,
-            freeKeyCategory: "CUSTOM" as const,
-            productId: item.productId,
-            selectedVariantId: item.variantId || null,
-            customProductName: null,
-            customThaiDescription: null,
-            customHsCode: null,
-            customCartonDim: null,
-            cartons: item.quantity || 0,
-            directUnits: item.quantity > 0 ? 0 : item.units || 0,
-            manualNetWeightOverride: null,
-            manualWeightOverride: null,
-            manualCbmOverride: null,
-            priceMode: item.isManualPrice ? ("MANUAL" as const) : ("AUTO" as const),
-            manualUnitPrice: item.isManualPrice ? item.unitPrice : null,
-            freeKeyName: "",
-            freeKeySubNote: "",
-          };
-        })
-      );
+      setRows(mapSeedItemsToComposerRows(seed.items, makeRowKey));
       setSavedQuotation(null);
       setSaveError(null);
       setSyncPricesResult(null);

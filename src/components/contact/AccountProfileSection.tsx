@@ -1,12 +1,15 @@
 "use client";
 
 import React, { useState } from "react";
-import { CompanyAddress, ContactType } from "@prisma/client";
+import { CompanyAddress, CompanyShippingMark, ContactType } from "@prisma/client";
 import {
+  Building2,
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  Loader2,
   MapPin,
+  Package,
   Plus,
   Star,
   Trash2,
@@ -63,6 +66,10 @@ export interface AccountProfileSectionProps {
   ) => void;
   onSetDefaultAddress: (addrId: string) => void;
   onDeleteAddress: (addrId: string, title?: string | null) => void;
+  shippingMarks?: CompanyShippingMark[];
+  onAddShippingMark?: (mark: string) => Promise<boolean>;
+  onSetDefaultShippingMark?: (markId: string) => void;
+  onDeleteShippingMark?: (markId: string, mark: string) => void;
   aiLivingProfile?: AccountAiLivingProfileSummary | null;
   legacyBusinessSummary?: string | null;
 }
@@ -101,12 +108,34 @@ export const AccountProfileSection = React.memo(function AccountProfileSection({
   onUpdateAddressField,
   onSetDefaultAddress,
   onDeleteAddress,
+  shippingMarks = [],
+  onAddShippingMark,
+  onSetDefaultShippingMark,
+  onDeleteShippingMark,
   aiLivingProfile,
   legacyBusinessSummary,
 }: AccountProfileSectionProps) {
   const [expandedAddressIds, setExpandedAddressIds] = useState<Set<string>>(
     () => new Set()
   );
+  const [isAddingShippingMark, setIsAddingShippingMark] = useState(false);
+  const [newShippingMarkValue, setNewShippingMarkValue] = useState("");
+  const [isSavingShippingMark, setIsSavingShippingMark] = useState(false);
+
+  const handleSaveNewShippingMark = async () => {
+    const trimmed = newShippingMarkValue.trim();
+    if (!trimmed || !onAddShippingMark || isSavingShippingMark) return;
+    setIsSavingShippingMark(true);
+    try {
+      const ok = await onAddShippingMark(trimmed);
+      if (ok) {
+        setNewShippingMarkValue("");
+        setIsAddingShippingMark(false);
+      }
+    } finally {
+      setIsSavingShippingMark(false);
+    }
+  };
 
   const toggleAddress = (id: string) => {
     setExpandedAddressIds((prev) => {
@@ -382,6 +411,24 @@ export const AccountProfileSection = React.memo(function AccountProfileSection({
               placeholder="Search address via Google Maps..."
             />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="sm:col-span-2 space-y-1">
+                <label className={`${FIELD_LABEL_CLASS} flex items-center gap-1`}>
+                  <Building2 className="w-3 h-3 text-slate-500" />
+                  <span>Company Name</span>
+                </label>
+                <input
+                  type="text"
+                  value={draftAddress.companyName ?? ""}
+                  onChange={(e) =>
+                    onDraftAddressChange({
+                      ...draftAddress,
+                      companyName: e.target.value,
+                    })
+                  }
+                  placeholder={name || "Legal / billing company name"}
+                  className={TONAL_INPUT_CLASS}
+                />
+              </div>
               <input
                 type="text"
                 value={draftAddress.title || ""}
@@ -502,12 +549,17 @@ export const AccountProfileSection = React.memo(function AccountProfileSection({
                         <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                       )}
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
                           <span className="text-[12.5px] font-medium text-slate-100 truncate">
-                            {addr.title || addr.type}
+                            {addr.companyName || addr.title || addr.type}
                           </span>
+                          {addr.companyName && addr.title && addr.title !== addr.companyName && (
+                            <span className="text-[11px] text-slate-400 truncate">
+                              · {addr.title}
+                            </span>
+                          )}
                           {addr.isDefault && (
-                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 text-[#C7F33C]">
+                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 text-[#C7F33C] shrink-0">
                               Default
                             </span>
                           )}
@@ -542,6 +594,25 @@ export const AccountProfileSection = React.memo(function AccountProfileSection({
                         placeholder="Search to replace address via Google Maps..."
                       />
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="sm:col-span-2 space-y-1">
+                          <label className={`${FIELD_LABEL_CLASS} flex items-center gap-1`}>
+                            <Building2 className="w-3 h-3 text-slate-500" />
+                            <span>Company Name</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={addr.companyName ?? ""}
+                            onChange={(e) =>
+                              onUpdateAddressField(
+                                addr.id,
+                                "companyName",
+                                e.target.value
+                              )
+                            }
+                            placeholder={name || "Legal / billing company name"}
+                            className={TONAL_INPUT_CLASS}
+                          />
+                        </div>
                         <input
                           type="text"
                           value={addr.title || ""}
@@ -687,6 +758,125 @@ export const AccountProfileSection = React.memo(function AccountProfileSection({
                 </div>
               );
             })}
+          </div>
+        )}
+      </section>
+
+      {/* Reusable Shipping Marks per Account */}
+      <section className="pt-3.5 border-t border-[#3A3B3C]/60 space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h3 className={`${SECTION_TITLE_CLASS} flex items-center gap-1.5`}>
+            <Package className="w-3 h-3 text-slate-500" />
+            <span>Shipping Marks</span>
+            {shippingMarks.length > 0 && (
+              <span className="text-slate-500 tabular-nums font-normal">
+                {shippingMarks.length}
+              </span>
+            )}
+          </h3>
+          {onAddShippingMark && !isAddingShippingMark && (
+            <button
+              type="button"
+              onClick={() => setIsAddingShippingMark(true)}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#C7F33C] hover:text-[#d7ff5b] transition-colors cursor-pointer"
+            >
+              <Plus className="w-3 h-3" />
+              Add Mark
+            </button>
+          )}
+        </div>
+
+        {isAddingShippingMark && onAddShippingMark && (
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={newShippingMarkValue}
+              onChange={(e) => setNewShippingMarkValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleSaveNewShippingMark();
+                } else if (e.key === "Escape") {
+                  setIsAddingShippingMark(false);
+                  setNewShippingMarkValue("");
+                }
+              }}
+              placeholder="e.g. SB-EXPORT / C/NO. 1-UP"
+              className={`${TONAL_INPUT_CLASS} flex-1`}
+              autoFocus
+            />
+            <button
+              type="button"
+              disabled={isSavingShippingMark || !newShippingMarkValue.trim()}
+              onClick={() => void handleSaveNewShippingMark()}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#C7F33C] text-black text-xs font-semibold hover:bg-[#d7ff5b] disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+            >
+              {isSavingShippingMark && <Loader2 className="w-3 h-3 animate-spin" />}
+              Save
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsAddingShippingMark(false);
+                setNewShippingMarkValue("");
+              }}
+              className="px-2 py-1.5 text-[11px] text-slate-400 hover:text-slate-100 cursor-pointer shrink-0"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
+        {shippingMarks.length === 0 && !isAddingShippingMark ? (
+          <p className="text-xs text-slate-500 py-1">
+            No shipping marks saved yet. Marks used in quotations are saved here automatically.
+          </p>
+        ) : (
+          <div className="divide-y divide-[#3A3B3C]/60">
+            {shippingMarks.map((item) => (
+              <div
+                key={item.id}
+                className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[12.5px] font-medium text-slate-100 break-words">
+                      {item.mark}
+                    </span>
+                    {item.isDefault && (
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 text-[#C7F33C] shrink-0">
+                        Default
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500 tabular-nums">
+                    Used {item.usageCount} {item.usageCount === 1 ? "time" : "times"}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {onSetDefaultShippingMark && !item.isDefault && (
+                    <button
+                      type="button"
+                      onClick={() => onSetDefaultShippingMark(item.id)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-[#C7F33C] hover:bg-[#3A3B3C] transition-colors cursor-pointer"
+                      title="Set as default shipping mark"
+                    >
+                      <Star className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  {onDeleteShippingMark && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteShippingMark(item.id, item.mark)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-[#3A3B3C] transition-colors cursor-pointer"
+                      title="Delete shipping mark"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </section>

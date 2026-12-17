@@ -387,9 +387,22 @@ export async function syncExportEntityToCrmAccount(
     else contactsExistingCount++;
   }
 
-  const totalContactsInAccount = await prisma.contact.count({
-    where: { companyId },
+  let totalContactsInAccount = await prisma.contact.count({
+    where: { companyId, isActive: true },
   });
+
+  if (totalContactsInAccount === 0) {
+    const syncRes = await syncSingleExportContactToCrmCompany(prisma, {
+      crmCompanyId: companyId,
+      fullName: entity.canonicalName,
+      email: allEmails[0] || null,
+      phone: allPhones[0] || null,
+      accountMode,
+      accountType,
+    });
+    if (syncRes.created) contactsSyncedCount++;
+    totalContactsInAccount = 1;
+  }
 
   // 3. Optional Pipeline Deal creation with FULL conversation + AI Overview handoff
   let opportunityId: string | null = null;

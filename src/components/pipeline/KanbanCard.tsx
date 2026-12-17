@@ -10,6 +10,7 @@ import { getOptimizedCloudinaryUrl } from "@/lib/utils";
 import { preload, useSWRConfig } from "swr";
 import { updateOpportunityHotNote } from "@/lib/actions/opportunity";
 import { fetchDealActivityLogs } from "@/lib/pipeline-drawer-fetchers";
+import { prefetchCachedDealOverview } from "@/lib/ai-agent/overview-client-cache";
 import { formatBangkokDueDateShort } from "@/lib/business-days";
 
 function formatShortDueDate(dateVal: Date | string): string {
@@ -284,8 +285,13 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
       ).catch((error: unknown) => {
         console.error('Failed to prefetch opportunity activity logs', error);
       });
+      if (aiEnabled || hasPendingAiPlan) {
+        prefetchCachedDealOverview(deal.id, 'activity', (res) => {
+          void globalMutate(['deal-ai-overview', deal.id, 'activity'], res, false);
+        });
+      }
     }, HOVER_PREFETCH_DELAY_MS);
-  }, [canView, deal.id, onPanelIntent]);
+  }, [aiEnabled, canView, deal.id, globalMutate, hasPendingAiPlan, onPanelIntent]);
 
   const handlePrefetchLeave = useCallback(() => {
     if (hoverPrefetchTimerRef.current) {

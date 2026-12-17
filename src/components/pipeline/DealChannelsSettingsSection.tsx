@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import Image from "next/image";
 import useSWR, { useSWRConfig } from "swr";
-import { Check, Loader2, Plus, Unlink } from "lucide-react";
+import { ArrowRight, Check, Loader2, Plus, Unlink } from "lucide-react";
 import {
   connectAccountLineGroupAction,
   connectAccountWhatsAppAction,
@@ -17,7 +17,9 @@ import {
 import {
   accountChatInboxKey,
   dealChannelSummaryKey,
+  normalizeWhatsAppInputE164,
   type AccountChatInboxResponse,
+  type AccountPhoneCandidateDTO,
 } from "@/lib/inbox/account-inbox-core";
 import type {
   AccountGmailHistoryResponse,
@@ -34,9 +36,6 @@ export interface DealChannelsSettingsSectionProps {
   onNavigateToAccount?: () => void;
 }
 
-const INPUT_CLASS =
-  "w-full bg-[#2C2E30] border border-[#3A3B3C]/80 rounded-lg px-2.5 py-1.5 text-[13px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#C7F33C] transition-colors";
-
 function buildAuthHref(slot: GmailMailboxSlot): string {
   return `/api/plan/gmail/auth?slot=${slot}&returnTo=${encodeURIComponent("/pipeline")}`;
 }
@@ -51,10 +50,7 @@ export const DealChannelsSettingsSection = React.memo(function DealChannelsSetti
   const { mutate: globalMutate } = useSWRConfig();
   const { toast } = useDialog();
 
-  const [showAddWa, setShowAddWa] = useState(false);
-  const [waPhone, setWaPhone] = useState("");
-  const [waLabel, setWaLabel] = useState("");
-  const [isAddingWa, setIsAddingWa] = useState(false);
+  const [connectingPhone, setConnectingPhone] = useState<string | null>(null);
 
   const [showAddLine, setShowAddLine] = useState(false);
   const [selectedLineId, setSelectedLineId] = useState("");
@@ -106,29 +102,33 @@ export const DealChannelsSettingsSection = React.memo(function DealChannelsSetti
     );
   };
 
-  const handleConnectWa = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!waPhone.trim() || isAddingWa) return;
-    setIsAddingWa(true);
+  const handleConnectAccountPhone = async (candidate: AccountPhoneCandidateDTO) => {
+    if (!companyId || connectingPhone) return;
+    setConnectingPhone(candidate.phoneE164);
     try {
       const res = await connectAccountWhatsAppAction({
         companyId,
         dealId,
-        phone: waPhone.trim(),
-        displayName: waLabel.trim() || accountName,
+        phone: candidate.phoneE164,
+        displayName: candidate.label || accountName,
       });
       if (!res.success) {
-        toast({ title: "Cannot connect WhatsApp", description: res.error || "Failed", type: "error" });
+        toast({
+          title: "Cannot connect WhatsApp",
+          description: res.error || "Failed",
+          type: "error",
+        });
         return;
       }
-      setWaPhone("");
-      setWaLabel("");
-      setShowAddWa(false);
       await mutateWa();
       syncAllChannelCaches();
-      toast({ title: "WhatsApp connected", description: "WhatsApp tab is now active.", type: "success" });
+      toast({
+        title: "WhatsApp connected",
+        description: `${candidate.label} (${candidate.phoneE164}) is now active.`,
+        type: "success",
+      });
     } finally {
-      setIsAddingWa(false);
+      setConnectingPhone(null);
     }
   };
 
@@ -143,32 +143,52 @@ export const DealChannelsSettingsSection = React.memo(function DealChannelsSetti
         dealId,
       });
       if (!res.success) {
-        toast({ title: "Cannot connect LINE group", description: res.error || "Failed", type: "error" });
+        toast({
+          title: "Cannot connect LINE group",
+          description: res.error || "Failed",
+          type: "error",
+        });
         return;
       }
       setSelectedLineId("");
       setShowAddLine(false);
       await mutateLine();
       syncAllChannelCaches();
-      toast({ title: "LINE group connected", description: "Read-only LINE tab is now active.", type: "success" });
+      toast({
+        title: "LINE group connected",
+        description: "Read-only LINE tab is now active.",
+        type: "success",
+      });
     } finally {
       setIsAddingLine(false);
     }
   };
 
-  const handleDisconnectThread = async (threadId: string, label: string, kind: "wa" | "line") => {
+  const handleDisconnectThread = async (
+    threadId: string,
+    label: string,
+    kind: "wa" | "line"
+  ) => {
     if (disconnectingId) return;
     setDisconnectingId(threadId);
     try {
       const res = await disconnectAccountChatThreadAction({ threadId, companyId, dealId });
       if (!res.success) {
-        toast({ title: "Disconnect failed", description: res.error || "Failed", type: "error" });
+        toast({
+          title: "Disconnect failed",
+          description: res.error || "Failed",
+          type: "error",
+        });
         return;
       }
       if (kind === "wa") await mutateWa();
       else await mutateLine();
       syncAllChannelCaches();
-      toast({ title: "Channel disconnected", description: `${label} disconnected.`, type: "info" });
+      toast({
+        title: "Channel disconnected",
+        description: `${label} disconnected.`,
+        type: "info",
+      });
     } finally {
       setDisconnectingId(null);
     }
@@ -180,7 +200,11 @@ export const DealChannelsSettingsSection = React.memo(function DealChannelsSetti
     try {
       const res = await disconnectAccountGmailMailboxAction(slot);
       if (!res.success) {
-        toast({ title: "Failed to disconnect", description: res.error || "Error", type: "error" });
+        toast({
+          title: "Failed to disconnect",
+          description: res.error || "Error",
+          type: "error",
+        });
         return;
       }
       await mutateGmail();
@@ -192,7 +216,13 @@ export const DealChannelsSettingsSection = React.memo(function DealChannelsSetti
   };
 
   const waThreads = waRes?.data?.threads ?? [];
-  const suggestedPhones = waRes?.data?.suggestedPhones ?? [];
+  const accountPhones = waRes?.data?.accountPhones ?? [];
+  const accountPhoneSet = new Set(accountPhones.map((p) => p.phoneE164));
+  const legacyWaThreads = waThreads.filter((t) => {
+    const norm = normalizeWhatsAppInputE164(t.phoneE164 || t.externalThreadId);
+    return !norm || !accountPhoneSet.has(norm);
+  });
+
   const lineThreads = lineRes?.data?.threads ?? [];
   const lineOptions = (lineRes?.data?.availableLineGroups ?? []).map((g) => ({
     value: g.id,
@@ -203,7 +233,7 @@ export const DealChannelsSettingsSection = React.memo(function DealChannelsSetti
 
   return (
     <div className="space-y-4">
-      {/* 1. Gmail Section */}
+      {/* 1. Gmail Section (Account-only customer emails) */}
       <section className="space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
@@ -216,14 +246,14 @@ export const DealChannelsSettingsSection = React.memo(function DealChannelsSetti
               onClick={onNavigateToAccount}
               className="text-[11px] font-medium text-[#C7F33C] hover:underline cursor-pointer"
             >
-              Edit customer emails
+              Manage in Account
             </button>
           )}
         </div>
 
         {!companyId ? (
           <p className="text-xs text-slate-400">
-            Link an Account to this card to match Gmail threads automatically.
+            Link an Account to this card to match Gmail threads from Account emails.
           </p>
         ) : loadingGmail && !gmailRes ? (
           <div className="h-8 rounded-lg bg-[#2C2E30] animate-pulse" />
@@ -249,7 +279,9 @@ export const DealChannelsSettingsSection = React.memo(function DealChannelsSetti
                             : "Secondary Mailbox (salesexport@)"}
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        {slot === "primary" ? "Shared with Radar & CRM" : "Additional CRM mailbox"}
+                        {slot === "primary"
+                          ? "Shared with Radar & CRM"
+                          : "Additional CRM mailbox"}
                       </p>
                     </div>
                   </div>
@@ -274,16 +306,29 @@ export const DealChannelsSettingsSection = React.memo(function DealChannelsSetti
                 </div>
               );
             })}
-            <p className="pt-2 text-[11px] text-slate-400">
-              {matchedEmails.length > 0
-                ? `Matching: ${matchedEmails.slice(0, 3).join(", ")}${matchedEmails.length > 3 ? ` +${matchedEmails.length - 3}` : ""}`
-                : "No customer email on Account yet — add one to enable the Gmail tab."}
-            </p>
+
+            <div className="pt-2 flex items-center justify-between gap-2">
+              <p className="text-[11px] text-slate-400 min-w-0 truncate">
+                {matchedEmails.length > 0
+                  ? `From Account: ${matchedEmails.slice(0, 3).join(", ")}${matchedEmails.length > 3 ? ` +${matchedEmails.length - 3}` : ""}`
+                  : "No email saved on Account tab yet."}
+              </p>
+              {matchedEmails.length === 0 && onNavigateToAccount && (
+                <button
+                  type="button"
+                  onClick={onNavigateToAccount}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#C7F33C] hover:underline shrink-0 cursor-pointer"
+                >
+                  <span>Add email</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              )}
+            </div>
           </div>
         )}
       </section>
 
-      {/* 2. WhatsApp Section */}
+      {/* 2. WhatsApp Section (Strictly synced from Account tab phones — 1-click Connect/Disconnect) */}
       <section className="pt-3.5 border-t border-[#3A3B3C]/60 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
@@ -293,79 +338,126 @@ export const DealChannelsSettingsSection = React.memo(function DealChannelsSetti
               <span className="text-slate-500 font-normal tabular-nums">{waThreads.length}</span>
             )}
           </h3>
-          <button
-            type="button"
-            onClick={() => setShowAddWa((v) => !v)}
-            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#C7F33C] hover:underline cursor-pointer"
-          >
-            <Plus className="w-3 h-3" />
-            <span>{showAddWa ? "Cancel" : "Connect"}</span>
-          </button>
+          {onNavigateToAccount && (
+            <button
+              type="button"
+              onClick={onNavigateToAccount}
+              className="text-[11px] font-medium text-[#C7F33C] hover:underline cursor-pointer"
+            >
+              Manage in Account
+            </button>
+          )}
         </div>
 
-        {showAddWa && (
-          <form onSubmit={handleConnectWa} className="space-y-2 pb-2 border-b border-[#3A3B3C]/60">
-            <input
-              type="text"
-              value={waPhone}
-              onChange={(e) => setWaPhone(e.target.value)}
-              placeholder="Customer WhatsApp (e.g. +66812345678)"
-              className={INPUT_CLASS}
-            />
-            <input
-              type="text"
-              value={waLabel}
-              onChange={(e) => setWaLabel(e.target.value)}
-              placeholder={`Contact name (default: ${accountName})`}
-              className={INPUT_CLASS}
-            />
-            {suggestedPhones.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] text-slate-400">Suggested:</span>
-                {suggestedPhones.map((ph) => (
-                  <button
-                    key={ph}
-                    type="button"
-                    onClick={() => setWaPhone(ph)}
-                    className="px-2 py-0.5 rounded-full border border-[#4E4F50] hover:bg-[#3A3B3C] text-[11px] font-mono text-slate-200 cursor-pointer"
-                  >
-                    {ph}
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="flex justify-end">
+        {!companyId ? (
+          <p className="text-xs text-slate-400">
+            Link an Account to this card to connect WhatsApp from Account phone numbers.
+          </p>
+        ) : loadingWa && !waRes ? (
+          <div className="h-8 rounded-lg bg-[#2C2E30] animate-pulse" />
+        ) : accountPhones.length === 0 && legacyWaThreads.length === 0 ? (
+          <div className="flex items-center justify-between gap-2 py-1">
+            <p className="text-xs text-slate-400">
+              No phone saved on Account tab yet.
+            </p>
+            {onNavigateToAccount && (
               <button
-                type="submit"
-                disabled={isAddingWa || !waPhone.trim()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#C7F33C] hover:bg-[#b5dc35] text-black text-xs font-semibold cursor-pointer disabled:opacity-40"
+                type="button"
+                onClick={onNavigateToAccount}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 hover:bg-[#C7F33C]/20 text-[11px] font-medium text-[#C7F33C] transition-colors shrink-0 cursor-pointer"
               >
-                {isAddingWa ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
-                <span>Connect WhatsApp</span>
+                <span>Add in Account</span>
+                <ArrowRight className="w-3 h-3" />
               </button>
-            </div>
-          </form>
-        )}
-
-        {loadingWa && !waRes ? (
-          <div className="h-7 rounded-lg bg-[#2C2E30] animate-pulse" />
-        ) : waThreads.length === 0 ? (
-          <p className="text-xs text-slate-500">No WhatsApp number connected to this Account.</p>
+            )}
+          </div>
         ) : (
           <div className="divide-y divide-[#3A3B3C]/60">
-            {waThreads.map((t) => (
-              <div key={t.id} className="py-2 first:pt-0 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="text-xs font-medium text-slate-100 truncate">{t.displayName}</p>
-                  {t.phoneE164 && (
-                    <p className="text-[11px] font-mono text-slate-400">{t.phoneE164}</p>
+            {accountPhones.map((item) => {
+              const isBusyConnecting = connectingPhone === item.phoneE164;
+              const isBusyDisconnecting = Boolean(
+                item.threadId && disconnectingId === item.threadId
+              );
+              return (
+                <div
+                  key={item.phoneE164}
+                  className="py-2 first:pt-0 flex items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        item.connected ? "bg-emerald-400" : "bg-slate-600"
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-slate-100 truncate">
+                        {item.label}
+                        <span className="ml-1.5 text-[10px] font-normal text-slate-500">
+                          {item.source === "CONTACT" ? "People" : "Account"}
+                        </span>
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-400">{item.phoneE164}</p>
+                    </div>
+                  </div>
+                  {item.connected && item.threadId ? (
+                    <button
+                      type="button"
+                      disabled={isBusyDisconnecting}
+                      onClick={() =>
+                        void handleDisconnectThread(item.threadId!, item.label, "wa")
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[#4E4F50] hover:border-rose-500/40 hover:text-rose-300 text-[11px] text-slate-300 transition-colors cursor-pointer shrink-0 disabled:opacity-40"
+                    >
+                      {isBusyDisconnecting ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Unlink className="w-3 h-3" />
+                      )}
+                      <span>Disconnect</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={Boolean(connectingPhone)}
+                      onClick={() => void handleConnectAccountPhone(item)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 hover:bg-[#C7F33C]/20 text-[11px] font-medium text-[#C7F33C] transition-colors cursor-pointer shrink-0 disabled:opacity-40"
+                    >
+                      {isBusyConnecting ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Check className="w-3 h-3" />
+                      )}
+                      <span>{isBusyConnecting ? "Connecting..." : "Connect"}</span>
+                    </button>
                   )}
+                </div>
+              );
+            })}
+
+            {legacyWaThreads.map((t) => (
+              <div
+                key={t.id}
+                className="py-2 flex items-center justify-between gap-2"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-slate-100 truncate">
+                      {t.displayName}
+                      <span className="ml-1.5 text-[10px] font-normal text-amber-400">
+                        Not in Account
+                      </span>
+                    </p>
+                    {t.phoneE164 && (
+                      <p className="text-[11px] font-mono text-slate-400">{t.phoneE164}</p>
+                    )}
+                  </div>
                 </div>
                 <button
                   type="button"
                   disabled={disconnectingId === t.id}
                   onClick={() => void handleDisconnectThread(t.id, t.displayName, "wa")}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[#4E4F50] hover:border-rose-500/40 hover:text-rose-300 text-[11px] text-slate-300 cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[#4E4F50] hover:border-rose-500/40 hover:text-rose-300 text-[11px] text-slate-300 transition-colors cursor-pointer shrink-0 disabled:opacity-40"
                 >
                   <Unlink className="w-3 h-3" />
                   <span>Disconnect</span>
@@ -400,7 +492,10 @@ export const DealChannelsSettingsSection = React.memo(function DealChannelsSetti
           <form onSubmit={handleConnectLine} className="space-y-2 pb-2 border-b border-[#3A3B3C]/60">
             {lineOptions.length === 0 ? (
               <p className="text-xs text-slate-400 leading-relaxed">
-                Invite <span className="font-mono text-slate-200">{lineRes?.data?.botBasicId || "@694nilze"}</span>{" "}
+                Invite{" "}
+                <span className="font-mono text-slate-200">
+                  {lineRes?.data?.botBasicId || "@694nilze"}
+                </span>{" "}
                 to the customer LINE group first, then reopen to link it here.
               </p>
             ) : (
@@ -418,7 +513,11 @@ export const DealChannelsSettingsSection = React.memo(function DealChannelsSetti
                     disabled={isAddingLine || !selectedLineId}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#C7F33C] hover:bg-[#b5dc35] text-black text-xs font-semibold cursor-pointer disabled:opacity-40"
                   >
-                    {isAddingLine ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+                    {isAddingLine ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Check className="w-3 h-3" />
+                    )}
                     <span>Connect Group</span>
                   </button>
                 </div>

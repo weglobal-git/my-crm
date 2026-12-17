@@ -60,10 +60,11 @@ export async function fetchDealActivityLogs(
 
 export async function fetchDealAiOverview(
   dealId: string,
-  options?: { forceRefresh?: boolean; scope?: AiOverviewScope }
-): Promise<{ success: boolean; data?: DealAiOverviewDTO | null; error?: string }> {
+  options?: { forceRefresh?: boolean; cacheOnly?: boolean; scope?: AiOverviewScope }
+): Promise<{ success: boolean; data?: DealAiOverviewDTO | null; cacheHit?: boolean; error?: string }> {
   const params = new URLSearchParams({ dealId });
   if (options?.forceRefresh) params.set("forceRefresh", "1");
+  if (options?.cacheOnly) params.set("cacheOnly", "1");
   if (options?.scope && options.scope !== "activity") {
     params.set("scope", options.scope);
   }
@@ -71,6 +72,7 @@ export async function fetchDealAiOverview(
     return await fetchDrawerJson<{
       success: boolean;
       data?: DealAiOverviewDTO | null;
+      cacheHit?: boolean;
       error?: string;
     }>(`/api/pipeline/drawer/ai-overview?${params.toString()}`);
   } catch (err) {

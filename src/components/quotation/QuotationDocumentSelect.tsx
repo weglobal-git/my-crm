@@ -9,6 +9,8 @@ export interface DocumentSelectOption {
   value: string;
   label: string;
   sublabel?: string;
+  badge?: string;
+  searchKeywords?: string[];
 }
 
 interface QuotationDocumentSelectProps {
@@ -25,6 +27,7 @@ interface QuotationDocumentSelectProps {
   searchable?: boolean;
   searchPlaceholder?: string;
   emptyText?: string;
+  openTriggerTick?: number;
   renderTriggerLabel?: (selected: DocumentSelectOption | undefined) => React.ReactNode;
 }
 
@@ -47,9 +50,17 @@ export function QuotationDocumentSelect({
   searchable = false,
   searchPlaceholder = "Search...",
   emptyText = "No matching options",
+  openTriggerTick = 0,
   renderTriggerLabel,
 }: QuotationDocumentSelectProps) {
   const [open, setOpen] = useState(false);
+  const [prevOpenTriggerTick, setPrevOpenTriggerTick] = useState(openTriggerTick);
+  if (openTriggerTick !== prevOpenTriggerTick) {
+    setPrevOpenTriggerTick(openTriggerTick);
+    if (openTriggerTick > 0) {
+      setOpen(true);
+    }
+  }
   const [query, setQuery] = useState("");
   const [pos, setPos] = useState({ left: 0, top: 0, width: minMenuWidth });
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -60,7 +71,7 @@ export function QuotationDocumentSelect({
     if (!searchable || !query.trim()) return options;
     return filterAndRankBySmartSearch(options, query, (opt) => ({
       primary: [opt.label],
-      secondary: [opt.sublabel],
+      secondary: [opt.sublabel, ...(opt.searchKeywords || [])],
     }));
   }, [options, query, searchable]);
 
@@ -194,7 +205,14 @@ export function QuotationDocumentSelect({
                       }`}
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="truncate">{opt.label}</div>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="truncate">{opt.label}</span>
+                          {opt.badge && (
+                            <span className="text-[9.5px] font-semibold px-1.5 py-[1px] rounded-full bg-[#C7F33C]/15 border border-[#C7F33C]/30 text-[#C7F33C] shrink-0">
+                              {opt.badge}
+                            </span>
+                          )}
+                        </div>
                         {opt.sublabel && (
                           <div className="text-[10px] text-slate-400 truncate mt-0.5">
                             {opt.sublabel}

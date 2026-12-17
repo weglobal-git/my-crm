@@ -522,6 +522,7 @@ export function ContactView({
         logs: [],
       },
       addresses: [],
+      shippingMarks: [],
       contacts: (acc.contacts || []).map((c) => ({
         id: c.id,
         name: c.name,

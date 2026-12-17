@@ -5,6 +5,7 @@ import type { OpportunityWithRelations } from "./KanbanCard";
 import type { SubBarTab } from "./EditDealSubBar";
 import type { AiAdvisorLaunchRequest } from "./DealAiAdvisorDrawer";
 import { DealAiOverviewCard } from "./DealAiOverviewCard";
+import { AiOverviewEmptyCtaBar } from "@/components/ui/AiOverviewShell";
 import {
   AccountGmailInboxView,
   type GmailHelpMeReplyContext,
@@ -152,6 +153,8 @@ export interface DealInboxTabProps {
   onSubBarTabChange: (tabId: string) => void;
   aiOverview?: DealAiOverviewDTO | null;
   isLoadingAiOverview?: boolean;
+  channelSummary?: DealChannelSummaryDTO | null;
+  onOpenChannelSettings?: () => void;
   canDecideAiPlan?: boolean;
   advisorTurnCount?: number;
   onOpenAdvisor?: (req: Omit<AiAdvisorLaunchRequest, "id">) => void;
@@ -178,6 +181,8 @@ export const DealInboxTab = React.memo(function DealInboxTab({
   onSubBarTabChange,
   aiOverview = null,
   isLoadingAiOverview = false,
+  channelSummary = null,
+  onOpenChannelSettings,
   canDecideAiPlan = false,
   advisorTurnCount = 0,
   onOpenAdvisor,
@@ -193,26 +198,51 @@ export const DealInboxTab = React.memo(function DealInboxTab({
   const accountName =
     deal.company?.displayName || deal.company?.name || deal.topic;
 
-  const scopedOverviewNode =
-    (aiOverview || isLoadingAiOverview) && onRefreshAiOverview && onOverviewUpdated ? (
-      <DealAiOverviewCard
-        dealId={deal.id}
-        companyId={companyId}
-        companyName={accountName}
-        scope={channel}
-        overview={aiOverview}
-        isLoading={isLoadingAiOverview}
-        canDecide={canDecideAiPlan}
-        hasPendingAiPlan={Boolean(deal.hasPendingAiPlan)}
-        advisorTurnCount={advisorTurnCount}
-        onOpenAdvisor={(req) => onOpenAdvisor?.(req)}
-        onMarkHandled={onMarkAiHandled}
-        onRefreshOverview={onRefreshAiOverview}
-        onOverviewUpdated={onOverviewUpdated}
-        onSelectSource={onSelectSource}
-        toast={toast}
+  const channelState =
+    channel === "gmail"
+      ? channelSummary?.gmail
+      : channel === "whatsapp"
+      ? channelSummary?.whatsapp
+      : channelSummary?.line;
+  const isChannelReadyForAi = Boolean(channelState?.connected && channelState?.hasMessages);
+  const channelTitle =
+    channel === "gmail" ? "Gmail" : channel === "whatsapp" ? "WhatsApp" : "LINE";
+
+  const channelSetupCta = (() => {
+    if (!channelState) return null;
+    const notConnected = !channelState.connected;
+    const btnLabel = notConnected ? `Connect ${channelTitle}` : "Manage Channels";
+    return (
+      <AiOverviewEmptyCtaBar
+        scopeBadge={channelTitle}
+        ctaLabel={onOpenChannelSettings ? btnLabel : undefined}
+        onCtaClick={onOpenChannelSettings}
       />
-    ) : null;
+    );
+  })();
+
+  const scopedOverviewNode =
+    !isChannelReadyForAi && channelSummary
+      ? channelSetupCta
+      : (aiOverview || isLoadingAiOverview) && onRefreshAiOverview && onOverviewUpdated ? (
+          <DealAiOverviewCard
+            dealId={deal.id}
+            companyId={companyId}
+            companyName={accountName}
+            scope={channel}
+            overview={aiOverview}
+            isLoading={isLoadingAiOverview}
+            canDecide={canDecideAiPlan}
+            hasPendingAiPlan={Boolean(deal.hasPendingAiPlan)}
+            advisorTurnCount={advisorTurnCount}
+            onOpenAdvisor={(req) => onOpenAdvisor?.(req)}
+            onMarkHandled={onMarkAiHandled}
+            onRefreshOverview={onRefreshAiOverview}
+            onOverviewUpdated={onOverviewUpdated}
+            onSelectSource={onSelectSource}
+            toast={toast}
+          />
+        ) : null;
 
   if (channel === "gmail") {
     return (

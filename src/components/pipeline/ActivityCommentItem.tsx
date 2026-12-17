@@ -178,6 +178,7 @@ export interface ActivityCommentProps {
   onDeleteQuestion?: (questionId: string) => Promise<void> | void;
   canUseManagerCall?: boolean;
   activeDealDueDate?: Date | string | null;
+  isLatest?: boolean;
   isLatestDueDateLog?: boolean;
   postponedCount?: number;
   bubbleBadge?: CommentBubbleScoreBadge;
@@ -199,6 +200,7 @@ function ActivityCommentImpl({
   onDeleteQuestion,
   canUseManagerCall = false,
   activeDealDueDate,
+  isLatest = false,
   isLatestDueDateLog = true,
   postponedCount = 0,
   bubbleBadge,
@@ -564,7 +566,11 @@ function ActivityCommentImpl({
         <div className="flex flex-col flex-1 group/comment">
           {/* Main Comment Bubble */}
           <div className="flex items-center gap-2">
-            <div className="bg-[#3A3B3C] rounded-2xl p-3 inline-block self-start relative w-full max-w-[85%] sm:max-w-md">
+            <div
+              className={`bg-[#3A3B3C] rounded-2xl p-3 inline-block self-start relative w-full max-w-[85%] sm:max-w-md ${
+                isLatest ? 'border border-[#C7F33C]/80' : ''
+              }`}
+            >
               <div className="flex items-center gap-2 mb-1 flex-wrap">
                 <span className="text-xs font-bold text-slate-100">{log.user?.name || 'Unknown User'}</span>
                 {!isDueDateLog &&

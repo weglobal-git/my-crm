@@ -1,15 +1,13 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import useSWR, { preload } from "swr";
+import useSWR, { preload, useSWRConfig } from "swr";
 import {
   Building2,
   ExternalLink,
   Loader2,
-  Mail,
   Menu,
-  MessageSquare,
   Rocket,
   Search,
   X,
@@ -40,7 +38,20 @@ import {
 } from "./TrackingActivityTab";
 import { TrackingGmailHistoryTab } from "./TrackingGmailHistoryTab";
 import { TrackingIntelTab } from "./TrackingIntelTab";
+import {
+  TrackingDrawerDesktopRail,
+  TrackingDrawerMobileTabBar,
+  type TrackingDrawerTabId as DrawerTabId,
+} from "./TrackingDrawerTabRail";
 import { TrackingCardActionsDrawer } from "./TrackingCardActionsDrawer";
+import {
+  TrackingAiAdvisorDrawer,
+  type TrackingAdvisorLaunchPayload,
+  type TrackingAdvisorLaunchRequest,
+  type TrackingAdvisorTurn,
+} from "./TrackingAiAdvisorDrawer";
+import type { TrackingAiOverviewDto } from "@/lib/plan/core/tracking-ai-overview";
+import type { AiOverviewShellSourceKind } from "@/components/ui/AiOverviewShell";
 import {
   PromoteToPipelineDrawer,
   type PromoteToPipelinePayload,
@@ -78,18 +89,6 @@ interface TrackingEntityDrawerProps {
   onActivityCreated: () => Promise<void>;
 }
 
-type DrawerTabId = "activity" | "gmail" | "intel";
-
-const RAIL_TABS: Array<{
-  id: DrawerTabId;
-  label: string;
-  icon: React.ElementType;
-}> = [
-  { id: "activity", label: "Activity", icon: MessageSquare },
-  { id: "gmail", label: "Gmail History", icon: Mail },
-  { id: "intel", label: "Company Info", icon: Building2 },
-];
-
 /**
  * Progress Tracking Drawer following /pipeline EditDealPanel.tsx:
  * - md:w-[600px] floating right panel (md:inset-y-4 md:right-4 rounded-2xl)
@@ -124,11 +123,49 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
       setActiveTab(initialTab);
     }
   }, [isOpen, initialTab, card?.id]);
+  const { mutate: globalMutate } = useSWRConfig();
   const [isSearchingActivity, setIsSearchingActivity] = useState(false);
   const [activitySearchQuery, setActivitySearchQuery] = useState("");
   const [isActionsOpen, setIsActionsOpen] = useState(false);
   const [isPromoteDrawerOpen, setIsPromoteDrawerOpen] = useState(false);
   const [isPromoting, setIsPromoting] = useState(false);
+
+  // Shared slide-in AI Mode state (mirrors /pipeline EditDealPanel)
+  const [isAdvisorOpen, setIsAdvisorOpen] = useState(false);
+  const [hasOpenedAdvisor, setHasOpenedAdvisor] = useState(false);
+  const [advisorTurns, setAdvisorTurns] = useState<TrackingAdvisorTurn[]>([]);
+  const [advisorLaunchRequest, setAdvisorLaunchRequest] =
+    useState<TrackingAdvisorLaunchRequest | null>(null);
+  const [activeOverview, setActiveOverview] = useState<TrackingAiOverviewDto | null>(null);
+  const [pendingComposerDraft, setPendingComposerDraft] = useState<{
+    id: number;
+    to?: string;
+    subject: string;
+    body: string;
+  } | null>(null);
+  const advisorLaunchSeqRef = useRef(0);
+
+  const entityId = card?.id ?? null;
+  const [prevEntityId, setPrevEntityId] = useState<string | null>(entityId);
+  if (entityId !== prevEntityId) {
+    setPrevEntityId(entityId);
+    setIsAdvisorOpen(false);
+    setAdvisorTurns([]);
+    setAdvisorLaunchRequest(null);
+    setActiveOverview(null);
+    setPendingComposerDraft(null);
+  }
+
+  const handleOpenAdvisor = useCallback((req: TrackingAdvisorLaunchPayload) => {
+    advisorLaunchSeqRef.current += 1;
+    setHasOpenedAdvisor(true);
+    setIsAdvisorOpen(true);
+    setAdvisorLaunchRequest({ ...req, id: advisorLaunchSeqRef.current });
+  }, []);
+
+  const handleSelectOverviewSource = useCallback((src: AiOverviewShellSourceKind) => {
+    if (src === "EMAIL") setActiveTab("gmail");
+  }, []);
 
   const { dragOffset, isDragging, isDismissed, swipeHandlers } =
     useSwipeToClose({
@@ -147,6 +184,7 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
         setMounted(false);
         setIsActionsOpen(false);
         setIsPromoteDrawerOpen(false);
+        setIsAdvisorOpen(false);
       }, 300);
       return () => clearTimeout(timer);
     }
@@ -155,15 +193,18 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isActionsOpen && !isPromoteDrawerOpen) {
+      if (
+        e.key === "Escape" &&
+        !isActionsOpen &&
+        !isPromoteDrawerOpen &&
+        !isAdvisorOpen
+      ) {
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, isActionsOpen, isPromoteDrawerOpen, onClose]);
-
-  const entityId = card?.id ?? null;
+  }, [isOpen, isActionsOpen, isPromoteDrawerOpen, isAdvisorOpen, onClose]);
 
   const {
     data: swrActivities,
@@ -254,6 +295,8 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
       throw new Error(data.error || "Unable to send Gmail");
     }
     void mutateActivities();
+    const gKey = gmailHistoryKey(entityId);
+    if (gKey) void globalMutate(gKey);
     void onActivityCreated();
   };
 
@@ -324,57 +367,18 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
             : "opacity-0 translate-y-4 md:translate-y-0 md:translate-x-8 scale-[0.97] pointer-events-none"
         }`}
       >
-        <div className="flex flex-col w-full h-full rounded-none md:rounded-2xl overflow-hidden border-0 md:border border-[#3A3B3C] bg-[#252728]">
+        <div
+          id="tracking-panel-slide-host"
+          className="relative flex flex-col w-full h-full rounded-none md:rounded-2xl overflow-hidden border-0 md:border border-[#3A3B3C] bg-[#252728]"
+        >
           <div className="flex flex-col md:flex-row w-full flex-1 min-h-0 overflow-hidden">
             {/* Desktop Left Tab Rail */}
-            <div className="hidden md:flex w-16 bg-[#252728] border-r border-[#1C1C1D] flex-col items-center py-3 gap-3 z-10 shrink-0">
-              {RAIL_TABS.map((tab) => {
-                const Icon = tab.icon;
-                const isActive = activeTab === tab.id;
-                const isGmailTab = tab.id === "gmail";
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setActiveTab(tab.id)}
-                    onMouseEnter={() => preloadTab(tab.id)}
-                    onFocus={() => preloadTab(tab.id)}
-                    title={tab.label}
-                    className={`relative flex h-10 w-10 items-center justify-center rounded-full transition-all duration-200 cursor-pointer ${
-                      isGmailTab
-                        ? isActive
-                          ? "bg-[#1C1C1D] border-2 border-[#C7F33C]"
-                          : "bg-transparent hover:bg-[#3A3B3C]"
-                        : isActive
-                          ? "bg-[#C7F33C] text-black"
-                          : "text-slate-400 hover:bg-[#C7F33C] hover:text-[#111111]"
-                    }`}
-                  >
-                    {isGmailTab ? (
-                      <>
-                        <img
-                          src="/gmail-icon.svg"
-                          alt="Gmail History"
-                          className={`w-5 h-5 object-contain ${
-                            cardNeedsEmailReply && !isActive
-                              ? "animate-gmail-bounce"
-                              : ""
-                          }`}
-                        />
-                        {cardNeedsEmailReply && !isActive && (
-                          <span
-                            className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[#C7F33C]"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </>
-                    ) : (
-                      <Icon className="h-5 w-5" strokeWidth={isActive ? 2.5 : 2} />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+            <TrackingDrawerDesktopRail
+              activeTab={activeTab}
+              cardNeedsEmailReply={cardNeedsEmailReply}
+              onSelectTab={setActiveTab}
+              onPreloadTab={preloadTab}
+            />
 
             {/* Right Main Panel Column */}
             <div className="w-full flex-1 bg-[#252728] flex flex-col min-w-0 h-full">
@@ -580,6 +584,10 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
                       searchQuery={activitySearchQuery}
                       activities={activities}
                       isLoadingActivities={isLoadingActivities}
+                      advisorTurnCount={advisorTurns.length}
+                      onOpenAdvisor={handleOpenAdvisor}
+                      onSelectSource={handleSelectOverviewSource}
+                      onOverviewLoaded={setActiveOverview}
                       onChangeGoal={(nextGoal) =>
                         onUpdateCard(card.id, { trackingGoal: nextGoal })
                       }
@@ -592,6 +600,14 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
                       card={card}
                       importerDetail={importerDetail}
                       gmailStatus={gmailStatus}
+                      advisorTurnCount={advisorTurns.length}
+                      pendingComposerDraft={pendingComposerDraft}
+                      onConsumeComposerDraft={() => setPendingComposerDraft(null)}
+                      onOpenAdvisor={handleOpenAdvisor}
+                      onOverviewLoaded={setActiveOverview}
+                      onChangeGoal={(nextGoal) =>
+                        onUpdateCard(card.id, { trackingGoal: nextGoal })
+                      }
                       onSendGmailPitch={handleSendGmailPitch}
                     />
                   )}
@@ -613,46 +629,35 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
           />
 
           {/* Mobile Bottom Tab Bar */}
-          <div className="flex md:hidden w-full h-12 border-t border-[#1C1C1D] bg-[#252728] items-center justify-around px-3 shrink-0 z-10">
-            {RAIL_TABS.map((tab) => {
-              const Icon = tab.icon;
-              const isActive = activeTab === tab.id;
-              const isGmailTab = tab.id === "gmail";
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  title={tab.label}
-                  className={`relative flex items-center justify-center h-9 w-9 rounded-full transition-all duration-200 cursor-pointer ${
-                    isGmailTab
-                      ? isActive
-                        ? "bg-[#1C1C1D] border-2 border-[#C7F33C]"
-                        : "hover:bg-[#3A3B3C]/50"
-                      : isActive
-                        ? "bg-[#C7F33C] text-black"
-                        : "text-slate-400 hover:bg-[#3A3B3C]/50 hover:text-slate-200"
-                  }`}
-                >
-                  {isGmailTab ? (
-                    <img
-                      src="/gmail-icon.svg"
-                      alt="Gmail History"
-                      className={`w-5 h-5 object-contain ${
-                        cardNeedsEmailReply && !isActive
-                          ? "animate-gmail-bounce"
-                          : ""
-                      }`}
-                    />
-                  ) : (
-                    <Icon className="h-5 w-5" strokeWidth={isActive ? 2.5 : 2} />
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          <TrackingDrawerMobileTabBar
+            activeTab={activeTab}
+            cardNeedsEmailReply={cardNeedsEmailReply}
+            onSelectTab={setActiveTab}
+          />
         </div>
       </div>
+
+      {card && (hasOpenedAdvisor || isAdvisorOpen) && (
+        <TrackingAiAdvisorDrawer
+          isOpen={isAdvisorOpen}
+          onClose={() => setIsAdvisorOpen(false)}
+          entityId={card.id}
+          companyName={card.companyName}
+          connectedEmail={gmailStatus.emailAddress}
+          fallbackRecipient={card.email}
+          overview={activeOverview}
+          turns={advisorTurns}
+          setTurns={setAdvisorTurns}
+          launchRequest={advisorLaunchRequest}
+          onLaunchHandled={() => setAdvisorLaunchRequest(null)}
+          onSendGmailPitch={handleSendGmailPitch}
+          onLogActivity={handleLogActivity}
+          onEditInGmailComposer={(draft) => {
+            setActiveTab("gmail");
+            setPendingComposerDraft({ id: Date.now(), ...draft });
+          }}
+        />
+      )}
 
       {card && (
         <TrackingCardActionsDrawer

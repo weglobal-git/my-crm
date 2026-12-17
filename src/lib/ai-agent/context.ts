@@ -14,7 +14,7 @@ import {
   sanitizeAccountLivingProfile,
 } from './memory-profile';
 import type { DealIntelligenceContext, SilenceMetrics } from './context-formatter';
-import type { AiChannelPlatform } from './types';
+import type { AiChannelPlatform, AiOverviewScope } from './types';
 import { fetchAccountGmailHistory } from '@/lib/gmail/account-gmail';
 
 export {
@@ -151,12 +151,31 @@ export function computeSilenceMetrics(params: {
 }
 
 /**
- * Loads the complete, authoritative 360-degree context for a deal card in one parallel batch.
- * Shared by both AI Intelligence Brief (Summary tab) and AI Agent Action Plan generation.
+ * Loads the authoritative context for a deal card in one parallel batch.
+ * When `options.scope` is provided (per-tab AI Overview), skips every table and external
+ * API call not used by that scope (e.g. skips the 1.8s Gmail API call on Activity/WhatsApp/LINE).
  */
 export async function buildDealIntelligenceContext(
-  dealId: string
+  dealId: string,
+  options?: { scope?: AiOverviewScope }
 ): Promise<DealIntelligenceContext | null> {
+  const scope = options?.scope;
+  const loadActivities = !scope || scope === 'activity';
+  const loadNotes = !scope;
+  const loadTeamChat = !scope;
+  const loadQuotations = !scope || scope === 'activity';
+  const loadChannels = !scope || scope === 'whatsapp' || scope === 'line';
+  const loadGmail = !scope || scope === 'gmail';
+  const loadSiblingDeals = !scope || scope !== 'activity';
+  const loadAccountHistory = !scope;
+
+  const channelPlatformFilter: AiChannelPlatform[] | null =
+    scope === 'whatsapp'
+      ? ['WHATSAPP_COEX']
+      : scope === 'line'
+      ? ['LINE_GROUP']
+      : null;
+
   const [deal, rawLogs, rawNotes, rawTeamChat, rawQuotations, boundThreads] = await Promise.all([
     prisma.opportunity.findUnique({
       where: { id: dealId },
@@ -222,150 +241,163 @@ export async function buildDealIntelligenceContext(
         },
       },
     }),
-    prisma.activityLog.findMany({
-      where: {
-        opportunityId: dealId,
-        parentId: null,
-        NOT: [{ content: { startsWith: '[URGENT_' } }],
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 25,
-      select: {
-        id: true,
-        content: true,
-        type: true,
-        createdAt: true,
-        user: { select: { name: true, image: true } },
-        replies: {
-          orderBy: { createdAt: 'asc' },
-          take: 8,
+    loadActivities
+      ? prisma.activityLog.findMany({
+          where: {
+            opportunityId: dealId,
+            parentId: null,
+            ...(scope === 'activity' ? { type: 'COMMENT' as const } : {}),
+            NOT: [{ content: { startsWith: '[URGENT_' } }],
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 25,
+          select: {
+            id: true,
+            content: true,
+            type: true,
+            createdAt: true,
+            user: { select: { name: true, image: true } },
+            replies: {
+              orderBy: { createdAt: 'asc' },
+              take: 8,
+              select: {
+                id: true,
+                content: true,
+                createdAt: true,
+                user: { select: { name: true } },
+              },
+            },
+          },
+        })
+      : Promise.resolve([]),
+    loadNotes
+      ? prisma.note.findMany({
+          where: { opportunityId: dealId },
+          orderBy: [{ isCompleted: 'asc' }, { isPinned: 'desc' }, { updatedAt: 'desc' }],
+          take: 15,
+          select: {
+            id: true,
+            content: true,
+            isCompleted: true,
+            isPinned: true,
+            createdAt: true,
+            author: { select: { name: true } },
+          },
+        })
+      : Promise.resolve([]),
+    loadTeamChat
+      ? prisma.dealTeamChatMessage.findMany({
+          where: { opportunityId: dealId, parentId: null },
+          orderBy: { createdAt: 'desc' },
+          take: 15,
           select: {
             id: true,
             content: true,
             createdAt: true,
             user: { select: { name: true } },
+            replies: {
+              orderBy: { createdAt: 'asc' },
+              take: 6,
+              select: {
+                id: true,
+                content: true,
+                createdAt: true,
+                user: { select: { name: true } },
+              },
+            },
           },
-        },
-      },
-    }),
-    prisma.note.findMany({
-      where: { opportunityId: dealId },
-      orderBy: [{ isCompleted: 'asc' }, { isPinned: 'desc' }, { updatedAt: 'desc' }],
-      take: 15,
-      select: {
-        id: true,
-        content: true,
-        isCompleted: true,
-        isPinned: true,
-        createdAt: true,
-        author: { select: { name: true } },
-      },
-    }),
-    prisma.dealTeamChatMessage.findMany({
-      where: { opportunityId: dealId, parentId: null },
-      orderBy: { createdAt: 'desc' },
-      take: 15,
-      select: {
-        id: true,
-        content: true,
-        createdAt: true,
-        user: { select: { name: true } },
-        replies: {
-          orderBy: { createdAt: 'asc' },
-          take: 6,
+        })
+      : Promise.resolve([]),
+    loadQuotations
+      ? prisma.quotation.findMany({
+          where: { opportunityId: dealId },
+          orderBy: { createdAt: 'desc' },
+          take: 5,
           select: {
             id: true,
-            content: true,
+            quoteNumber: true,
+            status: true,
+            totalAmount: true,
+            currency: true,
+            incoterm: true,
+            totalCartons: true,
+            totalPieces: true,
             createdAt: true,
-            user: { select: { name: true } },
+            items: {
+              orderBy: { sortOrder: 'asc' },
+              take: 30,
+              select: {
+                productNameSnapshot: true,
+                formulaNameSnapshot: true,
+                quantity: true,
+                units: true,
+                cartonQtySnapshot: true,
+                unitPrice: true,
+                totalPrice: true,
+              },
+            },
           },
-        },
-      },
-    }),
-    prisma.quotation.findMany({
-      where: { opportunityId: dealId },
-      orderBy: { createdAt: 'desc' },
-      take: 5,
-      select: {
-        id: true,
-        quoteNumber: true,
-        status: true,
-        totalAmount: true,
-        currency: true,
-        incoterm: true,
-        totalCartons: true,
-        totalPieces: true,
-        createdAt: true,
-        items: {
-          orderBy: { sortOrder: 'asc' },
-          take: 30,
+        })
+      : Promise.resolve([]),
+    loadChannels
+      ? prisma.channelThread.findMany({
+          where: {
+            status: 'ACTIVE',
+            ...(channelPlatformFilter ? { platform: { in: channelPlatformFilter } } : {}),
+            OR: [
+              { pinnedOpportunityId: dealId },
+              {
+                platform: { in: channelPlatformFilter ?? ['WHATSAPP_COEX', 'LINE_GROUP'] },
+                company: { opportunities: { some: { id: dealId } } },
+              },
+            ],
+          },
+          orderBy: [{ lastMessageAt: 'desc' }, { createdAt: 'asc' }],
           select: {
-            productNameSnapshot: true,
-            formulaNameSnapshot: true,
-            quantity: true,
-            units: true,
-            cartonQtySnapshot: true,
-            unitPrice: true,
-            totalPrice: true,
+            id: true,
+            platform: true,
+            externalThreadId: true,
+            displayName: true,
+            phoneE164: true,
+            lastMessageAt: true,
+            lastCustomerMessageAt: true,
           },
-        },
-      },
-    }),
-    prisma.channelThread.findMany({
-      where: {
-        status: 'ACTIVE',
-        OR: [
-          { pinnedOpportunityId: dealId },
-          {
-            platform: 'WHATSAPP_COEX',
-            company: { opportunities: { some: { id: dealId } } },
-          },
-        ],
-      },
-      orderBy: [{ lastMessageAt: 'desc' }, { createdAt: 'asc' }],
-      select: {
-        id: true,
-        platform: true,
-        externalThreadId: true,
-        displayName: true,
-        phoneE164: true,
-        lastMessageAt: true,
-        lastCustomerMessageAt: true,
-      },
-    }),
+        })
+      : Promise.resolve([]),
   ]);
 
   if (!deal) return null;
 
   const boundThreadIds = boundThreads.map((t) => t.id);
-  const gmailMetadataPromise = deal.companyId
-    ? Promise.race([
-        fetchAccountGmailHistory({ companyId: deal.companyId, maxPerMailbox: 5 })
-          .then((res) =>
-            res.hasAnyConnected
-              ? res.threads.slice(0, 5).map((t) => ({
-                  subject: t.subject,
-                  from: t.lastMessage.from,
-                  direction: t.lastMessage.direction,
-                  dateIso: t.lastMessage.date,
-                  snippet: (t.lastMessage.snippet || t.lastMessage.bodyText || '').slice(0, 140),
-                  mailboxEmail: t.lastMessage.mailboxEmail,
-                }))
-              : []
-          )
-          .catch(() => []),
-        new Promise<
-          Array<{
-            subject: string;
-            from: string;
-            direction: 'RECEIVED' | 'SENT';
-            dateIso: string;
-            snippet: string;
-            mailboxEmail: string;
-          }>
-        >((resolve) => setTimeout(() => resolve([]), 1800)),
-      ])
-    : Promise.resolve([]);
+  const gmailMetadataPromise =
+    loadGmail && deal.companyId
+      ? Promise.race([
+          fetchAccountGmailHistory({ companyId: deal.companyId, maxPerMailbox: 5 })
+            .then((res) =>
+              res.hasAnyConnected
+                ? res.threads.slice(0, 5).map((t) => ({
+                    subject: t.subject,
+                    from: t.lastMessage.from,
+                    direction: t.lastMessage.direction,
+                    dateIso: t.lastMessage.date,
+                    snippet: (t.lastMessage.snippet || t.lastMessage.bodyText || '').slice(0, 140),
+                    mailboxEmail: t.lastMessage.mailboxEmail,
+                  }))
+                : []
+            )
+            .catch(() => []),
+          new Promise<
+            Array<{
+              subject: string;
+              from: string;
+              direction: 'RECEIVED' | 'SENT';
+              dateIso: string;
+              snippet: string;
+              mailboxEmail: string;
+            }>
+          >((resolve) => setTimeout(() => resolve([]), 1800)),
+        ])
+      : Promise.resolve([]);
 
   const [
     rawExternalMessages,
@@ -374,79 +406,81 @@ export async function buildDealIntelligenceContext(
     rawAccountCustomPrices,
     recentGmailThreads,
   ] = await Promise.all([
-      prisma.externalMessage.findMany({
-        where:
-          boundThreadIds.length > 0
-            ? { OR: [{ opportunityId: dealId }, { threadId: { in: boundThreadIds } }] }
-            : { opportunityId: dealId },
-        orderBy: { occurredAt: 'desc' },
-        take: 30,
-        select: {
-          id: true,
-          threadId: true,
-          senderType: true,
-          senderDisplayName: true,
-          messageType: true,
-          textContent: true,
-          transcriptOrOcr: true,
-          batchStatus: true,
-          occurredAt: true,
-          thread: { select: { platform: true } },
-        },
-      }),
-      deal.companyId
-        ? prisma.opportunity.findMany({
-            where: {
-              companyId: deal.companyId,
-              status: 'OPEN',
-              id: { not: dealId },
-            },
-            orderBy: { updatedAt: 'desc' },
-            take: 8,
-            select: {
-              id: true,
-              topic: true,
-              type: true,
-              stage: { select: { name: true } },
-              aiIntelligence: { select: { summaryText: true } },
-            },
-          })
-        : Promise.resolve([]),
-      deal.companyId
-        ? prisma.opportunity.findMany({
-            where: {
-              companyId: deal.companyId,
-              status: { in: ['WON', 'LOST'] },
-            },
-            orderBy: { updatedAt: 'desc' },
-            take: 5,
-            select: {
-              topic: true,
-              status: true,
-              value: true,
-              currency: true,
-            },
-          })
-        : Promise.resolve([]),
-      deal.companyId
-        ? prisma.companyPrice.findMany({
-            where: { companyId: deal.companyId },
-            orderBy: { updatedAt: 'desc' },
-            take: 8,
-            select: {
-              price: true,
-              currency: true,
-              variant: {
-                select: {
-                  formula: true,
-                  product: { select: { name: true } },
-                },
+    loadChannels
+      ? prisma.externalMessage.findMany({
+          where:
+            boundThreadIds.length > 0
+              ? { OR: [{ opportunityId: dealId }, { threadId: { in: boundThreadIds } }] }
+              : { opportunityId: dealId },
+          orderBy: { occurredAt: 'desc' },
+          take: 30,
+          select: {
+            id: true,
+            threadId: true,
+            senderType: true,
+            senderDisplayName: true,
+            messageType: true,
+            textContent: true,
+            transcriptOrOcr: true,
+            batchStatus: true,
+            occurredAt: true,
+            thread: { select: { platform: true } },
+          },
+        })
+      : Promise.resolve([]),
+    loadSiblingDeals && deal.companyId
+      ? prisma.opportunity.findMany({
+          where: {
+            companyId: deal.companyId,
+            status: 'OPEN',
+            id: { not: dealId },
+          },
+          orderBy: { updatedAt: 'desc' },
+          take: 8,
+          select: {
+            id: true,
+            topic: true,
+            type: true,
+            stage: { select: { name: true } },
+            aiIntelligence: { select: { summaryText: true } },
+          },
+        })
+      : Promise.resolve([]),
+    loadAccountHistory && deal.companyId
+      ? prisma.opportunity.findMany({
+          where: {
+            companyId: deal.companyId,
+            status: { in: ['WON', 'LOST'] },
+          },
+          orderBy: { updatedAt: 'desc' },
+          take: 5,
+          select: {
+            topic: true,
+            status: true,
+            value: true,
+            currency: true,
+          },
+        })
+      : Promise.resolve([]),
+    loadAccountHistory && deal.companyId
+      ? prisma.companyPrice.findMany({
+          where: { companyId: deal.companyId },
+          orderBy: { updatedAt: 'desc' },
+          take: 8,
+          select: {
+            price: true,
+            currency: true,
+            variant: {
+              select: {
+                formula: true,
+                product: { select: { name: true } },
               },
             },
-          })
-        : Promise.resolve([]),
-      gmailMetadataPromise,
-    ]);
+          },
+        })
+      : Promise.resolve([]),
+    gmailMetadataPromise,
+  ]);
 
   const aiSummaryText = deal.aiIntelligence?.summaryText?.trim() || null;
   const dealWorkingMemory = parseDealWorkingMemory(deal.aiIntelligence?.openCommitmentsJson);

@@ -20,9 +20,33 @@ import { acquireChannelWhenConnected } from '@/lib/pusher-subscription-manager';
 import { getPusherClient } from '@/lib/pusher';
 import { broadcastEventAcrossTabs, CALENDAR_REALTIME_BRIDGE_EVENT, CALENDAR_RECOVERY_EVENT } from '@/lib/pusher-connection-manager';
 import { CALENDAR_CHANNEL_EVENT, calendarEventIntersectsRange, decideCalendarRealtimeEvent, isCalendarRealtimeEvent, type CalendarRealtimeEvent } from '@/lib/calendar/calendar-realtime';
-import { closestCenter, DndContext, DragOverlay, KeyboardSensor, PointerSensor, TouchSensor, useSensor, useSensors, type DragEndEvent, type DragOverEvent, type DragStartEvent } from '@dnd-kit/core';
+import {
+  closestCenter,
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  pointerWithin,
+  PointerSensor,
+  TouchSensor,
+  useSensor,
+  useSensors,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DragOverEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core';
 import { moveCalendarItemAction } from '@/lib/actions/calendar';
-import { CALENDAR_EDGE_HOVER_COOLDOWN_MS, CALENDAR_EDGE_HOVER_DELAY_MS, getAdjacentCalendarMonth, getCalendarEdgeDirection, isRecurringCalendarOccurrence, moveCalendarItemToDate } from '@/lib/calendar/calendar-move';
+import {
+  CALENDAR_EDGE_HOVER_COOLDOWN_MS,
+  CALENDAR_EDGE_HOVER_DELAY_MS,
+  CALENDAR_NAV_NEXT_DROP_ID,
+  CALENDAR_NAV_PREV_DROP_ID,
+  getAdjacentCalendarMonth,
+  getCalendarEdgeDirection,
+  isRecurringCalendarOccurrence,
+  mergeMovedCalendarItemsIntoSnapshot,
+  moveCalendarItemToDate,
+} from '@/lib/calendar/calendar-move';
 import { useDialog } from '@/providers/DialogProvider';
 import { getCompanyHolidaysAction, toggleCompanyHolidayAction, toggleUserLeaveAction, type UserLeaveDTO } from '@/lib/actions/holiday';
 import { useUserLeaves } from '@/lib/useCompanyHolidays';
@@ -42,6 +66,30 @@ function toggleCurrentUserLeave(leaves: UserLeaveDTO[], userId: string, dateStr:
     ? leaves.filter((leave) => leave.userId !== userId || leave.dateStr !== dateStr)
     : [...leaves, { userId, userName: 'You', userImage: null, dateStr }];
 }
+function isCalendarNavDropId(id: string | number): boolean {
+  return id === CALENDAR_NAV_PREV_DROP_ID || id === CALENDAR_NAV_NEXT_DROP_ID;
+}
+
+const calendarCollisionDetection: CollisionDetection = (args) => {
+  // Prefer exact pointer hits first so hovering the small Prev/Next month buttons
+  // activates reliably regardless of card width or grab offset.
+  const pointerHits = pointerWithin(args);
+  if (pointerHits.length > 0) {
+    const navHit = pointerHits.find((hit) => isCalendarNavDropId(hit.id));
+    if (navHit) return [navHit];
+    return pointerHits;
+  }
+  // When using a pointer outside any droppable, never accidentally snap to Prev/Next buttons.
+  if (args.pointerCoordinates) {
+    const dayContainers = args.droppableContainers.filter(
+      (container) => !isCalendarNavDropId(container.id),
+    );
+    return closestCenter({ ...args, droppableContainers: dayContainers });
+  }
+  // Keyboard dragging has no pointer coordinates: allow closestCenter across all targets.
+  return closestCenter(args);
+};
+
 const CalendarFiltersPanel = dynamic(() => import('./CalendarFiltersPanel').then((module) => module.CalendarFiltersPanel), { ssr: false });
 const CalendarSearchPanel = dynamic(() => import('./CalendarSearchPanel').then((module) => module.CalendarSearchPanel), { ssr: false });
 
@@ -100,7 +148,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const lastDragEndedAt = useRef(0);
   const pendingMoveIds = useRef(new Set<string>());
   const eventPanelTrigger = useRef<HTMLElement | null>(null);
-  const [movedItems, setMovedItems] = useState<Record<string, Pick<CalendarMonthItemDTO, 'startAt' | 'endAt' | 'revision'>>>({});
+  const [movedItems, setMovedItems] = useState<Record<string, CalendarMonthItemDTO>>({});
   const movedItemsRef = useRef(movedItems);
   useEffect(() => {
     movedItemsRef.current = movedItems;
@@ -339,26 +387,21 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const activeSnapshot = useMemo<CalendarMonthSnapshotDTO>(() => {
     const raw = isCurrentSnapshot && snapshotData ? snapshotData : isInitial ? initialSnapshot : null;
     if (raw) {
-      // Retain highest local revisions for moved items to prevent stale server responses from regressing UI
-      const mergedItems = raw.items.map((item) => {
-        const moved = movedItems[item.id];
-        if (moved && moved.revision > item.revision) {
-          return { ...item, startAt: moved.startAt, endAt: moved.endAt, revision: moved.revision };
-        }
-        return item;
-      });
-      return { ...raw, items: mergedItems };
+      return mergeMovedCalendarItemsIntoSnapshot(raw, movedItems);
     }
 
     const pendingRange = getGridRangeForMonth(year, month - 1);
-    return {
-      rangeStart: pendingRange.rangeStart.toISOString(),
-      rangeEnd: pendingRange.rangeEnd.toISOString(),
-      year,
-      month,
-      items: [],
-      generatedAt: new Date().toISOString(),
-    };
+    return mergeMovedCalendarItemsIntoSnapshot(
+      {
+        rangeStart: pendingRange.rangeStart.toISOString(),
+        rangeEnd: pendingRange.rangeEnd.toISOString(),
+        year,
+        month,
+        items: [],
+        generatedAt: new Date().toISOString(),
+      },
+      movedItems,
+    );
   }, [initialSnapshot, isCurrentSnapshot, isInitial, month, movedItems, snapshotData, year]);
   const filteredItems = useMemo(() => filterCalendarItems(activeSnapshot.items, filters), [activeSnapshot.items, filters]);
   const mobileItemsByDate = useMemo(() => indexCalendarItemsByLocalDate(filteredItems), [filteredItems]);
@@ -697,16 +740,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     requestAnimationFrame(() => eventPanelTrigger.current?.focus());
   }, []);
 
-  const navigateDuringDrag = useCallback(async (offset: -1 | 1) => {
+  const navigateDuringDrag = useCallback((offset: -1 | 1) => {
     const target = getAdjacentCalendarMonth(viewMonth.current.year, viewMonth.current.month, offset);
-    const key = calendarMonthKey(userId, target.year, target.month);
-    const response = await getMonthSnapshotAction(target.year, target.month);
-    if (response.success && response.data) await mutate(key, response.data, false);
-    if (edgeDirection.current !== offset) return;
     viewMonth.current = target;
     setYear(target.year);
     setMonth(target.month);
-  }, [mutate, userId]);
+    // Warm the next adjacent month in case the user keeps holding over the nav button
+    prefetchAdjacentMonth(offset);
+  }, [prefetchAdjacentMonth]);
 
   const clearEdgeHover = useCallback(() => {
     if (edgeHoverTimer.current) clearTimeout(edgeHoverTimer.current);
@@ -714,14 +755,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     edgeDirection.current = null;
   }, []);
 
+  useEffect(() => () => clearEdgeHover(), [clearEdgeHover]);
+
   const handleDragStart = useCallback((event: DragStartEvent) => {
     const item = event.active.data.current?.item as CalendarMonthItemDTO | undefined;
     if (item?.canEdit && !pendingMoveIds.current.has(item.id)) {
       const latest = movedItemsRef.current[item.id];
       setActiveDragItem(latest ? { ...item, ...latest } : item);
       setActiveDragWidth(event.active.rect.current.initial?.width ?? null);
+      prefetchAdjacentMonth(-1);
+      prefetchAdjacentMonth(1);
     }
-  }, []);
+  }, [prefetchAdjacentMonth]);
 
   const handleDragOver = useCallback((event: DragOverEvent) => {
     const overId = String(event.over?.id || '');
@@ -733,16 +778,17 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     if (edgeDirection.current === offset && edgeHoverTimer.current) return;
     clearEdgeHover();
     edgeDirection.current = offset;
+    prefetchAdjacentMonth(offset);
     const scheduleAdvance = (delay: number) => {
-      edgeHoverTimer.current = setTimeout(async () => {
+      edgeHoverTimer.current = setTimeout(() => {
         edgeHoverTimer.current = null;
         if (edgeDirection.current !== offset) return;
-        await navigateDuringDrag(offset);
+        navigateDuringDrag(offset);
         if (edgeDirection.current === offset) scheduleAdvance(CALENDAR_EDGE_HOVER_COOLDOWN_MS);
       }, delay);
     };
     scheduleAdvance(CALENDAR_EDGE_HOVER_DELAY_MS);
-  }, [clearEdgeHover, navigateDuringDrag]);
+  }, [clearEdgeHover, navigateDuringDrag, prefetchAdjacentMonth]);
 
   const patchMovedItem = useCallback((item: CalendarMonthItemDTO, moved: { startAt: string; endAt: string }, revision = item.revision) => {
     const next = { ...item, ...moved, revision };
@@ -804,6 +850,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     const mutationId = `cal-move-${crypto.randomUUID()}`;
     ownMutationIds.current.add(mutationId);
     pendingMoveIds.current.add(move.item.id);
+    const optimisticMoved: CalendarMonthItemDTO = { ...baseItem, startAt: move.startAt, endAt: move.endAt };
+    movedItemsRef.current = { ...movedItemsRef.current, [move.item.id]: optimisticMoved };
+    setMovedItems((prev) => ({ ...prev, [move.item.id]: optimisticMoved }));
     patchMovedItem(baseItem, move);
     try {
       const response = await moveCalendarItemAction({
@@ -812,8 +861,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         expectedRevision: baseItem.revision, mutationId, recurrenceScope,
       });
       if (!response.success || response.revision === undefined) throw new Error(response.error || 'Move failed');
-      const confirmed = { startAt: response.startAt || move.startAt, endAt: response.endAt || move.endAt, revision: response.revision };
-      movedItemsRef.current[move.item.id] = confirmed;
+      const confirmed: CalendarMonthItemDTO = {
+        ...baseItem,
+        startAt: response.startAt || move.startAt,
+        endAt: response.endAt || move.endAt,
+        revision: response.revision,
+      };
+      movedItemsRef.current = { ...movedItemsRef.current, [move.item.id]: confirmed };
       setMovedItems((prev) => ({ ...prev, [move.item.id]: confirmed }));
       patchMovedItem(baseItem, confirmed, response.revision);
       if (move.item.sourceType === 'EVENT') {
@@ -829,6 +883,20 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       if (recurrenceScope === 'ENTIRE_SERIES') void mutate((key) => Array.isArray(key) && key[0] === 'calendar-month' && key[1] === userId);
       if (move.item.sourceType !== 'EVENT') void mutate((key) => Array.isArray(key) && key[0] === 'pipeline-deals');
     } catch (caught) {
+      if (latest) {
+        movedItemsRef.current = { ...movedItemsRef.current, [move.item.id]: latest };
+        setMovedItems((prev) => ({ ...prev, [move.item.id]: latest }));
+      } else {
+        const nextMoved = { ...movedItemsRef.current };
+        delete nextMoved[move.item.id];
+        movedItemsRef.current = nextMoved;
+        setMovedItems((prev) => {
+          if (!prev[move.item.id]) return prev;
+          const next = { ...prev };
+          delete next[move.item.id];
+          return next;
+        });
+      }
       patchMovedItem({ ...baseItem, startAt: move.startAt, endAt: move.endAt }, { startAt: baseItem.startAt, endAt: baseItem.endAt });
       void mutate((key) => Array.isArray(key) && key[0] === 'calendar-month' && key[1] === userId);
       toast({ title: 'Could not move item', description: caught instanceof Error ? caught.message : 'Please try again.', type: 'error' });
@@ -1004,7 +1072,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     <WorkspaceLayout scrollMode="hidden">
       <DndContext
         sensors={sensors}
-        collisionDetection={closestCenter}
+        collisionDetection={calendarCollisionDetection}
         autoScroll={false}
         accessibility={{ screenReaderInstructions: { draggable: 'Press space to pick up a calendar item. Use arrow keys to choose a date, space to drop, or Escape to cancel.' } }}
         onDragStart={handleDragStart}

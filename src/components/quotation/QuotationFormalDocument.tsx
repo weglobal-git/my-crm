@@ -18,7 +18,6 @@ import {
 } from "@dnd-kit/sortable";
 import {
   AlertCircle,
-  Building2,
   CopyPlus,
   GripVertical,
   Minus,
@@ -41,12 +40,14 @@ import {
   QUOTATION_PAYMENT_TERM_PRESETS,
   QuotationBankAccount,
   QuotationCurrency,
+  QuotationCustomerAddressOptionDTO,
   QuotationCustomerOptionDTO,
   QuotationCustomerSnapshot,
   QuotationDiscountType,
   QuotationDocumentType,
   QuotationLayoutOptions,
   QuotationSalesRepOptionDTO,
+  QuotationShippingMarkOptionDTO,
   SB_BANK_ACCOUNTS,
   SB_DOCUMENT_COMPANY_INFO,
   SB_PRODUCT_CATEGORY_LINKS,
@@ -58,6 +59,13 @@ import {
 import { getOptimizedCloudinaryUrl } from "@/lib/utils";
 import { CalendarDatePicker } from "@/components/ui/CalendarDatePicker";
 import { QuotationDocumentSelect } from "./QuotationDocumentSelect";
+import {
+  FormalDocumentContactOption,
+  QuotationCustomerInfoSection,
+} from "./QuotationCustomerInfoSection";
+import { QuotationInlineComboField } from "./QuotationInlineComboField";
+
+export type { FormalDocumentContactOption };
 
 export interface FormalDocumentRowView {
   rowKey: string;
@@ -98,14 +106,6 @@ export interface FormalDocumentRowView {
   lastQuoted?: CustomerLastQuotedPriceDTO | null;
 }
 
-export interface FormalDocumentContactOption {
-  id: string;
-  name: string;
-  role: string | null;
-  email: string | null;
-  phone: string | null;
-}
-
 export interface FormalDocumentData {
   documentType: QuotationDocumentType;
   documentNumber: string;
@@ -121,8 +121,11 @@ export interface FormalDocumentData {
   customer: QuotationCustomerSnapshot | null;
   customerOptions?: QuotationCustomerOptionDTO[];
   isLoadingCustomers?: boolean;
+  selectedAddressId?: string | null;
+  addressOptions?: QuotationCustomerAddressOptionDTO[];
   selectedContactId?: string | null;
   contactOptions?: FormalDocumentContactOption[];
+  shippingMarkOptions?: QuotationShippingMarkOptionDTO[];
   isCustomerInfoModifiedFromCrm?: boolean;
   currency: QuotationCurrency;
   countryOfOrigin: string;
@@ -160,6 +163,7 @@ export interface FormalDocumentEditHandlers {
   onChangeShippedTo?: (val: string) => void;
   onSelectSalesOwnerId?: (userId: string) => void;
   onSelectCustomer?: (customer: QuotationCustomerOptionDTO | null) => void;
+  onSelectAddressId?: (addressId: string | null) => void;
   onRequestChangeCompany?: () => void;
   onSelectContactId?: (contactId: string | null) => void;
   onResetCustomerFieldsToCrm?: () => void;
@@ -169,6 +173,9 @@ export interface FormalDocumentEditHandlers {
   ) => void;
   onChangeCountryOfOrigin?: (val: string) => void;
   onChangeShippingMark?: (val: string) => void;
+  onSaveShippingMark?: (mark: string) => Promise<void> | void;
+  onSetDefaultShippingMark?: (markId: string) => Promise<void> | void;
+  onDeleteShippingMark?: (markId: string) => Promise<void> | void;
   onChangePaymentTerm?: (val: string) => void;
   onSelectBankAccount?: (bank: QuotationBankAccount) => void;
   onChangeRemarks?: (val: string) => void;
@@ -1164,222 +1171,22 @@ export function QuotationFormalDocument({
       {/* ===================== SECTION 3: CUSTOMER & DOCUMENT METADATA ===================== */}
       <div className="grid grid-cols-12 gap-5 text-[9.5px] leading-[1.35]">
         {/* Left: CUSTOMER INFORMATION */}
-        <div className="col-span-7 min-w-0 space-y-[2px]">
-          <div className="flex items-center justify-between gap-2 mb-0.5">
-            <div className="text-[10px] font-bold uppercase tracking-wide text-[#00756B]">
-              CUSTOMER INFORMATION
-            </div>
-            {editable &&
-              data.isCustomerInfoModifiedFromCrm &&
-              handlers?.onResetCustomerFieldsToCrm && (
-                <button
-                  type="button"
-                  onClick={handlers.onResetCustomerFieldsToCrm}
-                  title="Address, email, phone, or Tax ID differs from CRM Account master record. Click to restore CRM values."
-                  className="print-hidden inline-flex items-center gap-1 px-1.5 py-[1px] rounded-full bg-amber-50 hover:bg-amber-100 text-amber-800 text-[8px] font-semibold cursor-pointer transition-colors"
-                >
-                  <RotateCcw className="w-2.5 h-2.5" />
-                  <span>Modified from CRM · Reset</span>
-                </button>
-              )}
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <span className="font-bold text-black shrink-0">Customer:</span>
-            {editable && data.customer && handlers?.onSelectContactId ? (
-              (data.contactOptions || []).length > 0 ? (
-                <>
-                  <div className="print-hidden flex-1 min-w-0">
-                    <QuotationDocumentSelect
-                      ariaLabel="Select customer contact"
-                      title="Select contact person from CRM Account"
-                      align="left"
-                      minMenuWidth={220}
-                      value={data.selectedContactId || ""}
-                      options={[
-                        {
-                          value: "",
-                          label: data.customer.companyName,
-                          sublabel: "General / Account Default",
-                        },
-                        ...(data.contactOptions || []).map((ct) => ({
-                          value: ct.id,
-                          label: ct.name,
-                          sublabel: [ct.role, ct.email].filter(Boolean).join(" · ") || undefined,
-                        })),
-                      ]}
-                      onChange={(val) =>
-                        handlers.onSelectContactId?.(val || null)
-                      }
-                      renderTriggerLabel={() =>
-                        data.customer?.contactName || data.customer?.companyName || ""
-                      }
-                      triggerClassName={`${inlineFieldClass} text-[9.5px] leading-[1.35] text-[#111827] max-w-full`}
-                      chevronClassName="w-2.5 h-2.5 text-slate-400"
-                    />
-                  </div>
-                  <span className="hidden print:inline text-[9.5px] leading-[1.35] text-black break-words">
-                    {data.customer.contactName || data.customer.companyName}
-                  </span>
-                </>
-              ) : (
-                <span className="text-[9.5px] leading-[1.35] text-[#111827] print:text-black break-words">
-                  {data.customer.contactName || data.customer.companyName}
-                </span>
-              )
-            ) : editable && !data.customer && handlers?.onRequestChangeCompany ? (
-              <button
-                type="button"
-                onClick={handlers.onRequestChangeCompany}
-                className="print-hidden text-left text-[9.5px] leading-[1.35] text-slate-400 hover:text-[#00756B] rounded px-1 -mx-1 hover:bg-[#00C4B4]/10 transition-colors cursor-pointer"
-              >
-                Select CRM account first...
-              </button>
-            ) : (
-              <span className="text-[9.5px] leading-[1.35] text-[#111827] print:text-black break-words">
-                {data.customer?.contactName || data.customer?.companyName || ""}
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <span className="font-bold text-black shrink-0">Company:</span>
-            {editable && handlers?.onSelectCustomer ? (
-              <>
-                <div className="print-hidden min-w-0 flex-1">
-                  <QuotationDocumentSelect
-                    ariaLabel="Company Account"
-                    searchable
-                    searchPlaceholder="Search CRM company account..."
-                    emptyText={
-                      data.isLoadingCustomers
-                        ? "Loading accounts..."
-                        : "No matching company account"
-                    }
-                    minMenuWidth={280}
-                    value={data.customer?.companyId || ""}
-                    options={(data.customerOptions || []).map((c) => {
-                      const label = c.displayName || c.name;
-                      const parts: string[] = [];
-                      if (c.country) parts.push(c.country);
-                      if (c.quoteCount > 0) {
-                        parts.push(
-                          `${c.quoteCount} past ${c.quoteCount === 1 ? "quote" : "quotes"}`
-                        );
-                      }
-                      return {
-                        value: c.id,
-                        label,
-                        sublabel: parts.join(" · ") || undefined,
-                      };
-                    })}
-                    onChange={(val) => {
-                      const found =
-                        (data.customerOptions || []).find((c) => c.id === val) || null;
-                      handlers.onSelectCustomer?.(found);
-                    }}
-                    renderTriggerLabel={() => (
-                      <span
-                        className={
-                          data.customer?.companyName
-                            ? "text-[#111827] font-medium"
-                            : "text-amber-700 font-semibold"
-                        }
-                      >
-                        {data.customer?.companyName ||
-                          (data.isLoadingCustomers
-                            ? "Loading accounts..."
-                            : "Select CRM Account...")}
-                      </span>
-                    )}
-                    triggerClassName={`${inlineFieldClass} text-[9.5px] leading-[1.35] max-w-full`}
-                    chevronClassName="w-2.5 h-2.5 text-[#00756B]"
-                  />
-                </div>
-                <span className="hidden print:inline text-[9.5px] leading-[1.35] text-black break-words">
-                  {data.customer?.companyName || ""}
-                </span>
-              </>
-            ) : editable && handlers?.onRequestChangeCompany ? (
-              <>
-                <button
-                  type="button"
-                  onClick={handlers.onRequestChangeCompany}
-                  title="Locked to CRM Account — click to change customer account"
-                  className="print-hidden group/comp inline-flex items-center gap-1 text-left text-[9.5px] leading-[1.35] rounded px-1 -mx-1 hover:bg-[#00C4B4]/12 transition-colors cursor-pointer min-w-0"
-                >
-                  <span
-                    className={
-                      data.customer?.companyName
-                        ? "text-[#111827] font-medium truncate"
-                        : "text-amber-700 font-semibold"
-                    }
-                  >
-                    {data.customer?.companyName || "Select CRM Account..."}
-                  </span>
-                  <Building2 className="w-2.5 h-2.5 text-[#00756B] opacity-60 group-hover/comp:opacity-100 shrink-0" />
-                </button>
-                <span className="hidden print:inline text-[9.5px] leading-[1.35] text-black break-words">
-                  {data.customer?.companyName || ""}
-                </span>
-              </>
-            ) : (
-              <span className="text-[9.5px] leading-[1.35] text-[#111827] print:text-black break-words">
-                {data.customer?.companyName || ""}
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-baseline gap-1.5">
-            <span className="font-bold text-black shrink-0">Address:</span>
-            <InlinePrintText
-              value={data.customer?.address || ""}
-              editable={Boolean(editable && handlers?.onChangeCustomerField)}
-              onChange={(val) =>
-                handlers?.onChangeCustomerField?.("address", val)
-              }
-              placeholder="Customer address..."
-              textClassName="text-[9.5px] leading-[1.35] text-[#111827] print:text-black placeholder:text-slate-400"
-              inputClassName="flex-1 min-w-0"
-            />
-          </div>
-
-          <div className="flex items-baseline gap-1.5">
-            <span className="font-bold text-black shrink-0">Email:</span>
-            <InlinePrintText
-              value={data.customer?.email || ""}
-              editable={Boolean(editable && handlers?.onChangeCustomerField)}
-              onChange={(val) => handlers?.onChangeCustomerField?.("email", val)}
-              placeholder="email@company.com"
-              textClassName="text-[9.5px] leading-[1.35] text-[#111827] print:text-black placeholder:text-slate-400"
-              inputClassName="flex-1 min-w-0"
-            />
-          </div>
-
-          <div className="flex items-baseline gap-1.5">
-            <span className="font-bold text-black shrink-0">Phone:</span>
-            <InlinePrintText
-              value={data.customer?.phone || ""}
-              editable={Boolean(editable && handlers?.onChangeCustomerField)}
-              onChange={(val) => handlers?.onChangeCustomerField?.("phone", val)}
-              placeholder="+66..."
-              textClassName="text-[9.5px] leading-[1.35] text-[#111827] print:text-black placeholder:text-slate-400"
-              inputClassName="flex-1 min-w-0"
-            />
-          </div>
-
-          <div className="flex items-baseline gap-1.5">
-            <span className="font-bold text-black shrink-0">Tax ID:</span>
-            <InlinePrintText
-              value={data.customer?.taxId || ""}
-              editable={Boolean(editable && handlers?.onChangeCustomerField)}
-              onChange={(val) => handlers?.onChangeCustomerField?.("taxId", val)}
-              placeholder="Tax ID (optional)"
-              textClassName="text-[9.5px] leading-[1.35] text-[#111827] print:text-black placeholder:text-slate-400"
-              inputClassName="flex-1 min-w-0"
-            />
-          </div>
-        </div>
+        <QuotationCustomerInfoSection
+          editable={editable}
+          customer={data.customer}
+          customerOptions={data.customerOptions}
+          isLoadingCustomers={data.isLoadingCustomers}
+          selectedAddressId={data.selectedAddressId}
+          selectedContactId={data.selectedContactId}
+          contactOptions={data.contactOptions}
+          addressOptions={data.addressOptions}
+          isCustomerInfoModifiedFromCrm={data.isCustomerInfoModifiedFromCrm}
+          onSelectCustomer={handlers?.onSelectCustomer}
+          onSelectAddressId={handlers?.onSelectAddressId}
+          onSelectContactId={handlers?.onSelectContactId}
+          onResetCustomerFieldsToCrm={handlers?.onResetCustomerFieldsToCrm}
+          onChangeCustomerField={handlers?.onChangeCustomerField}
+        />
 
         {/* Right: DOCUMENT INFORMATION */}
         <div className="col-span-5 min-w-0 space-y-[2px]">
@@ -1753,13 +1560,41 @@ export function QuotationFormalDocument({
                 <span className="font-bold text-black shrink-0">
                   Shipping mark:
                 </span>
-                <InlinePrintText
+                <QuotationInlineComboField
+                  ariaLabel="Shipping mark"
                   value={data.shippingMark}
                   editable={Boolean(editable && handlers?.onChangeShippingMark)}
                   onChange={(val) => handlers?.onChangeShippingMark?.(val)}
-                  placeholder="Optional shipping mark..."
+                  options={(data.shippingMarkOptions || []).map((sm) => ({
+                    id: sm.id,
+                    value: sm.mark,
+                    label: sm.mark,
+                    badge: sm.isDefault ? "Default" : undefined,
+                    sublabel: `Used ${sm.usageCount} ${sm.usageCount === 1 ? "time" : "times"}`,
+                    isDefault: sm.isDefault,
+                  }))}
+                  placeholder={
+                    data.customer
+                      ? "Type or select saved shipping mark..."
+                      : "Optional shipping mark..."
+                  }
+                  headerLabel="Account Shipping Marks"
+                  emptyText={
+                    data.customer
+                      ? "No saved shipping marks yet — type above to create one"
+                      : "Select an Account above to reuse shipping marks"
+                  }
+                  minMenuWidth={280}
+                  allowClear={true}
+                  allowCreate={Boolean(data.customer && handlers?.onSaveShippingMark)}
+                  createLabelPrefix="Save mark for Account"
+                  onCreateOption={handlers?.onSaveShippingMark}
+                  onSetDefaultOption={handlers?.onSetDefaultShippingMark}
+                  onDeleteOption={handlers?.onDeleteShippingMark}
+                  openOnFocusWhenEmpty={Boolean(
+                    (data.shippingMarkOptions || []).length > 0
+                  )}
                   textClassName="text-[9.5px] leading-[1.35] text-[#111827] print:text-black placeholder:text-slate-400"
-                  inputClassName="flex-1 min-w-0"
                 />
               </div>
             </div>

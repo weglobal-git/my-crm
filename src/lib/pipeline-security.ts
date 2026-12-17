@@ -63,6 +63,7 @@ type RecipientPermissionMeta = {
 const pipelineRecipientMetaCache = new Map<string, { expiresAt: number; recipients: RecipientPermissionMeta[] }>();
 type CachedOpportunityAccess = {
   id: string;
+  topic: string;
   companyId: string | null;
   ownerId: string;
   aiInboxDepartmentId: string | null;
@@ -161,6 +162,7 @@ export async function requireOpportunityAccess(
       where: { id: opportunityId, ...buildOpportunityAccessWhere(actor) },
       select: {
         id: true,
+        topic: true,
         companyId: true,
         ownerId: true,
         aiInboxDepartmentId: true,

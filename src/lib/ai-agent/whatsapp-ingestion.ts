@@ -415,6 +415,16 @@ async function resolveOrCreateExportDealForWhatsAppThread(params: {
         phones: [params.phoneE164],
         type: 'CUSTOMER',
         status: 'UNQUALIFIED',
+        contacts: {
+          create: {
+            name: displayLabel,
+            phone: params.phoneE164,
+            phones: [params.phoneE164],
+            type: 'CUSTOMER',
+            status: 'UNQUALIFIED',
+            isActive: true,
+          },
+        },
       },
       select: { id: true, name: true, displayName: true },
     });

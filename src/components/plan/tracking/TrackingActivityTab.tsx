@@ -8,7 +8,11 @@ import type {
   TrackingActivityType,
   TrackingGoal,
 } from "@/lib/plan/core/tracking-types";
+import type { TrackingAiOverviewDto } from "@/lib/plan/core/tracking-ai-overview";
+import type { AiOverviewShellSourceKind } from "@/components/ui/AiOverviewShell";
+import { ScrollableOverviewViewport } from "@/components/ui/ScrollableOverviewViewport";
 import { TrackingAiOverviewCard } from "./TrackingAiOverviewCard";
+import type { TrackingAdvisorLaunchPayload } from "./TrackingAiAdvisorDrawer";
 
 export type ActivitySubTab = "activity" | "system";
 
@@ -21,6 +25,10 @@ interface TrackingActivityTabProps {
   searchQuery: string;
   activities: TrackingActivityDto[];
   isLoadingActivities: boolean;
+  advisorTurnCount?: number;
+  onOpenAdvisor?: (req: TrackingAdvisorLaunchPayload) => void;
+  onSelectSource?: (source: AiOverviewShellSourceKind) => void;
+  onOverviewLoaded?: (overview: TrackingAiOverviewDto | null) => void;
   onChangeGoal?: (nextGoal: TrackingGoal) => Promise<void>;
   onLogActivity: (payload: {
     activityType: TrackingActivityType;
@@ -56,7 +64,7 @@ function getBadgeStyle(type: TrackingActivityType): {
     case "EMAIL_REPLY":
       return {
         label: "Customer Replied",
-        bubbleCls: "bg-[#3A3B3C] border border-[#C7F33C]",
+        bubbleCls: "bg-[#3A3B3C]",
         tagCls: "bg-[#C7F33C] text-black",
       };
     case "EMAIL_SENT":
@@ -112,6 +120,10 @@ export const TrackingActivityTab = React.memo(function TrackingActivityTab({
   searchQuery,
   activities,
   isLoadingActivities,
+  advisorTurnCount = 0,
+  onOpenAdvisor,
+  onSelectSource,
+  onOverviewLoaded,
   onChangeGoal,
   onLogActivity,
 }: TrackingActivityTabProps) {
@@ -217,20 +229,35 @@ export const TrackingActivityTab = React.memo(function TrackingActivityTab({
     [activities]
   );
 
+  const topOverviewNode =
+    subTab === "activity" && !searchQuery.trim() ? (
+      <TrackingAiOverviewCard
+        entityId={entityId}
+        scope="activity"
+        trackingStage={trackingStage}
+        trackingGoal={trackingGoal}
+        hasUnreadReply={hasUnreadReply}
+        latestActivityId={latestHumanActivity?.id ?? null}
+        activitiesCount={activities.length}
+        advisorTurnCount={advisorTurnCount}
+        onOpenAdvisor={onOpenAdvisor}
+        onSelectSource={onSelectSource}
+        onOverviewLoaded={onOverviewLoaded}
+        onChangeGoal={onChangeGoal}
+      />
+    ) : null;
+
   return (
     <div className="flex flex-col flex-1 min-h-0">
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-4 flex flex-col gap-4 hide-scrollbar">
-        {subTab === "activity" && !searchQuery.trim() && (
-          <TrackingAiOverviewCard
-            entityId={entityId}
-            trackingStage={trackingStage}
-            trackingGoal={trackingGoal}
-            hasUnreadReply={hasUnreadReply}
-            latestActivityId={latestHumanActivity?.id ?? null}
-            activitiesCount={activities.length}
-            onChangeGoal={onChangeGoal}
-          />
-        )}
+      <ScrollableOverviewViewport
+        topOverview={topOverviewNode}
+        scrollClassName="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-4 hide-scrollbar"
+        contentClassName="flex flex-col gap-4 min-w-0"
+        initialScrollToBottom={false}
+        contentLength={filteredActivities.length}
+        warpBottomLabel="Jump to bottom"
+        resetKey={`${entityId}:activity:${subTab}`}
+      >
         {isLoadingActivities ? (
           <div className="flex flex-col gap-4 w-full">
             {[1, 2, 3].map((i) => (
@@ -282,6 +309,9 @@ export const TrackingActivityTab = React.memo(function TrackingActivityTab({
               );
             }
 
+            const isLatestHuman =
+              subTab === "activity" && act.id === latestHumanActivity?.id;
+
             return (
               <div key={act.id} className="flex gap-2.5 items-start">
                 <span className="w-8 h-8 rounded-full bg-[#3A3B3C] text-[10px] font-bold text-slate-200 flex items-center justify-center shrink-0">
@@ -289,7 +319,9 @@ export const TrackingActivityTab = React.memo(function TrackingActivityTab({
                 </span>
                 <div className="flex-1 min-w-0">
                   <div
-                    className={`rounded-2xl rounded-tl-sm px-3.5 py-2.5 space-y-1 ${meta.bubbleCls}`}
+                    className={`rounded-2xl rounded-tl-sm px-3.5 py-2.5 space-y-1 ${meta.bubbleCls} ${
+                      isLatestHuman ? "border border-[#C7F33C]" : ""
+                    }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
@@ -328,7 +360,7 @@ export const TrackingActivityTab = React.memo(function TrackingActivityTab({
             );
           })
         )}
-      </div>
+      </ScrollableOverviewViewport>
 
       {subTab === "activity" &&
         (dockEl ? createPortal(bottomComposerBar, dockEl) : bottomComposerBar)}

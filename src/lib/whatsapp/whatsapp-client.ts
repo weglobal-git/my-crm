@@ -174,20 +174,49 @@ export async function sendWhatsAppTextMessage(
     });
 
     const rawText = await res.text();
-    let parsed: { messages?: Array<{ id?: string }>; error?: { message?: string } } = {};
+    let parsed: {
+      messages?: Array<{ id?: string }>;
+      _data?: { messages?: Array<{ id?: string }> } | Array<{ id?: string }>;
+      _errors?: Array<string | { message?: string }>;
+      error?: { message?: string; code?: number; error_data?: { details?: string } };
+    } = {};
     try {
       parsed = rawText ? JSON.parse(rawText) : {};
     } catch {}
 
     if (!res.ok) {
-      const msg = parsed.error?.message || rawText.slice(0, 260) || `HTTP ${res.status}`;
-      console.error('[WHATSAPP-SEND-ERROR]', res.status, msg);
-      return { ok: false, error: `WhatsApp API ${res.status}: ${msg}` };
+      const firstChakraErr = Array.isArray(parsed._errors) ? parsed._errors[0] : undefined;
+      const chakraErrMsg =
+        typeof firstChakraErr === 'string'
+          ? firstChakraErr
+          : firstChakraErr?.message;
+      const metaCode = parsed.error?.code;
+      const rawMsg =
+        chakraErrMsg ||
+        parsed.error?.error_data?.details ||
+        parsed.error?.message ||
+        rawText.slice(0, 260) ||
+        `HTTP ${res.status}`;
+
+      if (metaCode === 131047 || /24\s*hour|re-engagement/i.test(rawMsg)) {
+        return {
+          ok: false,
+          error:
+            'Meta 24h window closed (>24h since customer last replied). Click "Open WA" to send from your WhatsApp app and reopen the window.',
+        };
+      }
+
+      console.error('[WHATSAPP-SEND-ERROR]', res.status, rawMsg);
+      return { ok: false, error: `WhatsApp API ${res.status}: ${rawMsg}` };
     }
+
+    const nestedMessages =
+      parsed._data && !Array.isArray(parsed._data) ? parsed._data.messages : undefined;
+    const messageId = parsed.messages?.[0]?.id || nestedMessages?.[0]?.id;
 
     return {
       ok: true,
-      messageId: parsed.messages?.[0]?.id,
+      messageId,
     };
   } catch (err) {
     return {

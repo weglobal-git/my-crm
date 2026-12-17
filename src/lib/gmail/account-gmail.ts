@@ -428,41 +428,20 @@ export async function fetchAccountGmailHistory(params: {
     };
   }
 
-  const [company, boundEmailThreads] = await Promise.all([
-    prisma.company.findUnique({
-      where: { id: params.companyId },
-      select: {
-        id: true,
-        email: true,
-        emails: true,
-        contacts: {
-          where: { isActive: true },
-          select: { email: true },
-        },
-        exportEntities: {
-          select: {
-            generalEmail: true,
-            rootDomain: true,
-            website: true,
-            contacts: { select: { email: true } },
-          },
-          take: 5,
-        },
+  // Strict Account-only single source of truth:
+  // Match Gmail threads EXCLUSIVELY from emails saved on the Account tab (Company Profile + People).
+  const company = await prisma.company.findUnique({
+    where: { id: params.companyId },
+    select: {
+      id: true,
+      email: true,
+      emails: true,
+      contacts: {
+        where: { isActive: true },
+        select: { email: true, emails: true },
       },
-    }),
-    prisma.channelThread.findMany({
-      where: {
-        platform: "EMAIL",
-        status: "ACTIVE",
-        OR: [
-          { companyId: params.companyId },
-          ...(params.dealId ? [{ pinnedOpportunityId: params.dealId }] : []),
-        ],
-      },
-      select: { externalThreadId: true, displayName: true },
-      take: 15,
-    }),
-  ]);
+    },
+  });
 
   if (!company) {
     return {
@@ -477,25 +456,21 @@ export async function fetchAccountGmailHistory(params: {
     };
   }
 
-  const exportContactEmails: Array<string | null> = [];
-  const exportDomains: Array<string | null> = [];
-  const exportWebsites: Array<string | null> = [];
-  for (const ent of company.exportEntities) {
-    if (ent.generalEmail) exportContactEmails.push(ent.generalEmail);
-    if (ent.rootDomain) exportDomains.push(ent.rootDomain);
-    if (ent.website) exportWebsites.push(ent.website);
-    for (const c of ent.contacts) {
-      if (c.email) exportContactEmails.push(c.email);
+  const accountContactEmails: Array<string | null> = [];
+  for (const c of company.contacts) {
+    if (c.email) accountContactEmails.push(c.email);
+    for (const e of c.emails) {
+      if (e) accountContactEmails.push(e);
     }
   }
 
   const targets = collectAccountEmailTargets({
     companyEmail: company.email,
     companyEmails: company.emails,
-    contactEmails: [...company.contacts.map((c) => c.email), ...exportContactEmails],
-    boundChannelEmails: boundEmailThreads.flatMap((t) => [t.externalThreadId, t.displayName]),
-    exportEntityDomains: exportDomains,
-    exportEntityWebsites: exportWebsites,
+    contactEmails: accountContactEmails,
+    boundChannelEmails: [],
+    exportEntityDomains: [],
+    exportEntityWebsites: [],
     internalEmails: activeMailboxes.map((m) => m.cfg.emailAddress),
   });
 

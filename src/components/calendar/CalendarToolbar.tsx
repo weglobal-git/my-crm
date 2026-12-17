@@ -3,6 +3,10 @@
 import React from 'react';
 import { ChevronLeft, ChevronRight, SlidersHorizontal, Plus, Search, Loader2, CalendarDays, PackageCheck, Truck, Coffee } from 'lucide-react';
 import { useDroppable } from '@dnd-kit/core';
+import {
+  CALENDAR_NAV_NEXT_DROP_ID,
+  CALENDAR_NAV_PREV_DROP_ID,
+} from '@/lib/calendar/calendar-move';
 import type { CalendarFilters } from '@/lib/calendar/calendar-filters';
 import type { CalendarItemType } from '@/lib/calendar/calendar-dto';
 
@@ -56,14 +60,12 @@ export const CalendarToolbar: React.FC<CalendarToolbarProps> = ({
 }: CalendarToolbarProps) => {
   const monthName = MONTH_NAMES[currentMonth - 1] ?? '';
   const { setNodeRef: setPrevDropRef, isOver: isPrevOver } = useDroppable({
-    id: 'cal-nav-prev',
+    id: CALENDAR_NAV_PREV_DROP_ID,
     data: { action: 'navigate-prev' },
-    disabled: !isDragging,
   });
   const { setNodeRef: setNextDropRef, isOver: isNextOver } = useDroppable({
-    id: 'cal-nav-next',
+    id: CALENDAR_NAV_NEXT_DROP_ID,
     data: { action: 'navigate-next' },
-    disabled: !isDragging,
   });
 
   return (
@@ -86,7 +88,13 @@ export const CalendarToolbar: React.FC<CalendarToolbarProps> = ({
             onPointerEnter={onPrevMonthIntent}
             onFocus={onPrevMonthIntent}
             aria-label="Previous Month"
-            className={`w-14 h-7 flex items-center justify-center rounded-xl border bg-[#3A3B3C] text-slate-300 hover:bg-[#4E4F50] hover:text-white transition-colors cursor-pointer ${isPrevOver ? 'border-[#C7F33C] bg-[#C7F33C]/10' : 'border-[#4E4F50]'}`}
+            className={`w-14 h-7 flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+              isDragging && isPrevOver
+                ? 'border-[#C7F33C] bg-[#C7F33C]/15 text-[#C7F33C]'
+                : isDragging
+                ? 'border-[#C7F33C]/45 bg-[#3A3B3C] text-slate-200'
+                : 'border-[#4E4F50] bg-[#3A3B3C] text-slate-300 hover:bg-[#4E4F50] hover:text-white'
+            }`}
           >
             <ChevronLeft className="w-4 h-4" />
           </button>
@@ -105,7 +113,13 @@ export const CalendarToolbar: React.FC<CalendarToolbarProps> = ({
             onPointerEnter={onNextMonthIntent}
             onFocus={onNextMonthIntent}
             aria-label="Next Month"
-            className={`w-14 h-7 flex items-center justify-center rounded-xl border bg-[#3A3B3C] text-slate-300 hover:bg-[#4E4F50] hover:text-white transition-colors cursor-pointer ${isNextOver ? 'border-[#C7F33C] bg-[#C7F33C]/10' : 'border-[#4E4F50]'}`}
+            className={`w-14 h-7 flex items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+              isDragging && isNextOver
+                ? 'border-[#C7F33C] bg-[#C7F33C]/15 text-[#C7F33C]'
+                : isDragging
+                ? 'border-[#C7F33C]/45 bg-[#3A3B3C] text-slate-200'
+                : 'border-[#4E4F50] bg-[#3A3B3C] text-slate-300 hover:bg-[#4E4F50] hover:text-white'
+            }`}
           >
             <ChevronRight className="w-4 h-4" />
           </button>

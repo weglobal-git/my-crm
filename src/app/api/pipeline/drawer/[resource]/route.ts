@@ -99,20 +99,25 @@ export async function GET(
           );
         }
         const forceRefresh = sp.get("forceRefresh") === "1";
+        const cacheOnly = sp.get("cacheOnly") === "1";
         const rawScope = sp.get("scope")?.trim();
         const scope: AiOverviewScope =
           rawScope === "gmail" || rawScope === "whatsapp" || rawScope === "line"
             ? rawScope
             : "activity";
         const accessCtx = await resolveAccessContext();
-        const { actor, opportunity } = await requireOpportunityAccess(dealId, {
-          context: accessCtx,
-          capability: "deal:view",
-        });
-        await requireAnyMenuPermission(actor.id, actor.role, ["pipeline.activity"]);
+        const [{ actor, opportunity }] = await Promise.all([
+          requireOpportunityAccess(dealId, {
+            context: accessCtx,
+            capability: "deal:view",
+          }),
+          requireAnyMenuPermission(accessCtx.userId, accessCtx.role, ["pipeline.activity"]),
+        ]);
         const res = await getOrGenerateDealAiOverviewForActor(actor, dealId, {
           forceRefresh,
+          cacheOnly,
           companyId: opportunity.companyId,
+          dealTopic: opportunity.topic,
           scope,
         });
         return NextResponse.json(res, { headers: NO_STORE_HEADERS });

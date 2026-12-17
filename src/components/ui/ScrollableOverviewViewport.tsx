@@ -159,7 +159,7 @@ export function ScrollableOverviewViewport({
     <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
       {/* Dedicated Top Flex Slot for AI Overview (uniform px-3 py-2 across ALL tabs, ZERO overlap!) */}
       {topOverview && (
-        <div className="shrink-0 w-full px-3 py-2 border-b border-[#3A3B3C]/60 bg-[#252728]">
+        <div className="shrink-0 w-full p-1 bg-[#252728]">
           {topOverview}
         </div>
       )}

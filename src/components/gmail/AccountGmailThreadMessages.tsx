@@ -79,7 +79,7 @@ export function AccountGmailThreadMessages({
         </div>
       </div>
 
-      <div className="divide-y divide-[#3A3B3C]/60">
+      <div className="flex flex-col gap-1.5">
         {messages.map((msg, idx) => {
           const isLatest = idx === messages.length - 1;
           const isExpanded = expandedIds[msg.id] ?? isLatest;
@@ -94,7 +94,14 @@ export function AccountGmailThreadMessages({
             : toList.join(", ") || msg.to;
 
           return (
-            <article key={`${msg.mailboxSlot}:${msg.id}`} className="py-3 first:pt-2">
+            <article
+              key={`${msg.mailboxSlot}:${msg.id}`}
+              className={
+                isLatest
+                  ? "rounded-2xl border border-[#C7F33C]/80 bg-[#2A2C2E]/60 px-3.5 py-3 mt-1"
+                  : `py-3 first:pt-2 ${idx > 0 ? "border-t border-[#3A3B3C]/60" : ""}`
+              }
+            >
               <div
                 role="button"
                 tabIndex={0}

@@ -616,6 +616,7 @@ export function ActivityFeedTab({
   // Memoized timeline processing (prevents O(N) filtering/grouping on every keystroke)
   const {
     comments,
+    latestCommentId,
     latestDueDateLogId,
     postponedCountByLogId,
     bubbleBadgesByLogId,
@@ -640,7 +641,9 @@ export function ActivityFeedTab({
     });
 
     // Hide retired legacy Manager Call logs from Activity feed
-    let list = rawTopLevel.filter((log) => !log.content.startsWith('[URGENT_CALL:'));
+    const visibleTopLevel = rawTopLevel.filter((log) => !log.content.startsWith('[URGENT_CALL:'));
+    const newestCommentId = visibleTopLevel[0]?.id ?? null;
+    let list = visibleTopLevel;
 
     const preparedSearch = prepareSmartSearchQuery(activitySearchQuery);
     if (preparedSearch.tokens.length > 0) {
@@ -665,6 +668,7 @@ export function ActivityFeedTab({
 
     return {
       comments: orderedList,
+      latestCommentId: newestCommentId,
       latestDueDateLogId: latestDueId,
       postponedCountByLogId: postponedMap,
       bubbleBadgesByLogId: bubbleBadgesMap,
@@ -823,6 +827,7 @@ export function ActivityFeedTab({
                   mutateLogs={loadActivityLogs}
                   searchQuery={activitySearchQuery}
                   activeDealDueDate={deal.dueDate ?? null}
+                  isLatest={log.id === latestCommentId}
                   isLatestDueDateLog={log.id === latestDueDateLogId}
                   postponedCount={postponedCountByLogId.get(log.id) || 0}
                   bubbleBadge={bubbleBadgesByLogId.get(log.id)}

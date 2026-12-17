@@ -37,7 +37,16 @@ import {
   normalizeAliasPhrase,
 } from "./quotation-ai-parser";
 import { groupQuotationsByAccount } from "./quotation-history-tree";
-import type { QuotationListItemDTO } from "./quotation-dto";
+import type { QuotationCustomerOptionDTO, QuotationListItemDTO } from "./quotation-dto";
+import {
+  applyAddressSelection,
+  applyContactSelection,
+  buildAccountSearchKeywords,
+  buildCrmCustomerBaseline,
+  buildInitialCustomerSelection,
+  collectAccountChannelOptions,
+  resolveSelectedAddressIdFromSnapshot,
+} from "./customer-selection";
 
 describe("Formal Quotation / Invoice / Packing List DTO & Calculation Engine", () => {
   it("formats, parses, and sanitizes sequential PDF-format document numbers per document type", () => {
@@ -839,6 +848,8 @@ describe("Formal Quotation / Invoice / Packing List DTO & Calculation Engine", (
   it("enforces flat zero-shadow CRM UI, zero native selects, screen-only iOS input font rule, FG lock, wider table proportions, and smooth DnD", () => {
     const files = [
       "../../components/quotation/QuotationCustomerPicker.tsx",
+      "../../components/quotation/QuotationCustomerInfoSection.tsx",
+      "../../components/quotation/QuotationInlineComboField.tsx",
       "../../components/quotation/QuotationFormalDocument.tsx",
       "../../components/quotation/QuotationSidebarControls.tsx",
       "../../components/quotation/QuotationPreviewModal.tsx",
@@ -939,23 +950,33 @@ describe("Formal Quotation / Invoice / Packing List DTO & Calculation Engine", (
     );
     assert.match(composerSrc, /if \(r\.itemType !== "FREE_KEY"\) return r;/);
 
+    const customerInfoSrc = readFileSync(
+      new URL("../../components/quotation/QuotationCustomerInfoSection.tsx", import.meta.url),
+      "utf8"
+    );
     // Verify data integrity locks on Formal Document & Server Actions
-    assert.doesNotMatch(
-      docSrc,
-      /onChangeCustomerField\?\.\("companyName"/,
-      "Company field must be locked to CRM Account (no free-typing companyName)"
-    );
-    assert.doesNotMatch(
-      docSrc,
-      /onChangeCustomerField\?\.\("contactName"/,
-      "Customer field must be bound to CRM Contact ID (no free-typing contactName)"
-    );
-    assert.match(docSrc, /onSelectCustomer/);
-    assert.match(docSrc, /ariaLabel="Company Account"/);
+    for (const src of [docSrc, customerInfoSrc]) {
+      assert.doesNotMatch(
+        src,
+        /onChangeCustomerField\?\.\("companyName"/,
+        "Company field must be locked to CRM Account / Address (no free-typing companyName)"
+      );
+      assert.doesNotMatch(
+        src,
+        /onChangeCustomerField\?\.\("contactName"/,
+        "Customer field must be bound to CRM Contact ID (no free-typing contactName)"
+      );
+    }
+    assert.match(docSrc, /QuotationCustomerInfoSection/);
+    assert.match(customerInfoSrc, /onSelectCustomer/);
+    assert.match(customerInfoSrc, /ariaLabel="Account Scope"/);
+    assert.match(customerInfoSrc, /ariaLabel="Company Account"/);
+    assert.match(customerInfoSrc, /onSelectAddressId/);
+    assert.match(customerInfoSrc, /onSelectContactId/);
+    assert.match(docSrc, /ariaLabel="Shipping mark"/);
     assert.match(docSrc, /ariaLabel="Term of Delivery"/);
     assert.match(docSrc, /ariaLabel="Payment Terms"/);
     assert.match(docSrc, /ariaLabel="Bank Account"/);
-    assert.match(docSrc, /onSelectContactId/);
     assert.match(docSrc, /onSelectSalesOwnerId/);
     assert.match(docSrc, /onUseExportStepPrice/);
     assert.match(docSrc, /onApplyLastQuotedPrice/);
@@ -985,7 +1006,13 @@ describe("Formal Quotation / Invoice / Packing List DTO & Calculation Engine", (
       /[\u0E01-\u0E3A\u0E40-\u0E5B]/,
       "Expected English-only messages in quotation server actions"
     );
-    assert.match(actionsSrc, /companyName:\s*canonicalCompanyName/);
+    const customerServerSrc = readFileSync(
+      new URL("./quotation-customer-server.ts", import.meta.url),
+      "utf8"
+    );
+    assert.match(actionsSrc, /resolveVerifiedCustomerSnapshot/);
+    assert.match(actionsSrc, /recordAccountShippingMarkUsage/);
+    assert.match(customerServerSrc, /companyName:\s*canonicalCompanyName/);
     assert.match(actionsSrc, /getQuotationSalesReps/);
     assert.match(actionsSrc, /getCustomerLastQuotedPrices/);
     assert.match(actionsSrc, /syncQuotationPricesToCompanyPrice/);
@@ -1104,5 +1131,147 @@ describe("Formal Quotation / Invoice / Packing List DTO & Calculation Engine", (
     const filteredByProduct = groupQuotationsByAccount(records, "goat milk");
     assert.equal(filteredByProduct.length, 1);
     assert.equal(filteredByProduct[0].documents[0].quoteNumber, "QT112026-001");
+  });
+
+  it("scopes multi-company addresses, people, multi-value channels, and default shipping marks under a single Account Display Name", () => {
+    const account: QuotationCustomerOptionDTO = {
+      id: "acc_namwhan",
+      name: "Namwhan Official Co., Ltd.",
+      displayName: "Namwhan",
+      country: "Russia",
+      email: "info@namwhan.ru",
+      emails: ["info@namwhan.ru", "billing@namwhan.ru"],
+      phone: "+7 495 111 2222",
+      phones: ["+7 495 111 2222", "+66 81 000 9999"],
+      address: "Legacy address",
+      taxId: "0105550000001",
+      addresses: [
+        {
+          id: "addr_hq",
+          title: "Headquarters",
+          companyName: "Namwhan Official Co., Ltd.",
+          type: "HEADQUARTERS",
+          isDefault: true,
+          address: "16/68 Banglamung, Chonburi 20150, Thailand",
+          country: "Thailand",
+          taxId: "0105550000001",
+          branchNumber: "00000",
+        },
+        {
+          id: "addr_ru",
+          title: "Moscow Import Hub",
+          companyName: "Namwhan Logistics (RU) LLC",
+          type: "SHIPPING",
+          isDefault: false,
+          address: "10 Tverskaya St, Moscow, Russia",
+          country: "Russia",
+          taxId: "RU-7707083893",
+          branchNumber: "00002",
+        },
+      ],
+      shippingMarks: [
+        {
+          id: "sm_1",
+          mark: "SB-NAMWHAN-MOSCOW / C/NO. 1-UP",
+          isDefault: true,
+          usageCount: 4,
+          lastUsedAt: "2026-12-10T00:00:00.000Z",
+        },
+        {
+          id: "sm_2",
+          mark: "NW-AIR-EXPRESS",
+          isDefault: false,
+          usageCount: 1,
+          lastUsedAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+      contacts: [
+        {
+          id: "ct_olga",
+          name: "Olga Ivanova",
+          role: "Purchasing",
+          email: "olga@namwhan.ru",
+          emails: ["olga@namwhan.ru", "INFO@NAMWHAN.RU"],
+          phone: "+7 916 555 0101",
+          phones: ["+7 916 555 0101"],
+        },
+        {
+          id: "ct_ivan",
+          name: "Ivan Petrov",
+          role: "Logistics",
+          email: null,
+          emails: [],
+          phone: "+7 916 555 0202",
+          phones: ["+7 916 555 0202"],
+        },
+      ],
+      openOpportunities: [],
+      lastQuotedAt: null,
+      lastQuoteNumber: null,
+      lastQuoteItemCount: 0,
+      quoteCount: 2,
+    };
+
+    // 1) 1-click Account selection auto-fills default company/address, primary person, channels, and default shipping mark
+    const init = buildInitialCustomerSelection(account);
+    assert.equal(init.addressId, "addr_hq");
+    assert.equal(init.contactId, "ct_olga");
+    assert.equal(init.fields.accountDisplayName, "Namwhan");
+    assert.equal(init.fields.companyName, "Namwhan Official Co., Ltd.");
+    assert.equal(init.fields.contactName, "Olga Ivanova");
+    assert.equal(init.fields.email, "olga@namwhan.ru");
+    assert.equal(init.fields.phone, "+7 916 555 0101");
+    assert.equal(init.fields.taxId, "0105550000001");
+    assert.equal(init.shippingMark, "SB-NAMWHAN-MOSCOW / C/NO. 1-UP");
+
+    // 2) 1-click Company/Address bundle switch updates Company Name + Address + Tax ID + Country atomically
+    const switchedEntity = applyAddressSelection(account, "addr_ru", init.fields);
+    assert.equal(switchedEntity.addressId, "addr_ru");
+    assert.equal(switchedEntity.accountDisplayName, "Namwhan");
+    assert.equal(switchedEntity.companyName, "Namwhan Logistics (RU) LLC");
+    assert.equal(switchedEntity.address, "10 Tverskaya St, Moscow, Russia");
+    assert.equal(switchedEntity.taxId, "RU-7707083893");
+    assert.equal(switchedEntity.country, "Russia");
+    assert.equal(switchedEntity.contactName, "Olga Ivanova");
+
+    // 3) Switching Contact Person updates Customer + Phone and falls back to Account email when contact has no email
+    const switchedPerson = applyContactSelection(account, "ct_ivan", switchedEntity);
+    assert.equal(switchedPerson.contactName, "Ivan Petrov");
+    assert.equal(switchedPerson.phone, "+7 916 555 0202");
+    assert.equal(switchedPerson.email, "info@namwhan.ru");
+
+    // 4) Deduplicated channel options prioritize Selected Contact -> Account -> Other Contacts
+    const channels = collectAccountChannelOptions(account, "ct_olga");
+    assert.deepEqual(
+      channels.emailOptions.map((e) => e.value),
+      ["olga@namwhan.ru", "INFO@NAMWHAN.RU", "billing@namwhan.ru"]
+    );
+    assert.deepEqual(
+      channels.phoneOptions.map((p) => p.value),
+      ["+7 916 555 0101", "+7 495 111 2222", "+66 81 000 9999", "+7 916 555 0202"]
+    );
+    assert.equal(channels.emailOptions[0].isFromSelectedContact, true);
+    assert.equal(channels.phoneOptions[1].sourceLabel, "Account");
+
+    // 5) CRM baseline reflects selected Address + Contact accurately
+    const baseline = buildCrmCustomerBaseline(account, "addr_ru", "ct_ivan");
+    assert.equal(baseline?.companyName, "Namwhan Logistics (RU) LLC");
+    assert.equal(baseline?.taxId, "RU-7707083893");
+    assert.equal(baseline?.phone, "+7 916 555 0202");
+
+    // 6) Re-quote restores addressId from snapshot
+    assert.equal(
+      resolveSelectedAddressIdFromSnapshot(account, {
+        addressId: null,
+        companyName: "Namwhan Logistics (RU) LLC",
+        address: "10 Tverskaya St, Moscow, Russia",
+      }),
+      "addr_ru"
+    );
+
+    // 7) Account search keywords include subsidiary company names and contact people
+    const keywords = buildAccountSearchKeywords(account);
+    assert.ok(keywords.includes("Namwhan Logistics (RU) LLC"));
+    assert.ok(keywords.includes("Olga Ivanova"));
   });
 });

@@ -339,6 +339,8 @@ export const QUOTATION_VALIDITY_DAYS_OPTIONS = [15, 30, 60] as const;
 
 export interface QuotationCustomerSnapshot {
   companyId: string;
+  addressId?: string | null;
+  accountDisplayName?: string | null;
   companyName: string;
   contactName: string | null;
   email: string | null;
@@ -521,20 +523,46 @@ export interface QuotationDetailDTO extends QuotationListItemDTO {
   items: QuotationItemDTO[];
 }
 
+export interface QuotationCustomerAddressOptionDTO {
+  id: string;
+  title: string | null;
+  companyName: string;
+  type: string;
+  isDefault: boolean;
+  address: string;
+  country: string | null;
+  taxId: string | null;
+  branchNumber: string | null;
+}
+
+export interface QuotationShippingMarkOptionDTO {
+  id: string;
+  mark: string;
+  isDefault: boolean;
+  usageCount: number;
+  lastUsedAt: string;
+}
+
 export interface QuotationCustomerOptionDTO {
   id: string;
   name: string;
   displayName: string | null;
   country: string | null;
   email: string | null;
+  emails: string[];
   phone: string | null;
+  phones: string[];
   address: string | null;
   taxId: string | null;
+  addresses: QuotationCustomerAddressOptionDTO[];
+  shippingMarks: QuotationShippingMarkOptionDTO[];
   contacts: Array<{
     id: string;
     name: string;
     email: string | null;
+    emails: string[];
     phone: string | null;
+    phones: string[];
     role: string | null;
   }>;
   openOpportunities: Array<{

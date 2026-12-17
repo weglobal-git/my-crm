@@ -32,6 +32,11 @@ import {
   sanitizeContactContactabilityInput,
   isUnfilteredAccountStatusQuery,
 } from "./action-result";
+import {
+  buildInitialContactsForCompany,
+  LAST_CONTACT_DELETE_ERROR,
+  wouldLeaveAccountWithoutActiveContact,
+} from "./account-people-invariant";
 
 describe("Account Cards — Fast Redesign Unit Tests", () => {
   describe("Success Rate Calculation (Parity with getAccountOverview)", () => {
@@ -468,6 +473,63 @@ describe("Account Cards — Fast Redesign Unit Tests", () => {
       assert.equal(parseAccountCardDensity("%22standard%22"), "standard");
       assert.equal(parseAccountCardDensity("unexpected"), "compact");
       assert.equal(parseExplicitAccountCardDensity("unexpected"), null);
+    });
+  });
+
+  describe("Universal Account People Invariant (>= 1 Active Contact)", () => {
+    const baseCompany = {
+      id: "comp_1",
+      name: "Namwhan Official Co., Ltd.",
+      displayName: "Namwhan",
+      email: "info@namwhan.ru",
+      emails: ["info@namwhan.ru"],
+      phone: "+7 495 111 2222",
+      phones: ["+7 495 111 2222"],
+      type: ContactType.CUSTOMER,
+      status: ContactStatus.QUALIFIED,
+    };
+
+    it("creates a default active contact using Display Name when no people are provided", () => {
+      const rows = buildInitialContactsForCompany(baseCompany, []);
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].name, "Namwhan");
+      assert.equal(rows[0].email, "info@namwhan.ru");
+      assert.equal(rows[0].phone, "+7 495 111 2222");
+      assert.equal(rows[0].isActive, true);
+    });
+
+    it("creates caller-supplied people and inherits Account channels on the primary contact when left blank", () => {
+      const rows = buildInitialContactsForCompany(baseCompany, [
+        { name: "Olga Ivanova", role: "Purchasing" },
+        { name: "Ivan Petrov", email: "ivan@namwhan.ru" },
+      ]);
+      assert.equal(rows.length, 2);
+      assert.equal(rows[0].name, "Olga Ivanova");
+      assert.equal(rows[0].role, "Purchasing");
+      assert.equal(rows[0].email, "info@namwhan.ru");
+      assert.equal(rows[0].phone, "+7 495 111 2222");
+      assert.equal(rows[1].name, "Ivan Petrov");
+      assert.equal(rows[1].email, "ivan@namwhan.ru");
+      assert.equal(rows[1].phone, null);
+    });
+
+    it("detects when deleting contact(s) would leave an account with 0 active contacts", async () => {
+      const mockDb = {
+        contact: {
+          count: async ({ where }: { where: { id: { notIn: string[] } } }) =>
+            where.id.notIn.includes("ct_only") ? 0 : 1,
+        },
+      } as unknown as Parameters<typeof wouldLeaveAccountWithoutActiveContact>[0];
+
+      assert.equal(
+        await wouldLeaveAccountWithoutActiveContact(mockDb, "comp_1", ["ct_only"]),
+        true
+      );
+      assert.equal(
+        await wouldLeaveAccountWithoutActiveContact(mockDb, "comp_1", ["ct_extra"]),
+        false
+      );
+      assert.match(LAST_CONTACT_DELETE_ERROR, /at least 1 active contact/i);
     });
   });
 });

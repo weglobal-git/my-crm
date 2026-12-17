@@ -45,6 +45,15 @@ export interface AvailableLineGroupOption {
   pinnedOpportunityTopic: string | null;
 }
 
+export interface AccountPhoneCandidateDTO {
+  phoneE164: string;
+  rawPhone: string;
+  label: string;
+  source: "ACCOUNT" | "CONTACT";
+  connected: boolean;
+  threadId: string | null;
+}
+
 export interface AccountChatInboxResponse {
   channel: ChatInboxChannel;
   transportConfigured: boolean;
@@ -52,6 +61,7 @@ export interface AccountChatInboxResponse {
   botBasicId?: string;
   threads: AccountChatThreadDTO[];
   suggestedPhones: string[];
+  accountPhones?: AccountPhoneCandidateDTO[];
   availableLineGroups: AvailableLineGroupOption[];
 }
 
@@ -60,15 +70,18 @@ export interface DealChannelSummaryDTO {
     connected: boolean;
     hasMailboxConnected: boolean;
     hasCustomerEmail: boolean;
+    hasMessages: boolean;
     unreadCount: number;
   };
   whatsapp: {
     connected: boolean;
+    hasMessages: boolean;
     threadCount: number;
     unreadCount: number;
   };
   line: {
     connected: boolean;
+    hasMessages: boolean;
     threadCount: number;
     unreadCount: number;
   };

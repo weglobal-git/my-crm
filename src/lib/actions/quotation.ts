@@ -50,6 +50,11 @@ import {
   ProductOverviewDTO,
   extractFallbackGrossWeight,
 } from "@/lib/product/product-dto";
+import {
+  fetchQuotationCustomerOptions,
+  recordAccountShippingMarkUsage,
+  resolveVerifiedCustomerSnapshot,
+} from "@/lib/quotation/quotation-customer-server";
 
 async function requireQuotationAccess() {
   const session = await getServerSession(authOptions);
@@ -169,6 +174,7 @@ function parseCustomerSnapshot(
   raw: unknown,
   fallback: {
     companyId: string;
+    accountDisplayName?: string | null;
     companyName: string;
     country?: string | null;
     email?: string | null;
@@ -181,6 +187,9 @@ function parseCustomerSnapshot(
     const obj = raw as Partial<QuotationCustomerSnapshot>;
     return {
       companyId: obj.companyId || fallback.companyId,
+      addressId: obj.addressId ?? null,
+      accountDisplayName:
+        obj.accountDisplayName ?? fallback.accountDisplayName ?? fallback.companyName,
       companyName: obj.companyName || fallback.companyName,
       contactName: obj.contactName ?? null,
       email: obj.email ?? fallback.email ?? null,
@@ -192,6 +201,8 @@ function parseCustomerSnapshot(
   }
   return {
     companyId: fallback.companyId,
+    addressId: null,
+    accountDisplayName: fallback.accountDisplayName ?? fallback.companyName,
     companyName: fallback.companyName,
     contactName: null,
     email: fallback.email ?? null,
@@ -202,144 +213,9 @@ function parseCustomerSnapshot(
   };
 }
 
-function formatCompanyAddress(addr?: {
-  formattedAddress?: string | null;
-  addressLine1?: string | null;
-  addressLine2?: string | null;
-  subdistrict?: string | null;
-  district?: string | null;
-  province?: string | null;
-  postalCode?: string | null;
-  country?: string | null;
-} | null): string | null {
-  if (!addr) return null;
-  if (addr.formattedAddress?.trim()) return addr.formattedAddress.trim();
-  const parts = [
-    addr.addressLine1,
-    addr.addressLine2,
-    addr.subdistrict,
-    addr.district,
-    addr.province,
-    addr.postalCode,
-    addr.country,
-  ]
-    .map((p) => p?.trim())
-    .filter(Boolean);
-  return parts.length > 0 ? parts.join(", ") : null;
-}
-
 export async function getQuotationCustomers(): Promise<QuotationCustomerOptionDTO[]> {
   await requireQuotationAccess();
-
-  const companies = await prisma.company.findMany({
-    select: {
-      id: true,
-      name: true,
-      displayName: true,
-      country: true,
-      email: true,
-      emails: true,
-      phone: true,
-      phones: true,
-      address: true,
-      contacts: {
-        where: { isActive: true },
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          phone: true,
-          role: true,
-        },
-        orderBy: [{ createdAt: "asc" }],
-      },
-      addresses: {
-        select: {
-          taxId: true,
-          formattedAddress: true,
-          addressLine1: true,
-          addressLine2: true,
-          subdistrict: true,
-          district: true,
-          province: true,
-          postalCode: true,
-          country: true,
-          isDefault: true,
-        },
-        orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
-        take: 1,
-      },
-      opportunities: {
-        where: { status: "OPEN" },
-        select: {
-          id: true,
-          topic: true,
-        },
-        orderBy: [{ updatedAt: "desc" }],
-        take: 10,
-      },
-      quotations: {
-        select: {
-          quoteNumber: true,
-          createdAt: true,
-          _count: {
-            select: { items: true },
-          },
-        },
-        orderBy: [{ createdAt: "desc" }],
-        take: 1,
-      },
-      _count: {
-        select: { quotations: true },
-      },
-    },
-  });
-
-  const mapped: QuotationCustomerOptionDTO[] = companies.map((c) => {
-    const latestQuote = c.quotations[0] || null;
-    const defaultAddr = c.addresses[0] || null;
-    const resolvedAddress =
-      formatCompanyAddress(defaultAddr) || c.address?.trim() || null;
-    const primaryEmail = c.email?.trim() || c.emails?.[0]?.trim() || null;
-    const primaryPhone = c.phone?.trim() || c.phones?.[0]?.trim() || null;
-
-    return {
-      id: c.id,
-      name: c.name,
-      displayName: c.displayName,
-      country: c.country || defaultAddr?.country || null,
-      email: primaryEmail,
-      phone: primaryPhone,
-      address: resolvedAddress,
-      taxId: defaultAddr?.taxId?.trim() || null,
-      contacts: c.contacts.map((ct) => ({
-        id: ct.id,
-        name: ct.name,
-        email: ct.email,
-        phone: ct.phone,
-        role: ct.role,
-      })),
-      openOpportunities: c.opportunities.map((op) => ({
-        id: op.id,
-        topic: op.topic,
-      })),
-      lastQuotedAt: latestQuote ? latestQuote.createdAt.toISOString() : null,
-      lastQuoteNumber: latestQuote?.quoteNumber || null,
-      lastQuoteItemCount: latestQuote?._count.items || 0,
-      quoteCount: c._count.quotations,
-    };
-  });
-
-  return mapped.sort((a, b) => {
-    if (a.lastQuotedAt && b.lastQuotedAt) {
-      return b.lastQuotedAt.localeCompare(a.lastQuotedAt);
-    }
-    if (a.lastQuotedAt) return -1;
-    if (b.lastQuotedAt) return 1;
-    const nameA = (a.displayName || a.name || "").trim();
-    const nameB = (b.displayName || b.name || "").trim();
-    return nameA.localeCompare(nameB, undefined, { sensitivity: "base" });
-  });
+  return fetchQuotationCustomerOptions();
 }
 
 export async function getQuotationSalesReps(): Promise<QuotationSalesRepOptionDTO[]> {
@@ -678,7 +554,8 @@ function mapQuotationRecordToDetailDTO(record: FullQuotationRecord): QuotationDe
   const companyDisplayName = record.company.displayName || record.company.name;
   const customerSnapshot = parseCustomerSnapshot(record.customerSnapshot, {
     companyId: record.companyId,
-    companyName: companyDisplayName,
+    accountDisplayName: companyDisplayName,
+    companyName: record.company.name || companyDisplayName,
     country: record.company.country,
     email: record.company.email,
     phone: record.company.phone,
@@ -832,7 +709,9 @@ function mapQuotationRecordToDetailDTO(record: FullQuotationRecord): QuotationDe
     previewProductNames: items.slice(0, 4).map((i) => i.productNameSnapshot),
     customerSnapshot: {
       ...customerSnapshot,
-      companyName: companyDisplayName,
+      accountDisplayName: companyDisplayName,
+      companyName:
+        customerSnapshot.companyName || record.company.name || companyDisplayName,
       contactName: record.contact?.name || customerSnapshot.contactName,
     },
     bankAccountSnapshot: parseBankAccountSnapshot(record.bankAccountSnapshot),
@@ -1026,18 +905,12 @@ export async function createQuotation(
       : 30;
   const validUntil = new Date(documentDate.getTime() + validDays * 24 * 60 * 60 * 1000);
 
-  // Strictly lock companyName to the verified CRM Company record so snapshots can never drift from companyId
-  const canonicalCompanyName = company.displayName || company.name;
-  const customerSnapshot: QuotationCustomerSnapshot = {
-    companyId: company.id,
-    companyName: canonicalCompanyName,
-    contactName: resolvedContactName || canonicalCompanyName,
-    email: input.customerSnapshot?.email?.trim() || company.email || null,
-    phone: input.customerSnapshot?.phone?.trim() || company.phone || null,
-    address: input.customerSnapshot?.address?.trim() || company.address || null,
-    country: input.customerSnapshot?.country?.trim() || company.country || null,
-    taxId: input.customerSnapshot?.taxId?.trim() || null,
-  };
+  // Strictly verify billing companyName against CRM Account's addresses or Legal/Display Name
+  const customerSnapshot = await resolveVerifiedCustomerSnapshot({
+    company,
+    resolvedContactName,
+    inputSnapshot: input.customerSnapshot,
+  });
 
   const bankAccountSnapshot =
     input.bankAccountSnapshot !== undefined
@@ -1294,6 +1167,10 @@ export async function createQuotation(
     });
   }
 
+  if (input.shippingMark?.trim()) {
+    await recordAccountShippingMarkUsage(company.id, input.shippingMark);
+  }
+
   return {
     success: true,
     quotation: mapQuotationRecordToDetailDTO(created),
@@ -1495,17 +1372,11 @@ export async function updateQuotation(
       : 30;
   const validUntil = new Date(documentDate.getTime() + validDays * 24 * 60 * 60 * 1000);
 
-  const canonicalCompanyName = company.displayName || company.name;
-  const customerSnapshot: QuotationCustomerSnapshot = {
-    companyId: company.id,
-    companyName: canonicalCompanyName,
-    contactName: resolvedContactName || canonicalCompanyName,
-    email: input.customerSnapshot?.email?.trim() || company.email || null,
-    phone: input.customerSnapshot?.phone?.trim() || company.phone || null,
-    address: input.customerSnapshot?.address?.trim() || company.address || null,
-    country: input.customerSnapshot?.country?.trim() || company.country || null,
-    taxId: input.customerSnapshot?.taxId?.trim() || null,
-  };
+  const customerSnapshot = await resolveVerifiedCustomerSnapshot({
+    company,
+    resolvedContactName,
+    inputSnapshot: input.customerSnapshot,
+  });
 
   const bankAccountSnapshot =
     input.bankAccountSnapshot !== undefined
@@ -1707,6 +1578,10 @@ export async function updateQuotation(
     } catch (logErr) {
       console.warn("[updateQuotation] Failed to create opportunity update log:", logErr);
     }
+  }
+
+  if (input.shippingMark?.trim()) {
+    await recordAccountShippingMarkUsage(company.id, input.shippingMark);
   }
 
   return {

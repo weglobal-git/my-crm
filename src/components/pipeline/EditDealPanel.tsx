@@ -17,6 +17,7 @@ import {
   type AiOverviewScope,
   type DealAiOverviewDTO,
 } from "@/lib/ai-agent/types";
+import { readCachedDealOverview, writeCachedDealOverview } from "@/lib/ai-agent/overview-client-cache";
 import { dealChannelSummaryKey } from "@/lib/inbox/account-inbox-core";
 import dynamic from "next/dynamic";
 import { requestDealTransfer } from "@/lib/actions/notification";
@@ -539,10 +540,31 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     ([, id, cid]) => fetchDealChannelSummaryGet({ dealId: id, companyId: cid || null }),
     { revalidateOnFocus: false, dedupingInterval: 15_000 }
   );
+  const isActiveChannelReadyForAi =
+    activeTab === 'gmail'
+      ? Boolean(channelSummary?.gmail.connected && channelSummary?.gmail.hasMessages)
+      : activeTab === 'whatsapp'
+      ? Boolean(channelSummary?.whatsapp.connected && channelSummary?.whatsapp.hasMessages)
+      : activeTab === 'line'
+      ? Boolean(channelSummary?.line.connected && channelSummary?.line.hasMessages)
+      : true;
+  const cachedLocalOverview =
+    isOpen && shouldLoadAiOverview && isActiveChannelReadyForAi
+      ? readCachedDealOverview(deal.id, activeOverviewScope)
+      : null;
   const { data: aiOverviewResponse, isLoading: isLoadingAiOverview, mutate: mutateAiOverview } = useSWR(
-    dealScopedAiOverviewKey(deal.id, activeTab, isOpen, shouldLoadAiOverview),
-    ([, id, scope]) => fetchDealAiOverview(id, { scope }),
-    { revalidateOnFocus: false, dedupingInterval: 10_000 }
+    dealScopedAiOverviewKey(deal.id, activeTab, isOpen, shouldLoadAiOverview && isActiveChannelReadyForAi),
+    async ([, id, scope]) => {
+      const res = await fetchDealAiOverview(id, { scope });
+      if (res.success && res.data) writeCachedDealOverview(id, scope, res.data);
+      return res;
+    },
+    {
+      fallbackData: cachedLocalOverview ? { success: true, data: cachedLocalOverview } : undefined,
+      revalidateOnFocus: false,
+      revalidateOnReconnect: false,
+      dedupingInterval: 120_000,
+    }
   );
   const aiOverview: DealAiOverviewDTO | null = aiOverviewResponse?.data ?? null;
   const [isGeneratingAiPlan, setIsGeneratingAiPlan] = useState(false);
@@ -551,6 +573,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     setForceShowOverviewDealId(deal.id);
     const res = await fetchDealAiOverview(deal.id, { forceRefresh: true, scope: activeOverviewScope });
     if (res.success && res.data) {
+      writeCachedDealOverview(deal.id, activeOverviewScope, res.data);
       void mutate(['deal-ai-overview', deal.id, activeOverviewScope], res, false);
       void mutateAiOverview(res, false);
       const nextRisk = res.data.riskLevel === 'NONE' ? null : res.data.riskLevel ?? null;
@@ -1353,8 +1376,18 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               subBarTabs={buildActivityWorkspaceSubTabs({ canShowInboxSubTabs, hasPendingAiPlan: Boolean(deal.hasPendingAiPlan), channelSummary, activeTab })}
               activeSubBarTab={activeTab}
               onSubBarTabChange={(tabId) => setActiveTab(tabId as TabType)}
-              aiOverview={aiOverview}
-              isLoadingAiOverview={shouldLoadAiOverview && isLoadingAiOverview}
+              aiOverview={isActiveChannelReadyForAi ? aiOverview : null}
+              isLoadingAiOverview={shouldLoadAiOverview && isActiveChannelReadyForAi && isLoadingAiOverview}
+              channelSummary={channelSummary}
+              onOpenChannelSettings={
+                canManageChannels || canManageAiMemory
+                  ? () => {
+                      setActionsDrawerInitialTab('ai');
+                      markSubDrawerOpened('actions');
+                      setIsActionsDrawerOpen(true);
+                    }
+                  : undefined
+              }
               canDecideAiPlan={canDecideAiPlan}
               advisorTurnCount={advisorTurns.length}
               onOpenAdvisor={openAiAdvisor}

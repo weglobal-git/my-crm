@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 export type TrackingOverviewSource = "EMAIL" | "ACTIVITY" | "INTEL" | "FINANCE";
+export type TrackingOverviewScope = "activity" | "gmail";
 
 export interface TrackingAiOverviewBullet {
   label: string;
@@ -9,6 +10,7 @@ export interface TrackingAiOverviewBullet {
 }
 
 export interface TrackingAiOverviewDto {
+  scope?: TrackingOverviewScope;
   leadBeforeHighlight: string;
   highlightedPhrase: string;
   leadAfterHighlight: string;
@@ -25,6 +27,7 @@ export interface TrackingAiOverviewDto {
 
 export interface TrackingOverviewContextInput {
   entityId: string;
+  scope?: TrackingOverviewScope;
   companyName: string;
   countryCode: string;
   countryName: string;
@@ -113,6 +116,13 @@ export const TRACKING_AI_OVERVIEW_SYSTEM_INSTRUCTION = `คุณคือ "SB I
 5. ระบุ sources เฉพาะแหล่งที่มีจริงจาก: EMAIL, ACTIVITY, INTEL, FINANCE
 6. closingNote 1 ประโยคสั้นๆ แนะนำสิ่งที่ควรตามต่อแบบสร้างสรรค์`;
 
+export const TRACKING_GMAIL_OVERVIEW_SYSTEM_INSTRUCTION = `คุณคือ "SB Interlab Gmail AI Overview" ผู้ช่วยสรุปบทสนทนาอีเมล Gmail กับลูกค้ารายนี้ สไตล์ Google AI Overview:
+1. สรุปเฉพาะข้อเท็จจริงจากประวัติอีเมล Gmail ที่ให้ไว้เท่านั้น ห้ามแต่งเรื่องหรือเดาข้อมูลที่ไม่มีในอีเมล (ภาษาไทย กระชับ อ่านจบใน 3-5 วินาที)
+2. ประโยคเปิดต้องระบุสถานะอีเมลล่าสุดให้ชัดว่าฝ่ายเราส่งไปหรือลูกค้าตอบกลับมาแล้ว และใช้ highlightedPhrase 1 วลีสั้นๆ เน้นประเด็นสำคัญที่สุดในอีเมลล่าสุด
+3. เขียน bullets 2-3 ข้อสั้นๆ (ข้อละ 1 ประโยค) เช่น "ประเด็นล่าสุดในอีเมล", "คำถามหรือสิ่งที่ลูกค้ารอ", "แนวทางตอบกลับที่แนะนำ"
+4. ระบุ sources เป็น ["EMAIL"] เท่านั้น
+5. closingNote 1 ประโยคสั้นๆ แนะนำว่าควรกดตอบกลับหรือติดตามอีเมลนี้อย่างไร`;
+
 function goalLabelTh(goal: string | null): string {
   switch (goal) {
     case "OEM_ODM":
@@ -158,7 +168,8 @@ export function computeTrackingOverviewFingerprint(
 ): string {
   const latestAct = input.recentActivities[0];
   const payload = JSON.stringify({
-    v: 2,
+    v: 3,
+    scope: input.scope || "activity",
     stage: input.trackingStage || "PITCH_SENT",
     goal: input.trackingGoal || "OBM_DISTRIBUTOR",
     unread: input.hasUnreadReply,
@@ -234,6 +245,7 @@ export function buildZeroTokenEmptyOverview(
 ): TrackingAiOverviewDto {
   const stageTh = stageLabelTh(input.trackingStage);
   return {
+    scope: input.scope || "activity",
     leadBeforeHighlight: `${input.companyName} (${input.countryName}) อยู่ในขั้นตอน`,
     highlightedPhrase: `${stageTh} และยังไม่มีประวัติการติดต่อ`,
     leadAfterHighlight: "",

@@ -148,7 +148,9 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
           forceRefresh: true,
         }),
       { revalidate: false }
-    );
+    ).then(() => {
+      void globalMutate((key) => Array.isArray(key) && key[0] === "deal-channel-summary");
+    });
   };
 
   const history = response?.data;

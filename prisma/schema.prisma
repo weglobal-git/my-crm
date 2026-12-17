@@ -179,6 +179,7 @@ model Company {
   opportunities Opportunity[]
   quotations    Quotation[]
   addresses      CompanyAddress[]
+  shippingMarks  CompanyShippingMark[]
   logs           CompanyLog[]
   saleTargets    CompanySaleTarget[]
   productAliases QuotationProductAlias[]
@@ -211,6 +212,7 @@ model CompanyAddress {
   id               String      @id @default(cuid())
   companyId        String
   title            String?
+  companyName      String?
   type             AddressType @default(BILLING)
   isDefault        Boolean     @default(false)
   taxId            String?
@@ -230,6 +232,22 @@ model CompanyAddress {
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
   @@index([companyId])
+}
+
+model CompanyShippingMark {
+  id         String   @id @default(cuid())
+  companyId  String
+  mark       String
+  isDefault  Boolean  @default(false)
+  usageCount Int      @default(1)
+  lastUsedAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, mark])
+  @@index([companyId, isDefault(sort: Desc), lastUsedAt(sort: Desc)])
 }
 
 model Contact {

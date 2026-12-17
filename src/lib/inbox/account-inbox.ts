@@ -25,6 +25,7 @@ import {
   type AccountChatMessageDTO,
   type AccountChatPlatform,
   type AccountChatThreadDTO,
+  type AccountPhoneCandidateDTO,
   type AvailableLineGroupOption,
   type ChatInboxChannel,
   type DealChannelSummaryDTO,
@@ -147,29 +148,55 @@ export async function syncChakraWhatsAppHistoryForThread(params: {
   return { syncedCount: inserted.count, totalFetched: fetched.messages.length };
 }
 
-function collectSuggestedPhones(params: {
+function collectAccountPhoneCandidates(params: {
+  accountName: string;
   companyPhone?: string | null;
   companyPhones?: string[];
-  contactPhones?: Array<string | null | undefined>;
-  alreadyBoundPhones: ReadonlySet<string>;
+  contacts?: Array<{
+    name?: string | null;
+    phone?: string | null;
+    phones?: string[];
+  }>;
+  boundThreadIdByPhone: ReadonlyMap<string, string>;
   ownBusinessPhoneE164: string;
-}): string[] {
-  const out = new Set<string>();
+}): AccountPhoneCandidateDTO[] {
+  const seen = new Map<string, AccountPhoneCandidateDTO>();
   const ownDigits = params.ownBusinessPhoneE164.replace(/\D/g, "");
 
-  const add = (raw: string | null | undefined) => {
+  const add = (
+    raw: string | null | undefined,
+    label: string,
+    source: "ACCOUNT" | "CONTACT"
+  ) => {
+    if (!raw || !raw.trim()) return;
     const norm = normalizeWhatsAppInputE164(raw);
     if (!norm) return;
     const digits = norm.replace(/\D/g, "");
     if (ownDigits && digits === ownDigits) return;
-    if (params.alreadyBoundPhones.has(norm)) return;
-    out.add(norm);
+    if (seen.has(norm)) return;
+    const threadId = params.boundThreadIdByPhone.get(norm) ?? null;
+    seen.set(norm, {
+      phoneE164: norm,
+      rawPhone: raw.trim(),
+      label: label.trim() || params.accountName,
+      source,
+      connected: Boolean(threadId),
+      threadId,
+    });
   };
 
-  add(params.companyPhone);
-  for (const p of params.companyPhones ?? []) add(p);
-  for (const p of params.contactPhones ?? []) add(p);
-  return Array.from(out).slice(0, 6);
+  add(params.companyPhone, params.accountName, "ACCOUNT");
+  for (const p of params.companyPhones ?? []) {
+    add(p, params.accountName, "ACCOUNT");
+  }
+  for (const c of params.contacts ?? []) {
+    const contactLabel = c.name?.trim() || params.accountName;
+    add(c.phone, contactLabel, "CONTACT");
+    for (const p of c.phones ?? []) {
+      add(p, contactLabel, "CONTACT");
+    }
+  }
+  return Array.from(seen.values()).slice(0, 12);
 }
 
 /**
@@ -252,11 +279,13 @@ export async function fetchAccountChatInbox(params: {
       ? prisma.company.findUnique({
           where: { id: companyId },
           select: {
+            name: true,
+            displayName: true,
             phone: true,
             phones: true,
             contacts: {
               where: { isActive: true },
-              select: { phone: true },
+              select: { name: true, phone: true, phones: true },
             },
           },
         })
@@ -349,21 +378,27 @@ export async function fetchAccountChatInbox(params: {
     };
   });
 
-  const boundPhones = new Set(
-    threads
-      .map((t) => normalizeWhatsAppInputE164(t.phoneE164 || t.externalThreadId))
-      .filter(Boolean)
-  );
-  const suggestedPhones =
-    params.channel === "whatsapp"
-      ? collectSuggestedPhones({
-          companyPhone: company?.phone,
-          companyPhones: company?.phones,
-          contactPhones: company?.contacts.map((c) => c.phone),
-          alreadyBoundPhones: boundPhones,
+  const boundThreadIdByPhone = new Map<string, string>();
+  for (const t of threads) {
+    const norm = normalizeWhatsAppInputE164(t.phoneE164 || t.externalThreadId);
+    if (norm && !boundThreadIdByPhone.has(norm)) {
+      boundThreadIdByPhone.set(norm, t.id);
+    }
+  }
+  const accountPhones =
+    params.channel === "whatsapp" && company
+      ? collectAccountPhoneCandidates({
+          accountName: company.displayName || company.name || "Account",
+          companyPhone: company.phone,
+          companyPhones: company.phones,
+          contacts: company.contacts,
+          boundThreadIdByPhone,
           ownBusinessPhoneE164: normalizeWhatsAppPhoneE164(waCfg.businessPhoneE164),
         })
       : [];
+  const suggestedPhones = accountPhones
+    .filter((p) => !p.connected)
+    .map((p) => p.phoneE164);
 
   const boundThreadIds = new Set(threads.map((t) => t.id));
   const availableLineGroups: AvailableLineGroupOption[] = rawLineGroups
@@ -383,6 +418,7 @@ export async function fetchAccountChatInbox(params: {
     ...(params.channel === "line" ? { botBasicId: lineCfg.botBasicId } : {}),
     threads,
     suggestedPhones,
+    ...(params.channel === "whatsapp" ? { accountPhones } : {}),
     availableLineGroups,
   };
 }
@@ -567,9 +603,55 @@ export async function connectAccountWhatsAppThread(params: {
     };
   }
 
-  const label = params.displayName?.trim() || normalizedPhone;
   const companyId = params.companyId?.trim() || null;
   const dealId = params.dealId?.trim() || null;
+
+  if (!companyId) {
+    return {
+      ok: false,
+      error: "Link an Account to this card and add the customer's phone in Account first.",
+    };
+  }
+
+  // Enforce Account-only single source of truth:
+  // Only phone numbers saved on the Account tab (Profile or People) can be connected to WhatsApp.
+  const company = await prisma.company.findUnique({
+    where: { id: companyId },
+    select: {
+      name: true,
+      displayName: true,
+      phone: true,
+      phones: true,
+      contacts: {
+        where: { isActive: true },
+        select: { name: true, phone: true, phones: true },
+      },
+    },
+  });
+  if (!company) {
+    return { ok: false, error: "Account not found." };
+  }
+
+  const allowedCandidates = collectAccountPhoneCandidates({
+    accountName: company.displayName || company.name || "Account",
+    companyPhone: company.phone,
+    companyPhones: company.phones,
+    contacts: company.contacts,
+    boundThreadIdByPhone: new Map(),
+    ownBusinessPhoneE164: normalizeWhatsAppPhoneE164(waCfg.businessPhoneE164),
+  });
+  const matchedCandidate = allowedCandidates.find(
+    (c) => c.phoneE164 === normalizedPhone
+  );
+  if (!matchedCandidate) {
+    return {
+      ok: false,
+      error:
+        "This phone number is not saved on the Account tab. Add it in Account > Profile or People first.",
+    };
+  }
+
+  const label = matchedCandidate.label || params.displayName?.trim() || normalizedPhone;
 
   const saved = await prisma.$transaction(async (tx) => {
     const thread = await tx.channelThread.upsert({
@@ -810,6 +892,7 @@ export async function fetchDealChannelSummary(params: {
       select: {
         id: true,
         platform: true,
+        lastMessageAt: true,
         lastStaffMessageAt: true,
         messages: {
           where: {
@@ -842,18 +925,23 @@ export async function fetchDealChannelSummary(params: {
 
   let whatsappThreads = 0;
   let whatsappUnread = 0;
+  let whatsappHasMessages = false;
   let lineThreads = 0;
   let lineUnread = 0;
+  let lineHasMessages = false;
 
   for (const t of threads) {
     const lastStaffMs = t.lastStaffMessageAt ? t.lastStaffMessageAt.getTime() : 0;
     const unanswered = t.messages.filter((m) => m.occurredAt.getTime() > lastStaffMs).length;
+    const threadHasAnyMsg = Boolean(t.lastMessageAt || t.messages.length > 0);
     if (t.platform === "WHATSAPP_COEX") {
       whatsappThreads += 1;
       whatsappUnread += unanswered;
+      if (threadHasAnyMsg) whatsappHasMessages = true;
     } else if (t.platform === "LINE_GROUP") {
       lineThreads += 1;
       lineUnread += unanswered;
+      if (threadHasAnyMsg) lineHasMessages = true;
     }
   }
 
@@ -874,25 +962,27 @@ export async function fetchDealChannelSummary(params: {
       }).length
     : 0;
 
-  const gmailConnected = Boolean(
-    hasMailboxConnected &&
-      (hasCustomerEmail || (gmailSummary && gmailSummary.threads.length > 0))
-  );
+  const gmailHasMessages = Boolean(gmailSummary && gmailSummary.threads.length > 0);
+  // Strict Account-only: Gmail channel is only considered connected when Account has a customer email
+  const gmailConnected = Boolean(hasMailboxConnected && hasCustomerEmail);
 
   return {
     gmail: {
       connected: gmailConnected,
       hasMailboxConnected,
       hasCustomerEmail,
+      hasMessages: gmailHasMessages,
       unreadCount: gmailUnreadCount,
     },
     whatsapp: {
       connected: whatsappThreads > 0,
+      hasMessages: whatsappHasMessages,
       threadCount: whatsappThreads,
       unreadCount: whatsappUnread,
     },
     line: {
       connected: lineThreads > 0,
+      hasMessages: lineHasMessages,
       threadCount: lineThreads,
       unreadCount: lineUnread,
     },

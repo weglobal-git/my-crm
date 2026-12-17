@@ -19,7 +19,10 @@ import {
 } from '@/lib/business-days';
 import { pipelineCardSelect } from '@/lib/pipeline-card-dto';
 import { sendWhatsAppTextMessage } from '@/lib/whatsapp/whatsapp-client';
-import { sendAccountGmailMessage } from '@/lib/gmail/account-gmail';
+import {
+  fetchAccountGmailHistory,
+  sendAccountGmailMessage,
+} from '@/lib/gmail/account-gmail';
 import {
   normalizeAliasPhrase,
   resolveQuotationAliasWriteStrategy,
@@ -138,6 +141,7 @@ function parseCachedSnapshot(raw: unknown): {
   aiOverview: DealAiOverviewDTO | null;
   scopedOverviews: Partial<Record<AiOverviewScope, DealAiOverviewDTO>>;
   scopedOverviewVersions: Partial<Record<AiOverviewScope, number>>;
+  scopedFingerprints: Partial<Record<AiOverviewScope, string>>;
   dismissedUnknownPhrases: string[];
 } {
   const obj = parseJsonObject(raw);
@@ -154,8 +158,10 @@ function parseCachedSnapshot(raw: unknown): {
   const legacyOverview = isValidOverview(obj.aiOverview) ? obj.aiOverview : null;
   const scopedOverviews: Partial<Record<AiOverviewScope, DealAiOverviewDTO>> = {};
   const scopedOverviewVersions: Partial<Record<AiOverviewScope, number>> = {};
+  const scopedFingerprints: Partial<Record<AiOverviewScope, string>> = {};
   const rawScoped = parseJsonObject(obj.scopedOverviews);
   const rawVersions = parseJsonObject(obj.scopedOverviewVersions);
+  const rawFingerprints = parseJsonObject(obj.scopedFingerprints);
   for (const key of ['activity', 'gmail', 'whatsapp', 'line'] as const) {
     if (isValidOverview(rawScoped[key])) {
       scopedOverviews[key] = rawScoped[key];
@@ -163,6 +169,10 @@ function parseCachedSnapshot(raw: unknown): {
     const ver = rawVersions[key];
     if (typeof ver === 'number' && Number.isFinite(ver)) {
       scopedOverviewVersions[key] = ver;
+    }
+    const fp = rawFingerprints[key];
+    if (typeof fp === 'string' && fp.trim()) {
+      scopedFingerprints[key] = fp;
     }
   }
   if (!scopedOverviews.activity && legacyOverview) {
@@ -173,6 +183,7 @@ function parseCachedSnapshot(raw: unknown): {
     aiOverview: scopedOverviews.activity ?? legacyOverview,
     scopedOverviews,
     scopedOverviewVersions,
+    scopedFingerprints,
     dismissedUnknownPhrases,
   };
 }
@@ -478,9 +489,31 @@ interface OverviewLlmResponse {
 export async function getOrGenerateDealAiOverviewForActor(
   _actor: PipelineActor,
   dealId: string,
-  options?: { forceRefresh?: boolean; companyId?: string | null; scope?: AiOverviewScope }
-): Promise<{ success: boolean; data?: DealAiOverviewDTO | null; error?: string }> {
+  options?: {
+    forceRefresh?: boolean;
+    cacheOnly?: boolean;
+    companyId?: string | null;
+    dealTopic?: string | null;
+    scope?: AiOverviewScope;
+  }
+): Promise<{ success: boolean; data?: DealAiOverviewDTO | null; cacheHit?: boolean; error?: string }> {
   const scope: AiOverviewScope = options?.scope ?? 'activity';
+
+  // Ultra-fast 1-query read-only cache probe for card hover prefetch (0 Gemini tokens!)
+  if (options?.cacheOnly) {
+    const intelligenceRow = await prisma.dealIntelligenceState.findUnique({
+      where: { opportunityId: dealId },
+      select: { commercialSnapshotJson: true },
+    });
+    const cached = parseCachedSnapshot(intelligenceRow?.commercialSnapshotJson);
+    const cachedScoped = cached.scopedOverviews[scope] ?? null;
+    const cachedVersion = cached.scopedOverviewVersions[scope] ?? 0;
+    if (cachedScoped && cachedVersion === SCOPED_OVERVIEW_CACHE_VERSION) {
+      return { success: true, data: { ...cachedScoped, scope }, cacheHit: true };
+    }
+    return { success: true, data: null, cacheHit: false };
+  }
+
   const hasKnownCompanyId = options && 'companyId' in options;
   const threadScopeOr: Prisma.ChannelThreadWhereInput[] = [{ pinnedOpportunityId: dealId }];
   if (hasKnownCompanyId) {
@@ -498,7 +531,7 @@ export async function getOrGenerateDealAiOverviewForActor(
   const platformFilter =
     scope === 'whatsapp' ? 'WHATSAPP_COEX' : scope === 'line' ? 'LINE_GROUP' : null;
 
-  const [intelligenceRow, latestScopedExtMsg, latestActivity, activityQuotationCount, dealBasic] =
+  const [intelligenceRow, latestScopedExtMsg, latestActivity, dealBasic] =
     await Promise.all([
       prisma.dealIntelligenceState.findUnique({
         where: { opportunityId: dealId },
@@ -520,13 +553,12 @@ export async function getOrGenerateDealAiOverviewForActor(
             select: { createdAt: true },
           })
         : Promise.resolve(null),
-      scope === 'activity'
-        ? prisma.quotation.count({ where: { opportunityId: dealId } })
-        : Promise.resolve(0),
-      prisma.opportunity.findUnique({
-        where: { id: dealId },
-        select: { topic: true },
-      }),
+      options?.dealTopic
+        ? Promise.resolve({ topic: options.dealTopic })
+        : prisma.opportunity.findUnique({
+            where: { id: dealId },
+            select: { topic: true },
+          }),
     ]);
 
   const dealTopicLabel = dealBasic?.topic || 'Deal';
@@ -572,12 +604,17 @@ export async function getOrGenerateDealAiOverviewForActor(
   };
 
   // Strict 0-token honest empty guard BEFORE checking stale caches:
-  // Never invent or serve stale cached insights when the requested tab actually has 0 records!
-  if (scope === 'activity' && !latestActivity && activityQuotationCount === 0) {
-    return { success: true, data: buildZeroTokenEmptyOverview('activity') };
+  // Only run quotation.count if latestActivity is null (saves 1 DB query on active cards!)
+  if (scope === 'activity' && !latestActivity) {
+    const activityQuotationCount = await prisma.quotation.count({
+      where: { opportunityId: dealId },
+    });
+    if (activityQuotationCount === 0) {
+      return { success: true, data: buildZeroTokenEmptyOverview('activity'), cacheHit: true };
+    }
   }
   if ((scope === 'whatsapp' || scope === 'line') && !latestScopedExtMsg) {
-    return { success: true, data: buildZeroTokenEmptyOverview(scope) };
+    return { success: true, data: buildZeroTokenEmptyOverview(scope), cacheHit: true };
   }
 
   const cached = parseCachedSnapshot(intelligenceRow?.commercialSnapshotJson);
@@ -607,13 +644,27 @@ export async function getOrGenerateDealAiOverviewForActor(
       );
       cacheIsFresh = !hasNewerMsg;
     } else if (scope === 'gmail') {
-      // Cache Gmail overview for 10 minutes unless user clicks Refresh (0-token tab switching!)
-      cacheIsFresh = Date.now() - cachedTimeMs < 10 * 60_000;
+      // Fast 10-minute window (0 Gmail calls); beyond 10m compare real latest email fingerprint (0 Gemini tokens if unchanged!)
+      if (Date.now() - cachedTimeMs < 10 * 60_000) {
+        cacheIsFresh = true;
+      } else if (options?.companyId && cached.scopedFingerprints.gmail) {
+        const liveGmail = await fetchAccountGmailHistory({
+          companyId: options.companyId,
+          maxPerMailbox: 5,
+        }).catch(() => null);
+        const latestThread = liveGmail?.threads?.[0];
+        const liveKey = latestThread
+          ? `${latestThread.subject}:${latestThread.lastMessage.date}`
+          : 'EMPTY';
+        if (liveKey === cached.scopedFingerprints.gmail) {
+          cacheIsFresh = true;
+        }
+      }
     }
   }
 
   if (cacheIsFresh && cachedScoped) {
-    return { success: true, data: { ...cachedScoped, scope } };
+    return { success: true, data: { ...cachedScoped, scope }, cacheHit: true };
   }
 
   const apiKey =
@@ -628,7 +679,7 @@ export async function getOrGenerateDealAiOverviewForActor(
     };
   }
 
-  const ctx = await buildDealIntelligenceContext(dealId);
+  const ctx = await buildDealIntelligenceContext(dealId, { scope });
   if (!ctx) {
     return { success: false, error: 'Deal not found.' };
   }
@@ -915,10 +966,18 @@ ${playbookText ? `=== ความจำ Playbook ของทีม ===\n${play
     ...cached.scopedOverviewVersions,
     [scope]: SCOPED_OVERVIEW_CACHE_VERSION,
   };
+  const nextScopedFingerprints: Partial<Record<AiOverviewScope, string>> = {
+    ...cached.scopedFingerprints,
+    ...(scope === 'gmail' && ctx.recentGmailThreads?.[0]
+      ? {
+          gmail: `${ctx.recentGmailThreads[0].subject}:${ctx.recentGmailThreads[0].dateIso}`,
+        }
+      : {}),
+  };
   const nextActivityOverview = nextScopedOverviews.activity ?? cached.aiOverview ?? overview;
 
   // Viewing ≠ Handling:
-  // Persist per-scope overview snapshot + version and mark consumed external messages PROCESSED (0-token reopen),
+  // Persist per-scope overview snapshot + version + fingerprint and mark consumed external messages PROCESSED (0-token reopen),
   // WITHOUT clearing `hasPendingAiPlan`! Only `activity` scope updates DealIntelligenceState.summaryText & workingMemory
   // so WhatsApp/LINE/Gmail never contaminate the Activity tab.
   await prisma.$transaction(async (tx) => {
@@ -930,6 +989,7 @@ ${playbookText ? `=== ความจำ Playbook ของทีม ===\n${play
           aiOverview: nextActivityOverview,
           scopedOverviews: nextScopedOverviews,
           scopedOverviewVersions: nextScopedOverviewVersions,
+          scopedFingerprints: nextScopedFingerprints,
           dismissedUnknownPhrases: cached.dismissedUnknownPhrases,
         } as unknown as Prisma.InputJsonValue,
         ...(scope === 'activity'
@@ -947,6 +1007,7 @@ ${playbookText ? `=== ความจำ Playbook ของทีม ===\n${play
           aiOverview: nextActivityOverview,
           scopedOverviews: nextScopedOverviews,
           scopedOverviewVersions: nextScopedOverviewVersions,
+          scopedFingerprints: nextScopedFingerprints,
           dismissedUnknownPhrases: cached.dismissedUnknownPhrases,
         } as unknown as Prisma.InputJsonValue,
         openCommitmentsJson: (scope === 'activity'
