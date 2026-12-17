@@ -64,6 +64,7 @@ import {
   QuotationCustomerInfoSection,
 } from "./QuotationCustomerInfoSection";
 import { QuotationInlineComboField } from "./QuotationInlineComboField";
+import { CurrencyNumberInput } from "@/components/ui/CurrencyNumberInput";
 
 export type { FormalDocumentContactOption };
 
@@ -952,16 +953,13 @@ function SortableDocumentRow({
           <td className="py-1.5 px-1.5 text-right tabular-nums text-[9px] font-medium text-black whitespace-nowrap">
             {editable && handlers?.onChangeRowUnitPrice ? (
               <div className="flex flex-col items-end">
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
+                <CurrencyNumberInput
                   value={row.unitPrice > 0 ? row.unitPrice : ""}
                   placeholder="0"
-                  onChange={(e) =>
+                  onValueChange={(_rawValue, numericValue) =>
                     handlers.onChangeRowUnitPrice?.(
                       row.rowKey,
-                      Math.max(0, parseFloat(e.target.value) || 0)
+                      Math.max(0, numericValue ?? 0)
                     )
                   }
                   className={`print-hidden ${inlineNumericFieldClass} w-full text-right text-[9px] font-medium text-black placeholder:text-slate-300 tabular-nums`}
@@ -1779,20 +1777,14 @@ export function QuotationFormalDocument({
                     />
                     {data.discountType !== "NONE" && (
                       <>
-                        <input
-                          type="number"
-                          min={0}
-                          step="0.01"
-                          value={data.discountValue || ""}
-                          onChange={(e) =>
+                        <CurrencyNumberInput
+                          value={data.discountValue > 0 ? data.discountValue : ""}
+                          onValueChange={(_rawValue, numericValue) =>
                             handlers.onChangeDiscount?.({
-                              discountValue: Math.max(
-                                0,
-                                parseFloat(e.target.value) || 0
-                              ),
+                              discountValue: Math.max(0, numericValue ?? 0),
                             })
                           }
-                          className={`print-hidden ${inlineFieldClass} w-12 text-right text-[9.5px] font-bold text-black tabular-nums`}
+                          className={`print-hidden ${inlineFieldClass} w-16 text-right text-[9.5px] font-bold text-black tabular-nums`}
                         />
                         <span className="hidden print:inline text-[9.5px] font-bold text-black tabular-nums">
                           {data.discountType === "PERCENT"

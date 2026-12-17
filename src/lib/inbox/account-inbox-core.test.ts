@@ -6,6 +6,7 @@ import {
   buildWhatsAppDeepLink,
   computeWhatsAppReplyWindow,
   hasUnansweredCustomerMessage,
+  isCourtesyOnlyMessage,
   mapChakraHistoryMessage,
   normalizeWhatsAppInputE164,
   reconcileSentChatMessage,
@@ -207,4 +208,69 @@ test("mapChakraHistoryMessage maps INBOUND, OUTBOUND, media, and skips noise cle
     "Ahmed Maasher"
   );
   assert.equal(skippedErr, null);
+});
+
+test("isCourtesyOnlyMessage filters pure thank-you/closings at 0 tokens while keeping actionable requests", () => {
+  // Pure courtesy / acknowledgments -> true (suppress alert)
+  assert.equal(isCourtesyOnlyMessage("ขอบคุณครับ"), true);
+  assert.equal(isCourtesyOnlyMessage("ขอบคุณมากเลยนะครับสำหรับข้อมูลและการดูแลอย่างดีครับ"), true);
+  assert.equal(isCourtesyOnlyMessage("รับทราบครับ ขอบคุณมาก"), true);
+  assert.equal(isCourtesyOnlyMessage("Thank you!"), true);
+  assert.equal(isCourtesyOnlyMessage("Thank you so much for your quick response, really appreciate it!"), true);
+  assert.equal(isCourtesyOnlyMessage("Noted with thanks"), true);
+  assert.equal(isCourtesyOnlyMessage("Received with thanks, have a nice weekend"), true);
+  assert.equal(isCourtesyOnlyMessage("👍🙏"), true);
+  assert.equal(isCourtesyOnlyMessage("谢谢，收到了"), true);
+  assert.equal(isCourtesyOnlyMessage(null, "STICKER"), true);
+
+  // Actionable requests, questions, numbers, greetings, confirmations, attachments -> false (MUST alert)
+  assert.equal(isCourtesyOnlyMessage("Thank you, when will the container ship?"), false);
+  assert.equal(isCourtesyOnlyMessage("ขอบคุณครับ ขอราคา 500 ชิ้นด้วยนะครับ"), false);
+  assert.equal(isCourtesyOnlyMessage("Ok, please send the PI"), false);
+  assert.equal(isCourtesyOnlyMessage("Thanks! I just transferred the deposit"), false);
+  assert.equal(isCourtesyOnlyMessage("สวัสดีครับ"), false);
+  assert.equal(isCourtesyOnlyMessage("Hello"), false);
+  assert.equal(isCourtesyOnlyMessage("Yes"), false);
+  assert.equal(isCourtesyOnlyMessage("ตกลงครับ"), false);
+  assert.equal(isCourtesyOnlyMessage("Thanks", "IMAGE"), false);
+  assert.equal(isCourtesyOnlyMessage("Thank you", "FILE"), false);
+  assert.equal(isCourtesyOnlyMessage("A".repeat(170)), false);
+
+  // hasUnansweredCustomerMessage respects courtesy-only messages when supplied
+  assert.equal(
+    hasUnansweredCustomerMessage({
+      lastCustomerMessageAt: "2026-12-16T10:00:00.000Z",
+      lastStaffMessageAt: "2026-12-16T09:00:00.000Z",
+      messages: [
+        {
+          senderType: "CUSTOMER",
+          occurredAt: "2026-12-16T10:00:00.000Z",
+          textContent: "ขอบคุณมากครับ 🙏",
+          messageType: "TEXT",
+        },
+      ],
+    }),
+    false
+  );
+  assert.equal(
+    hasUnansweredCustomerMessage({
+      lastCustomerMessageAt: "2026-12-16T10:05:00.000Z",
+      lastStaffMessageAt: "2026-12-16T09:00:00.000Z",
+      messages: [
+        {
+          senderType: "CUSTOMER",
+          occurredAt: "2026-12-16T10:00:00.000Z",
+          textContent: "Please send PI for 2 containers",
+          messageType: "TEXT",
+        },
+        {
+          senderType: "CUSTOMER",
+          occurredAt: "2026-12-16T10:05:00.000Z",
+          textContent: "Thank you!",
+          messageType: "TEXT",
+        },
+      ],
+    }),
+    true
+  );
 });

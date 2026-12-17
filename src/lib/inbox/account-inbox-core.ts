@@ -206,19 +206,97 @@ export function buildWhatsAppDeepLink(
   return cleanDraft ? `${base}?text=${encodeURIComponent(cleanDraft)}` : base;
 }
 
+const ACTIONABLE_MEDIA_TYPES = new Set(["IMAGE", "FILE", "AUDIO", "VIDEO", "DOCUMENT"]);
+
+const COMMERCIAL_OR_ACTION_KEYWORDS_RE =
+  /\b(?:price|pricing|quote|quotation|moq|invoice|proforma|pi|po|order|deposit|payment|pay|paid|transfer|transferred|wire|swift|bank|ship|shipping|shipment|container|loading|eta|etd|sample|samples|formula|catalog|catalogue|brochure|certificate|coa|msds|fda|halal|gmp|distributor|agency|stock|ready|schedule|confirm|update|check|send|share|attach|attached|call|meeting|zoom|when|how\s+much|how\s+many|could\s+you|can\s+you|please\s+(?:send|check|advise|confirm|share|let|quote|update|call)|let\s+me\s+know|need|want|interested|problem|issue|delay|urgent|asap)\b|ราคา|ใบเสนอราคา|สั่ง|ออเดอร์|ส่ง|โอน|มัดจำ|ชำระ|จ่าย|ตัวอย่าง|สูตร|ตู้|เรือ|เมื่อไหร่|เมื่อไร|เท่าไหร่|กี่|ขอ(?:ราคา|ใบ|ข้อมูล|รายละเอียด|ตัวอย่าง|แค็ตตาล็อก|แคตตาล็อก|สเปก|สอบถาม|เช็ค|เช็ก|เพิ่ม|ลด|ปรับ|เปลี่ยน|ทราบ|ความคืบหน้า|ไฟล์|เอกสาร|ติดต่อ|นัด|ลิงก์|เบอร์)|ช่วย(?:ส่ง|เช็ค|เช็ก|ดู|ตรวจสอบ|แจ้ง|ทำ|ปรับ|เสนอ|ออก|คิด|ตาม|ติดต่อ|ส่งต่อ)|ยังไง|อย่างไร|ได้มั้ย|ได้ไหม|เช็ค|เช็ก|ตรวจสอบ|ยืนยัน|ปัญหา|ด่วน/i;
+
+const COURTESY_EN_STANDALONE_RE =
+  /^(?:(?:oh|ah|hi|hello|hey|dear|sir|madam|bro|brother|my\s+friend|team|all|guys)\b[\s,!-]*)*(?:(?:ok|okay|k|kk|alright|all\s+right|got\s+it|gotcha|noted|received|understood|copy\s+that|sounds\s+good|looks\s+good|great|perfect|awesome|wonderful|nice|fine|cool|will\s+do|thank\s+you|thanks|thx|tq|ty|tysm|many\s+thanks|thanks\s+a\s+lot|thank\s+you\s+(?:so|very)\s+much|much\s+appreciated|appreciate\s+(?:it|that|this|your\s+(?:help|support|time|kindness|reply|response|quick\s+response|prompt\s+reply|assistance|effort|cooperation))|really\s+appreciate(?:\s+it)?|well\s+received|noted\s+with\s+thanks|received\s+with\s+thanks|with\s+thanks|welcome|you(?:'|’)?re\s+welcome|no\s+problem|no\s+worries|my\s+pleasure|have\s+a\s+(?:great|good|nice|lovely|wonderful)\s+(?:day|week|weekend|evening|trip)|take\s+care|see\s+you(?:\s+soon)?|talk\s+(?:to\s+you\s+)?soon|best\s+regards|kind\s+regards|regards|cheers|bye|goodbye)(?:\s+(?:so\s+much|very\s+much|a\s+lot|again|for\s+(?:your\s+)?(?:help|support|the\s+update|updating|the\s+info|information|reply|response|quick\s+reply|quick\s+response|prompt\s+reply|time|kind\s+support|assistance|everything|sharing|sending|this|that)|sir|madam|team|my\s+friend|dear|everyone))*[\s,!&+./-]*)+$/i;
+
+const COURTESY_TH_STANDALONE_RE =
+  /^(?:(?:รับทราบ|ทราบ|โอเค|โอเคร|เค|เข้าใจแล้ว|ขอบคุณ|ขอบพระคุณ|ขอบใจ|ยินดี|ไม่เป็นไร|ด้วยความยินดี|เยี่ยม|ดีเลย|สุดยอด|เจอกัน|ไว้คุยกัน|ดูแลสุขภาพ|เดินทางปลอดภัย|พักผ่อน|ฝันดี|บ๊ายบาย|บาย)(?:[\s,!&+./-]*(?:ครับ|ค่ะ|คะ|จ้า|จ๊ะ|ค่า|คร้าบ|คับ|นะ|นะคะ|นะครับ|นะจ๊ะ|มาก|มากๆ|มากมาย|มากเลย|จริงๆ|สุดๆ|เลย|ด้วย|เช่นกัน|เหมือนกัน|และ|กับ|สำหรับ|ข้อมูล|รายละเอียด|การดูแล|การช่วยเหลือ|ความช่วยเหลือ|การประสานงาน|การอัปเดต|การตอบกลับ|คำตอบ|ทุกอย่าง|เอกสาร|อย่างดี|อย่างยิ่ง|ครับผม|ค่ะคุณ|คุณ[\u0E00-\u0E7F]{1,16}|พี่[\u0E00-\u0E7F]{1,16}|น้อง[\u0E00-\u0E7F]{1,16}))*[\s,!&+./-]*)+$/i;
+
+const COURTESY_ZH_STANDALONE_RE =
+  /^(?:(?:好的|收到|收到了|收到啦|明白|明白了|知道了|了解|谢谢|谢谢您|谢谢你|非常感谢|多谢|感谢|辛苦了|不客气|没事|没问题|太好了|再见|拜拜|好哒|好的呢)[，。！、\s]*)+$/;
+
 /**
- * Returns true strictly when the customer sent the latest message in the thread
- * and staff has not yet replied after it.
+ * Zero-token courtesy / closing-message detector for WhatsApp & LINE alerts.
+ * Returns true ONLY when a customer's message is purely an acknowledgment, emoji/sticker,
+ * or polite thank-you note with zero questions, zero attachments, and zero action/commercial intent.
+ * Conservative by design: any question mark, digit, media attachment, long paragraph (>160 chars),
+ * or commercial/action keyword returns false so Sales never misses a genuine customer request.
+ */
+export function isCourtesyOnlyMessage(
+  text: string | null | undefined,
+  messageType?: string | null
+): boolean {
+  const normalizedType = (messageType || "TEXT").toUpperCase();
+  if (ACTIONABLE_MEDIA_TYPES.has(normalizedType)) return false;
+
+  const raw = (text || "").trim();
+  if (!raw) {
+    return normalizedType === "STICKER";
+  }
+
+  // Long messages may carry nuanced context; never silently suppress them with heuristics
+  if (raw.length > 160) return false;
+  // Any question or number (price, qty, date, phone) always requires attention
+  if (/[?？\d$฿€£%]/.test(raw)) return false;
+  if (COMMERCIAL_OR_ACTION_KEYWORDS_RE.test(raw)) return false;
+
+  // Strip emojis, pictographs, and decorative punctuation to inspect semantic words
+  const stripped = raw
+    .replace(/[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D]/gu, " ")
+    .replace(/[!.,~^*_()"'“”‘’`\-–—:;\\/]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // Pure emoji / reaction message (e.g. "👍", "🙏❤️")
+  if (!stripped) return true;
+
+  if (COURTESY_EN_STANDALONE_RE.test(stripped)) return true;
+  if (COURTESY_TH_STANDALONE_RE.test(stripped)) return true;
+  if (COURTESY_ZH_STANDALONE_RE.test(stripped)) return true;
+
+  return false;
+}
+
+/**
+ * Returns true strictly when the customer sent the latest actionable message in the thread
+ * and staff has not yet replied after it. Courtesy-only closings (e.g. "ขอบคุณครับ", "Thank you", "👍")
+ * do not trigger a false "Needs Reply" badge when messages are supplied.
  */
 export function hasUnansweredCustomerMessage(thread: {
   lastCustomerMessageAt: string | null;
   lastStaffMessageAt: string | null;
+  messages?: Array<{
+    senderType: string;
+    occurredAt: string;
+    textContent?: string | null;
+    messageType?: string | null;
+  }>;
 }): boolean {
   const custMs = thread.lastCustomerMessageAt ? Date.parse(thread.lastCustomerMessageAt) : 0;
   if (!Number.isFinite(custMs) || custMs <= 0) return false;
   const staffMs = thread.lastStaffMessageAt ? Date.parse(thread.lastStaffMessageAt) : 0;
-  if (!Number.isFinite(staffMs) || staffMs <= 0) return true;
-  return custMs > staffMs;
+  const hasNewerTimestamp = !Number.isFinite(staffMs) || staffMs <= 0 || custMs > staffMs;
+  if (!hasNewerTimestamp) return false;
+
+  if (Array.isArray(thread.messages) && thread.messages.length > 0) {
+    const newerCustomerMsgs = thread.messages.filter((m) => {
+      if (m.senderType !== "CUSTOMER") return false;
+      const msgMs = Date.parse(m.occurredAt);
+      return Number.isFinite(msgMs) && msgMs > (Number.isFinite(staffMs) ? staffMs : 0);
+    });
+    if (newerCustomerMsgs.length > 0) {
+      return newerCustomerMsgs.some(
+        (m) => !isCourtesyOnlyMessage(m.textContent, m.messageType)
+      );
+    }
+  }
+
+  return true;
 }
 
 /**

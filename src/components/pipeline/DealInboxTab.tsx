@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useCallback, useRef } from "react";
 import type { OpportunityWithRelations } from "./KanbanCard";
 import type { SubBarTab } from "./EditDealSubBar";
 import type { AiAdvisorLaunchRequest } from "./DealAiAdvisorDrawer";
@@ -8,12 +8,9 @@ import { DealAiOverviewCard } from "./DealAiOverviewCard";
 import { AiOverviewEmptyCtaBar } from "@/components/ui/AiOverviewShell";
 import {
   AccountGmailInboxView,
-  type GmailHelpMeReplyContext,
+  type ActiveGmailReplyContext,
 } from "@/components/gmail/AccountGmailInboxView";
-import {
-  AccountChatInboxView,
-  type ChatHelpMeReplyContext,
-} from "@/components/inbox/AccountChatInboxView";
+import { AccountChatInboxView } from "@/components/inbox/AccountChatInboxView";
 import type {
   DealChannelSummaryDTO,
   InboxChannelTab,
@@ -91,58 +88,6 @@ export function buildActivityWorkspaceSubTabs(params: {
   ];
 }
 
-export function buildGmailHelpMeReplyLaunch(
-  ctx: GmailHelpMeReplyContext,
-  dealTopic: string
-): Omit<AiAdvisorLaunchRequest, "id"> {
-  const cleanSubject = ctx.subject.trim() || `Re: ${dealTopic}`;
-  const bodySnippet = ctx.bodyText.trim().slice(0, 1400);
-  return {
-    mode: "ask",
-    requestedActionType: "SEND_EXTERNAL_REPLY",
-    displayLabel: `Help me reply to email: "${cleanSubject}"`,
-    prompt: [
-      `/reply Draft an email reply for THIS deal ("${dealTopic}") in response to this customer email.`,
-      `Reply channel: EMAIL (Gmail)`,
-      `Recipient (To): ${ctx.toEmail}`,
-      `Subject: ${cleanSubject}`,
-      `Mailbox slot: ${ctx.mailboxSlot}`,
-      `Sender: ${ctx.senderName}`,
-      `Latest email content:\n"""\n${bodySnippet}\n"""`,
-      `Write a concise, professional B2B export reply matching our brand voice and pricing/product facts for THIS deal only (do not mix other deals). Return a SEND_EXTERNAL_REPLY draft action with channel="EMAIL".`,
-    ].join("\n"),
-    emailContext: {
-      to: ctx.toEmail,
-      subject: cleanSubject,
-      mailboxSlot: ctx.mailboxSlot,
-      threadId: ctx.threadId ?? null,
-      inReplyTo: ctx.inReplyTo ?? null,
-      references: ctx.references ?? null,
-    },
-  };
-}
-
-export function buildChatHelpMeReplyLaunch(
-  ctx: ChatHelpMeReplyContext,
-  dealTopic: string
-): Omit<AiAdvisorLaunchRequest, "id"> {
-  const isWa = ctx.channel === "whatsapp";
-  const channelLabel = isWa ? "WhatsApp" : "LINE (copy-only)";
-  const channelCode = isWa ? "WHATSAPP_COEX" : "LINE_GROUP";
-  return {
-    mode: "ask",
-    requestedActionType: "SEND_EXTERNAL_REPLY",
-    displayLabel: `Help me reply on ${channelLabel} (${ctx.threadName})`,
-    prompt: [
-      `/reply Draft a concise ${channelLabel} reply strictly for THIS deal ("${dealTopic}") based on the recent conversation below.`,
-      `Reply channel: ${channelCode}${isWa && ctx.isWithin24hWindow === false ? " (Note: outside Meta 24h window — user will copy & send in WhatsApp app)" : ""}`,
-      `Thread: ${ctx.threadName}${ctx.phoneE164 ? ` (${ctx.phoneE164})` : ""}`,
-      `Recent messages:\n"""\n${ctx.recentMessagesSummary}\n"""`,
-      `Focus strictly on THIS deal's topic ("${dealTopic}") and do not mix unrelated topics from other open cards. Return a SEND_EXTERNAL_REPLY draft action with channel="${channelCode}".`,
-    ].join("\n"),
-  };
-}
-
 export interface DealInboxTabProps {
   deal: OpportunityWithRelations;
   channel: InboxChannelTab;
@@ -162,8 +107,6 @@ export interface DealInboxTabProps {
   onMarkAiHandled?: () => Promise<void>;
   onOverviewUpdated?: (next: DealAiOverviewDTO) => void;
   onSelectSource?: (source: AiOverviewSourceKind) => void;
-  onHelpMeReplyGmail?: (ctx: GmailHelpMeReplyContext) => void;
-  onHelpMeReplyChat?: (ctx: ChatHelpMeReplyContext) => void;
   toast: (options: {
     title: string;
     description?: string;
@@ -190,13 +133,18 @@ export const DealInboxTab = React.memo(function DealInboxTab({
   onMarkAiHandled,
   onOverviewUpdated,
   onSelectSource,
-  onHelpMeReplyGmail,
-  onHelpMeReplyChat,
   toast,
 }: DealInboxTabProps) {
   const companyId = deal.company?.id ?? null;
   const accountName =
     deal.company?.displayName || deal.company?.name || deal.topic;
+  const activeGmailCtxRef = useRef<ActiveGmailReplyContext | null>(null);
+  const handleActiveGmailContextChange = useCallback(
+    (ctx: ActiveGmailReplyContext | null) => {
+      activeGmailCtxRef.current = ctx;
+    },
+    []
+  );
 
   const channelState =
     channel === "gmail"
@@ -235,7 +183,14 @@ export const DealInboxTab = React.memo(function DealInboxTab({
             canDecide={canDecideAiPlan}
             hasPendingAiPlan={Boolean(deal.hasPendingAiPlan)}
             advisorTurnCount={advisorTurnCount}
-            onOpenAdvisor={(req) => onOpenAdvisor?.(req)}
+            onOpenAdvisor={(req) =>
+              onOpenAdvisor?.({
+                ...req,
+                ...(channel === "gmail" && activeGmailCtxRef.current
+                  ? { emailContext: activeGmailCtxRef.current }
+                  : {}),
+              })
+            }
             onMarkHandled={onMarkAiHandled}
             onRefreshOverview={onRefreshAiOverview}
             onOverviewUpdated={onOverviewUpdated}
@@ -256,7 +211,7 @@ export const DealInboxTab = React.memo(function DealInboxTab({
         subBarTabs={subBarTabs}
         activeSubBarTab={activeSubBarTab}
         onSubBarTabChange={onSubBarTabChange}
-        onHelpMeReply={onHelpMeReplyGmail}
+        onActiveEmailContextChange={handleActiveGmailContextChange}
         topOverview={scopedOverviewNode}
         dockPortalId="deal-panel-activity-dock"
         toast={toast}
@@ -275,7 +230,6 @@ export const DealInboxTab = React.memo(function DealInboxTab({
       subBarTabs={subBarTabs}
       activeSubBarTab={activeSubBarTab}
       onSubBarTabChange={onSubBarTabChange}
-      onHelpMeReply={onHelpMeReplyChat}
       topOverview={scopedOverviewNode}
       hideConnectAction={true}
       dockPortalId="deal-panel-activity-dock"

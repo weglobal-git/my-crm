@@ -12,6 +12,8 @@ import { calendarFinancialInfoKey } from '@/lib/calendar/calendar-cache';
 import type { CalendarMonthSnapshotDTO } from '@/lib/calendar/calendar-dto';
 import { CalendarSelect } from './CalendarSelect';
 import { CalendarDatePicker } from '@/components/ui/CalendarDatePicker';
+import { CurrencyNumberInput } from '@/components/ui/CurrencyNumberInput';
+import { parseMoneyInput } from '@/lib/format-currency-input';
 
 interface Props {
   opportunityId: string;
@@ -66,7 +68,21 @@ export function CalendarFinancialInfoPopover({ opportunityId, initialData, ancho
       goodsLoadingDate: localDate(data.goodsLoadingDate),
     });
   }
-  useEffect(() => { const outside = (event: MouseEvent | TouchEvent) => { const target = event.target as Node; if (panelRef.current?.contains(target) || triggerRef?.current?.contains(target)) return; onClose(); }; document.addEventListener('mousedown', outside); document.addEventListener('touchstart', outside); return () => { document.removeEventListener('mousedown', outside); document.removeEventListener('touchstart', outside); }; }, [onClose, triggerRef]);
+  useEffect(() => {
+    const outside = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node;
+      if (panelRef.current?.contains(target) || triggerRef?.current?.contains(target)) return;
+      // Do not dismiss when interacting with portaled child pickers/dropdowns (CalendarDatePicker / CalendarSelect)
+      if ((target as Element)?.closest?.('[data-calendar-portal="true"], [role="listbox"]')) return;
+      onClose();
+    };
+    document.addEventListener('mousedown', outside);
+    document.addEventListener('touchstart', outside);
+    return () => {
+      document.removeEventListener('mousedown', outside);
+      document.removeEventListener('touchstart', outside);
+    };
+  }, [onClose, triggerRef]);
   useLayoutEffect(() => {
     if (presentation !== 'popover' || !anchorRect) return;
     const place = () => {
@@ -92,7 +108,7 @@ export function CalendarFinancialInfoPopover({ opportunityId, initialData, ancho
     const previous = data;
     const optimistic: CalendarFinancialInfoDTO = {
       ...displayData,
-      totalValue: draft.totalValue === '' ? null : Number(draft.totalValue),
+      totalValue: parseMoneyInput(draft.totalValue),
       currency: draft.currency,
       reserveId: draft.reserveId || null,
       invoiceNumber: draft.invoiceNumber || null,
@@ -213,13 +229,13 @@ export function CalendarFinancialInfoPopover({ opportunityId, initialData, ancho
         <div className="grid grid-cols-2 gap-3">
           {showFinancialFields && (
             <>
-              <label className="col-span-2 text-xs text-slate-400">Total Value<input className={fieldClass} type="number" min="0" step="0.01" value={draft.totalValue} onChange={set('totalValue')} disabled={!displayData.canEdit} /></label>
-              <label className="text-xs text-slate-400">Currency<div className="mt-1"><CalendarSelect ariaLabel="Currency" value={draft.currency} onChange={(currency) => setDraft((current) => ({ ...current, currency }))} disabled={!displayData.canEdit} options={['THB','USD','EUR','CNY'].map((value) => ({ value, label: value }))} /></div></label>
+              <label className="col-span-2 text-xs text-slate-400">Total Value<CurrencyNumberInput className={`${fieldClass} tabular-nums`} value={draft.totalValue} onValueChange={(rawValue) => setDraft((current) => ({ ...current, totalValue: rawValue }))} placeholder="0.00" disabled={!displayData.canEdit} /></label>
+              <div className="text-xs text-slate-400">Currency<div className="mt-1"><CalendarSelect ariaLabel="Currency" value={draft.currency} onChange={(currency) => setDraft((current) => ({ ...current, currency }))} disabled={!displayData.canEdit} options={['THB','USD','EUR','CNY'].map((value) => ({ value, label: value }))} /></div></div>
             </>
           )}
           <label className={`${showFinancialFields ? '' : 'col-span-2'} text-xs text-slate-400`}>Reserve ID<input className={fieldClass} value={draft.reserveId} onChange={set('reserveId')} disabled={!displayData.canEdit} /></label>
-          <label className="text-xs text-slate-400">Goods Ready<div className="mt-1"><CalendarDatePicker ariaLabel="Goods Ready" value={draft.goodsReadyDate} onChange={(goodsReadyDate) => setDraft((current) => ({ ...current, goodsReadyDate }))} disabled={!displayData.canEdit} /></div></label>
-          <label className="text-xs text-slate-400">Goods Loading<div className="mt-1"><CalendarDatePicker ariaLabel="Goods Loading" value={draft.goodsLoadingDate} onChange={(goodsLoadingDate) => setDraft((current) => ({ ...current, goodsLoadingDate }))} disabled={!displayData.canEdit} /></div></label>
+          <div className="text-xs text-slate-400">Goods Ready<div className="mt-1"><CalendarDatePicker ariaLabel="Goods Ready" value={draft.goodsReadyDate} onChange={(goodsReadyDate) => setDraft((current) => ({ ...current, goodsReadyDate }))} disabled={!displayData.canEdit} /></div></div>
+          <div className="text-xs text-slate-400">Goods Loading<div className="mt-1"><CalendarDatePicker ariaLabel="Goods Loading" value={draft.goodsLoadingDate} onChange={(goodsLoadingDate) => setDraft((current) => ({ ...current, goodsLoadingDate }))} disabled={!displayData.canEdit} /></div></div>
           <label className="col-span-2 text-xs text-slate-400">Invoice Number<input className={fieldClass} value={draft.invoiceNumber} onChange={set('invoiceNumber')} disabled={!displayData.canEdit} /></label>
         </div>
         {displayData.canEdit && showFinancialFields && <button type="button" onClick={save} disabled={isSaving} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#C7F33C] px-4 py-2.5 text-sm font-semibold text-black hover:bg-[#b0d635] disabled:opacity-60"><Save className="h-4 w-4" />{isSaving ? 'Saving…' : 'Save changes'}</button>}

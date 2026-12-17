@@ -326,6 +326,51 @@ export function groupMessagesByThread(
 }
 
 /**
+ * Normalizes paragraph breaks in an AI-generated plain-text email draft so every
+ * email sent via Gmail (`text/plain`) renders with clean business spacing:
+ * - Blank line after greeting (`Hi Name,`, `Dear Name,`, `สวัสดีคุณ...`)
+ * - Blank line before sign-off (`Best regards,`, `ขอแสดงความนับถือ`, etc.)
+ * - Compact single-spaced lines preserved inside the signature block
+ * - Collapses 3+ consecutive newlines down to a single blank line
+ */
+export function formatEmailDraftParagraphs(raw: string): string {
+  const normalized = (raw || "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n")
+    .trim();
+
+  if (!normalized) return "";
+
+  let text = normalized;
+
+  // 1. Split inline greeting run-on: "Hi Evgeniy, Thanks for your interest..." -> "Hi Evgeniy,\n\nThanks..."
+  text = text.replace(
+    /^((?:hi|hello|dear|good\s+(?:morning|afternoon|evening))\s+[^\n,]{1,50},)[ \t]+(\S)/i,
+    "$1\n\n$2"
+  );
+
+  // 2. Ensure blank line after a standalone English or Thai greeting on line 1
+  text = text.replace(
+    /^((?:(?:hi|hello|dear|good\s+(?:morning|afternoon|evening))\s+[^\n]{1,60}[,:]|(?:สวัสดี|เรียน)\s*[^\n]{1,60}))\n(?!\n)/i,
+    "$1\n\n"
+  );
+
+  // 3. Ensure blank line before sign-off header (keep lines inside signature single-spaced)
+  text = text.replace(
+    /([^\n])\n((?:best\s+regards|kind\s+regards|warm\s+regards|regards|sincerely|cheers|thank\s+you|thanks|ขอแสดงความนับถือ|ด้วยความนับถือ|ด้วยความเคารพ)[,.]?(?:\s*$|\n))/i,
+    "$1\n\n$2"
+  );
+
+  // 4. Collapse excessive blank lines (3+ -> 2)
+  text = text.replace(/\n{3,}/g, "\n\n").trim();
+
+  return text;
+}
+
+/**
  * Ensures an AI-generated reply body always ends with the complete SB Interlab signature
  * (title, company, WhatsApp, website). If the model emitted only a bare sign-off like
  * `Best regards,\nJakkaphan` without company details, strips that stub and appends

@@ -20,6 +20,7 @@ import { AccountTypeSelect } from "@/components/ui/AccountTypeSelect";
 import { AddressTypeSelect } from "@/components/ui/AddressTypeSelect";
 import { AddressAutocomplete } from "@/components/contact/AddressAutocomplete";
 import { PhoneInputWithCountry } from "@/components/ui/PhoneInputWithCountry";
+import { mergePhonesAtIndex } from "@/lib/phone-smart-parser";
 import { EmailInput } from "@/components/ui/EmailInput";
 import type { ParsedAddressResult } from "@/lib/actions/places";
 
@@ -72,6 +73,8 @@ export interface AccountProfileSectionProps {
   onDeleteShippingMark?: (markId: string, mark: string) => void;
   aiLivingProfile?: AccountAiLivingProfileSummary | null;
   legacyBusinessSummary?: string | null;
+  peopleSection?: React.ReactNode;
+  channelsSection?: React.ReactNode;
 }
 
 function summarizeAddress(addr: Partial<CompanyAddress>): string {
@@ -114,6 +117,8 @@ export const AccountProfileSection = React.memo(function AccountProfileSection({
   onDeleteShippingMark,
   aiLivingProfile,
   legacyBusinessSummary,
+  peopleSection,
+  channelsSection,
 }: AccountProfileSectionProps) {
   const [expandedAddressIds, setExpandedAddressIds] = useState<Set<string>>(
     () => new Set()
@@ -255,17 +260,11 @@ export const AccountProfileSection = React.memo(function AccountProfileSection({
         </div>
       </section>
 
-      {/* Contact Channels (Emails sync Gmail · Phones suggest in WhatsApp) */}
-      <section className="pt-3.5 border-t border-[#3A3B3C]/60 space-y-3">
-        <h3 className={SECTION_TITLE_CLASS}>Contact &amp; Channels</h3>
+      {/* Company Contact (Emails & Phones) */}
+      <section className="space-y-3">
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <span className={FIELD_LABEL_CLASS}>
-              Emails{" "}
-              <span className="text-slate-500 font-normal">
-                · matches Gmail automatically
-              </span>
-            </span>
+            <span className={FIELD_LABEL_CLASS}>Company Email</span>
             <button
               type="button"
               onClick={() => onEmailsChange([...emails, ""])}
@@ -286,7 +285,7 @@ export const AccountProfileSection = React.memo(function AccountProfileSection({
                       next[idx] = val;
                       onEmailsChange(next);
                     }}
-                    placeholder="customer@company.com"
+                    placeholder="info@company.com"
                   />
                 </div>
                 {emails.length > 1 && (
@@ -308,12 +307,7 @@ export const AccountProfileSection = React.memo(function AccountProfileSection({
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <span className={FIELD_LABEL_CLASS}>
-              Phones{" "}
-              <span className="text-slate-500 font-normal">
-                · suggested in WhatsApp
-              </span>
-            </span>
+            <span className={FIELD_LABEL_CLASS}>Company Phone</span>
             <button
               type="button"
               onClick={() => onPhonesChange([...phones, ""])}
@@ -329,12 +323,16 @@ export const AccountProfileSection = React.memo(function AccountProfileSection({
                 <div className="flex-1 min-w-0">
                   <PhoneInputWithCountry
                     value={ph}
+                    defaultCountryQuery={country}
                     onChange={(val) => {
                       const next = [...phones];
                       next[idx] = val;
                       onPhonesChange(next);
                     }}
-                    placeholder="+66 81 234 5678"
+                    onMultiPaste={(pastedPhones) => {
+                      onPhonesChange(mergePhonesAtIndex(phones, idx, pastedPhones));
+                    }}
+                    placeholder="Office phone or paste multiple"
                   />
                 </div>
                 {phones.length > 1 && (
@@ -353,19 +351,24 @@ export const AccountProfileSection = React.memo(function AccountProfileSection({
             ))}
           </div>
         </div>
+
+        <div className="space-y-1.5">
+          <label className={FIELD_LABEL_CLASS}>Notes</label>
+          <textarea
+            value={notes}
+            onChange={(e) => onNotesChange(e.target.value)}
+            rows={2}
+            placeholder="Key commercial notes, shipping terms, or preferences..."
+            className={`${TONAL_INPUT_CLASS} resize-y min-h-[56px]`}
+          />
+        </div>
       </section>
 
-      {/* Compact Notes */}
-      <section className="pt-3.5 border-t border-[#3A3B3C]/60 space-y-2">
-        <label className={SECTION_TITLE_CLASS}>Notes</label>
-        <textarea
-          value={notes}
-          onChange={(e) => onNotesChange(e.target.value)}
-          rows={2}
-          placeholder="Key commercial notes, shipping terms, or preferences..."
-          className={`${TONAL_INPUT_CLASS} resize-y min-h-[56px]`}
-        />
-      </section>
+      {/* Inline People Section (Contacts, Role, Department, Emails, Phones) */}
+      {peopleSection}
+
+      {/* Inline Channels Section (Gmail, WhatsApp, LINE Group) */}
+      {channelsSection}
 
       {/* Compact Collapsible Addresses */}
       <section className="pt-3.5 border-t border-[#3A3B3C]/60 space-y-2.5">

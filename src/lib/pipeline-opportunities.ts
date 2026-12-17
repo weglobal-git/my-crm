@@ -8,9 +8,11 @@ import {
   pipelineCardSelect,
   operationsCardSelect,
   type KanbanCardDTO,
+  type PipelineCardChannelAlerts,
   type PipelineCardDTO,
   type OperationsCardDTO,
 } from './pipeline-card-dto';
+import { isCourtesyOnlyMessage } from '@/lib/inbox/account-inbox-core';
 import { hasAnyMenuPermission } from '@/lib/access/menu-guard';
 import { recordPipelineActionMetric } from './pipeline-action-telemetry';
 
@@ -108,10 +110,115 @@ export async function getPipelineOpportunitiesListForActor(
           : { updatedAt: 'desc' as const },
         take: effectiveLimit,
       });
+  const cards = data as unknown as KanbanCardDTO[];
+
+  // Batched zero-N+1 channel action alerts (WhatsApp/LINE unanswered + linked Gmail unread).
+  // Runs strictly on active Sales boards (~5-10ms DB-only; live Gmail check hydrates async via SWR).
+  if (!isCompleted && !useOperationsSelect && cards.length > 0) {
+    const dealIds = cards.map((c) => c.id);
+    const companyIds = Array.from(
+      new Set(
+        cards
+          .map((c) => c.company?.id)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+
+    const threadWhereOr: Prisma.ChannelThreadWhereInput[] = [];
+    if (dealIds.length > 0) threadWhereOr.push({ pinnedOpportunityId: { in: dealIds } });
+    if (companyIds.length > 0) threadWhereOr.push({ companyId: { in: companyIds } });
+
+    const [activeThreads, unreadExportEntities] = await Promise.all([
+      threadWhereOr.length > 0
+        ? prisma.channelThread.findMany({
+            where: {
+              status: 'ACTIVE',
+              platform: { in: ['WHATSAPP_COEX', 'LINE_GROUP'] },
+              lastCustomerMessageAt: { not: null },
+              OR: threadWhereOr,
+            },
+            select: {
+              platform: true,
+              companyId: true,
+              pinnedOpportunityId: true,
+              lastCustomerMessageAt: true,
+              lastStaffMessageAt: true,
+              messages: {
+                where: { direction: 'INBOUND', senderType: 'CUSTOMER' },
+                orderBy: { occurredAt: 'desc' },
+                take: 5,
+                select: { occurredAt: true, textContent: true, messageType: true },
+              },
+            },
+          })
+        : Promise.resolve([]),
+      companyIds.length > 0
+        ? prisma.exportEntity.findMany({
+            where: {
+              crmCompanyId: { in: companyIds },
+              hasUnreadReply: true,
+            },
+            select: { crmCompanyId: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const waDealIds = new Set<string>();
+    const waCompanyIds = new Set<string>();
+    const lineDealIds = new Set<string>();
+    const lineCompanyIds = new Set<string>();
+
+    for (const t of activeThreads) {
+      const custMs = t.lastCustomerMessageAt ? t.lastCustomerMessageAt.getTime() : 0;
+      const staffMs = t.lastStaffMessageAt ? t.lastStaffMessageAt.getTime() : 0;
+      if (custMs <= staffMs) continue;
+
+      const hasActionable = t.messages.some(
+        (m) =>
+          m.occurredAt.getTime() > staffMs &&
+          !isCourtesyOnlyMessage(m.textContent, m.messageType)
+      );
+      if (!hasActionable) continue;
+
+      if (t.platform === 'WHATSAPP_COEX') {
+        if (t.pinnedOpportunityId) waDealIds.add(t.pinnedOpportunityId);
+        if (t.companyId) waCompanyIds.add(t.companyId);
+      } else if (t.platform === 'LINE_GROUP') {
+        if (t.pinnedOpportunityId) lineDealIds.add(t.pinnedOpportunityId);
+        if (t.companyId) lineCompanyIds.add(t.companyId);
+      }
+    }
+
+    const gmailCompanyIds = new Set(
+      unreadExportEntities
+        .map((e) => e.crmCompanyId)
+        .filter((id): id is string => Boolean(id))
+    );
+
+    if (
+      waDealIds.size > 0 ||
+      waCompanyIds.size > 0 ||
+      lineDealIds.size > 0 ||
+      lineCompanyIds.size > 0 ||
+      gmailCompanyIds.size > 0
+    ) {
+      for (const card of cards) {
+        const cid = card.company?.id || '';
+        const alerts: PipelineCardChannelAlerts = {};
+        if (cid && gmailCompanyIds.has(cid)) alerts.gmail = true;
+        if (waDealIds.has(card.id) || (cid && waCompanyIds.has(cid))) alerts.whatsapp = true;
+        if (lineDealIds.has(card.id) || (cid && lineCompanyIds.has(cid))) alerts.line = true;
+        if (alerts.gmail || alerts.whatsapp || alerts.line) {
+          card.channelAlerts = alerts;
+        }
+      }
+    }
+  }
+
   const dbDurationMs = performance.now() - dbStart;
   const totalDurationMs = performance.now() - startedAt;
 
-  return { data: data as unknown as KanbanCardDTO[], dbDurationMs, totalDurationMs };
+  return { data: cards, dbDurationMs, totalDurationMs };
 }
 
 export async function getPipelineOpportunitiesForActor(

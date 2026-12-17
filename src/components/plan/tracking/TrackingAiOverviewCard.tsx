@@ -2,12 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import useSWR from "swr";
-import {
-  ArrowRight,
-  ChevronDown,
-  MessageSquarePlus,
-  Send,
-} from "lucide-react";
+import { ArrowRight, ChevronDown } from "lucide-react";
 import type {
   TrackingAiOverviewDto,
   TrackingOverviewScope,
@@ -19,7 +14,6 @@ import {
 } from "@/lib/plan/core/tracking-types";
 import {
   AiOverviewShell,
-  type AiOverviewShellChip,
   type AiOverviewShellSourceKind,
 } from "@/components/ui/AiOverviewShell";
 import type { TrackingAdvisorLaunchPayload } from "./TrackingAiAdvisorDrawer";
@@ -139,76 +133,7 @@ export const TrackingAiOverviewCard = React.memo(function TrackingAiOverviewCard
     : undefined;
 
   const scopeBadge = scope === "gmail" ? "Gmail" : null;
-
-  const chips: AiOverviewShellChip[] = onOpenAdvisor
-    ? scope === "gmail"
-      ? [
-          {
-            id: "draft-gmail-reply",
-            label: isAwaitingCustomerReply ? "Draft follow-up" : "Draft Gmail reply",
-            icon: <Send className="w-3 h-3 text-[#8AB4F8]" />,
-            onClick: () =>
-              onOpenAdvisor({
-                mode: "ask",
-                scope: "gmail",
-                requestedActionType: "SEND_EMAIL_REPLY",
-                displayLabel: isAwaitingCustomerReply
-                  ? "Draft Gmail follow-up"
-                  : "Draft Gmail reply",
-                prompt: isAwaitingCustomerReply
-                  ? "Draft a warm, concise B2B Gmail follow-up for this thread based on our latest sent email and company dossier."
-                  : "Analyze the latest customer Gmail message and draft a concise, natural B2B reply tailored to our tracking goal.",
-              }),
-          },
-          {
-            id: "log-gmail-activity",
-            label: "Log email to Activity",
-            icon: <MessageSquarePlus className="w-3 h-3 text-[#8AB4F8]" />,
-            onClick: () =>
-              onOpenAdvisor({
-                mode: "ask",
-                scope: "gmail",
-                requestedActionType: "LOG_ACTIVITY",
-                displayLabel: "Log email to Activity",
-                prompt:
-                  "Summarize the latest Gmail thread progress into a concise 1-2 sentence CRM Activity update.",
-              }),
-          },
-        ]
-      : [
-          {
-            id: "draft-email",
-            label: hasUnreadReply ? "Draft Gmail reply" : "Draft follow-up",
-            icon: <Send className="w-3 h-3 text-[#8AB4F8]" />,
-            onClick: () =>
-              onOpenAdvisor({
-                mode: "ask",
-                scope: "activity",
-                requestedActionType: "SEND_EMAIL_REPLY",
-                displayLabel: hasUnreadReply
-                  ? "Draft Gmail reply"
-                  : "Draft follow-up email",
-                prompt: hasUnreadReply
-                  ? "Draft a clear B2B Gmail reply addressing the customer's latest email based on our goal and dossier."
-                  : "Draft a concise, friendly B2B Gmail follow-up matching this company's current tracking stage and goal.",
-              }),
-          },
-          {
-            id: "log-activity",
-            label: "Summarize to Activity",
-            icon: <MessageSquarePlus className="w-3 h-3 text-[#8AB4F8]" />,
-            onClick: () =>
-              onOpenAdvisor({
-                mode: "ask",
-                scope: "activity",
-                requestedActionType: "LOG_ACTIVITY",
-                displayLabel: "Summarize to Activity",
-                prompt:
-                  "Summarize the latest progress and next action for this company into a short CRM Activity update.",
-              }),
-          },
-        ]
-    : [];
+  void isAwaitingCustomerReply;
 
   return (
     <AiOverviewShell
@@ -220,6 +145,11 @@ export const TrackingAiOverviewCard = React.memo(function TrackingAiOverviewCard
       onRefresh={() => void handleForceRefresh()}
       onSelectSource={onSelectSource}
       resetKey={`${entityId}:${scope}`}
+      askPlaceholder={
+        scope === "gmail"
+          ? "Ask anything or tell AI how to reply..."
+          : "Ask anything about this company..."
+      }
       onAskQuestion={
         onOpenAdvisor
           ? (trimmed) =>
@@ -231,7 +161,6 @@ export const TrackingAiOverviewCard = React.memo(function TrackingAiOverviewCard
               })
           : undefined
       }
-      chips={chips}
       headerActions={
         activeOverview ? (
           <>

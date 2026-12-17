@@ -27,6 +27,7 @@ import { useDialog } from "@/providers/DialogProvider";
 import { usePermissions } from "@/providers/PermissionProvider";
 import {
   AccountUnifiedTab,
+  type AccountProfileSectionAnchor,
   type AccountSubTab,
 } from "./AccountUnifiedTab";
 
@@ -63,24 +64,27 @@ type ContactDrawerTab = "account" | "email" | "sharedMedia";
 function resolveInitialNavigation(rawTab?: string): {
   tab: ContactDrawerTab;
   accountSubTab: AccountSubTab;
+  scrollToSection: AccountProfileSectionAnchor | null;
 } {
   switch (rawTab) {
     case "email":
     case "inbox":
-      return { tab: "email", accountSubTab: "profile" };
+      return { tab: "email", accountSubTab: "profile", scrollToSection: null };
     case "sharedMedia":
-      return { tab: "sharedMedia", accountSubTab: "profile" };
+      return { tab: "sharedMedia", accountSubTab: "profile", scrollToSection: null };
     case "contact":
     case "people":
-      return { tab: "account", accountSubTab: "people" };
+      return { tab: "account", accountSubTab: "profile", scrollToSection: "people" };
+    case "channels":
+      return { tab: "account", accountSubTab: "profile", scrollToSection: "channels" };
     case "projects":
     case "deals":
-      return { tab: "account", accountSubTab: "deals" };
+      return { tab: "account", accountSubTab: "deals", scrollToSection: null };
     case "sale_target":
     case "target":
-      return { tab: "account", accountSubTab: "target" };
+      return { tab: "account", accountSubTab: "target", scrollToSection: null };
     default:
-      return { tab: "account", accountSubTab: "profile" };
+      return { tab: "account", accountSubTab: "profile", scrollToSection: null };
   }
 }
 
@@ -293,7 +297,10 @@ export function EditAccountPanel({
             companyId={companyId}
             initialOverview={initialOverview}
             initialSubTab={initialNav.accountSubTab}
+            scrollToSection={initialNav.scrollToSection}
             selectedContactId={selectedContactId}
+            canManageMailboxes={canManageMailboxes}
+            returnTo="/contact"
             onAccountUpdated={onAccountUpdated}
           />
         </ErrorBoundary>

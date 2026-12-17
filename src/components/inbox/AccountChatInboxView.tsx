@@ -24,12 +24,10 @@ import {
   sendAccountChatReplyAction,
 } from "@/lib/actions/account-inbox";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
-import {
-  DrawerChatDock,
-  DRAWER_CHAT_PILL_BUTTON_CLASS,
-} from "@/components/ui/DrawerChatDock";
+import { DrawerChatDock } from "@/components/ui/DrawerChatDock";
 import { ScrollableOverviewViewport } from "@/components/ui/ScrollableOverviewViewport";
 import { fetchAccountChatInboxGet } from "@/lib/pipeline-drawer-fetchers";
+import { clearPipelineCardChannelAlert } from "@/lib/pipeline-board-alerts";
 import {
   accountChatInboxKey,
   appendOptimisticChatMessage,
@@ -48,15 +46,6 @@ import {
   type SubBarTab,
 } from "@/components/pipeline/EditDealSubBar";
 
-export interface ChatHelpMeReplyContext {
-  channel: ChatInboxChannel;
-  threadId: string;
-  threadName: string;
-  phoneE164?: string | null;
-  recentMessagesSummary: string;
-  isWithin24hWindow?: boolean;
-}
-
 export interface AccountChatInboxViewProps {
   channel: ChatInboxChannel;
   companyId: string | null | undefined;
@@ -66,7 +55,6 @@ export interface AccountChatInboxViewProps {
   subBarTabs?: SubBarTab[];
   activeSubBarTab?: string;
   onSubBarTabChange?: (tabId: string) => void;
-  onHelpMeReply?: (context: ChatHelpMeReplyContext) => void;
   topOverview?: React.ReactNode;
   hideConnectAction?: boolean;
   dockPortalId?: string;
@@ -147,7 +135,6 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
   subBarTabs,
   activeSubBarTab,
   onSubBarTabChange,
-  onHelpMeReply,
   topOverview,
   hideConnectAction = false,
   dockPortalId,
@@ -378,6 +365,7 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
         false
       );
       void globalMutate((key) => Array.isArray(key) && key[0] === "deal-channel-summary");
+      clearPipelineCardChannelAlert(globalMutate, channel, companyId, dealId);
     } catch (err) {
       void mutate(prevSnapshot, false);
       setDraftText(text);
@@ -490,30 +478,6 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
     } finally {
       setExtractingOcrId(null);
     }
-  };
-
-  const triggerHelpMeReply = () => {
-    if (!onHelpMeReply || !activeThread) return;
-    const recentSummary = activeMessages
-      .slice(-8)
-      .map((m) => {
-        const who = m.senderType === "STAFF" ? "Staff" : m.senderDisplayName || "Customer";
-        const content = [m.textContent, m.transcriptOrOcr ? `(OCR: ${m.transcriptOrOcr})` : ""]
-          .filter(Boolean)
-          .join(" ")
-          .slice(0, 220);
-        return `${who}: ${content || `[${m.messageType}]`}`;
-      })
-      .join("\n");
-
-    onHelpMeReply({
-      channel,
-      threadId: activeThread.id,
-      threadName: activeThread.displayName,
-      phoneE164: activeThread.phoneE164,
-      recentMessagesSummary: recentSummary,
-      isWithin24hWindow: waWindow ? waWindow.status === "OPEN" : undefined,
-    });
   };
 
   const renderConnectCard = (inlineDismiss: boolean) => {
@@ -881,19 +845,6 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
           dockPortalId={dockPortalId}
           readOnly
           readOnlyText="Read-only (AI Listening) · Reply in LINE app to save Push quota"
-          leftActions={
-            onHelpMeReply && activeMessages.length > 0 ? (
-              <button
-                type="button"
-                onClick={triggerHelpMeReply}
-                className={DRAWER_CHAT_PILL_BUTTON_CLASS}
-                title="Draft LINE reply with AI (copy-only)"
-              >
-                <GeminiIcon className="w-3 h-3 text-[#8AB4F8] shrink-0" />
-                <span>AI Reply</span>
-              </button>
-            ) : undefined
-          }
         />
       )}
 
@@ -964,19 +915,6 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
                   </a>
                 )}
               </div>
-            ) : undefined
-          }
-          leftActions={
-            onHelpMeReply && activeMessages.length > 0 ? (
-              <button
-                type="button"
-                onClick={triggerHelpMeReply}
-                className={DRAWER_CHAT_PILL_BUTTON_CLASS}
-                title="Draft WhatsApp reply with AI"
-              >
-                <GeminiIcon className="w-3 h-3 text-[#8AB4F8] shrink-0" />
-                <span>AI Reply</span>
-              </button>
             ) : undefined
           }
         />

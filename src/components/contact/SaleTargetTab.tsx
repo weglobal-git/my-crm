@@ -17,6 +17,7 @@ import {
 } from "@/lib/dashboard/sales-overview";
 import { useDialog } from "@/providers/DialogProvider";
 import { FlatSelect } from "@/components/ui/FormControls";
+import { CurrencyNumberInput } from "@/components/ui/CurrencyNumberInput";
 
 const TONAL_INPUT_CLASS =
   "w-full rounded-lg bg-[#2C2E30] border border-[#3A3B3C]/80 px-2.5 py-1.5 text-[13px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#C7F33C] transition-colors tabular-nums";
@@ -310,12 +311,10 @@ export function SaleTargetTab({
               <span className="text-[11px] font-medium text-slate-400">
                 Amount
               </span>
-              <input
-                type="text"
-                inputMode="decimal"
+              <CurrencyNumberInput
                 value={newAmount}
-                onChange={(e) => setNewAmount(e.target.value)}
-                placeholder="e.g. 5000000"
+                onValueChange={(rawValue) => setNewAmount(rawValue)}
+                placeholder="e.g. 5,000,000"
                 className={TONAL_INPUT_CLASS}
                 autoFocus
               />
@@ -386,11 +385,9 @@ export function SaleTargetTab({
 
                 {isEditing ? (
                   <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      inputMode="decimal"
+                    <CurrencyNumberInput
                       value={editAmount}
-                      onChange={(e) => setEditAmount(e.target.value)}
+                      onValueChange={(rawValue) => setEditAmount(rawValue)}
                       className="w-32 rounded-lg bg-[#2C2E30] border border-[#3A3B3C]/80 px-2.5 py-1 text-xs text-slate-100 focus:outline-none focus:border-[#C7F33C] tabular-nums"
                       autoFocus
                     />

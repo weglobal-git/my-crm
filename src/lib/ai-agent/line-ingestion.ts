@@ -19,6 +19,7 @@ import {
   replyLineText,
 } from '@/lib/line/line-messaging';
 import { parseAiPlanLinePostback } from '@/lib/line/line-flex';
+import { isCourtesyOnlyMessage } from '@/lib/inbox/account-inbox-core';
 import {
   approveAiActionPlanForActor,
   cancelAiActionPlanForActor,
@@ -616,6 +617,11 @@ export async function processLineGroupMessage(
         console.warn('[LINE-GROUP-CLEAR-PUSHER-WARN]', dealId, err);
       });
     }
+    return;
+  }
+
+  // Skip flagging pending AI alert when the inbound message is a pure courtesy closing (0 tokens)
+  if (isCourtesyOnlyMessage(textContent, msgType)) {
     return;
   }
 

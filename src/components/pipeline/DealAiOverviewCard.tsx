@@ -3,20 +3,15 @@
 import React, { useState } from 'react';
 import {
   ArrowRight,
-  CalendarClock,
   Check,
-  ListTodo,
   Loader2,
-  MessageSquarePlus,
   Search,
-  Send,
   X,
 } from 'lucide-react';
 import {
   getCatalogOptionsForAiProductMapping,
   resolveDealUnknownProductTerm,
 } from '@/lib/actions/ai-agent';
-import { buildSmartOverviewChips } from '@/lib/ai-agent/overview-chips';
 import { expandThaiCosmeticSearchText } from '@/lib/ai-agent/product-brain-policy';
 import { FlatSelect } from '@/components/ui/FormControls';
 import {
@@ -57,19 +52,6 @@ export interface DealAiOverviewCardProps {
     description?: string;
     type?: 'success' | 'error' | 'warning' | 'info';
   }) => void;
-}
-
-function actionTypeIcon(actionType: AiAdvisorActionType, className = 'w-3.5 h-3.5') {
-  switch (actionType) {
-    case 'SEND_EXTERNAL_REPLY':
-      return <Send className={className} />;
-    case 'LOG_ACTIVITY':
-      return <MessageSquarePlus className={className} />;
-    case 'CREATE_TODO':
-      return <ListTodo className={className} />;
-    case 'SET_DUE_DATE':
-      return <CalendarClock className={className} />;
-  }
 }
 
 export function DealAiOverviewCard({
@@ -125,14 +107,7 @@ export function DealAiOverviewCard({
       ? 'LINE'
       : null;
 
-  const isEmptyNewCard = Boolean(
-    scope === 'activity' &&
-      activeOverview &&
-      activityCount === 0 &&
-      activeOverview.sourcePreviews.length === 0 &&
-      !hasPendingAiPlan &&
-      advisorTurnCount === 0
-  );
+  void activityCount;
 
   const handleRefreshClick = async () => {
     if (isRefreshing) return;
@@ -265,31 +240,6 @@ export function DealAiOverviewCard({
 
   const selectedProductObj = catalogOptions.find((p) => p.productId === selectedProductId) || null;
 
-  const hasCustomerChat = activeOverview
-    ? activeOverview.sourcePreviews.some((s) => s.senderType === 'CUSTOMER')
-    : false;
-  const isEmptyScopeContent =
-    isEmptyNewCard ||
-    Boolean(
-      activeOverview &&
-        scope === 'activity' &&
-        activeOverview.bullets.length === 0 &&
-        activityCount === 0
-    );
-  const smartChips = activeOverview
-    ? buildSmartOverviewChips({
-        scope,
-        hasPendingAiPlan: isEmptyScopeContent ? false : hasPendingAiPlan,
-        hasCustomerChat,
-        hasInteractiveChat: isEmptyScopeContent ? false : activeOverview.hasInteractiveChat,
-        activeInteractiveChannel: isEmptyScopeContent
-          ? null
-          : activeOverview.activeInteractiveChannel,
-        riskLevel: activeOverview.riskLevel,
-        isEmptyNewCard: isEmptyScopeContent,
-      })
-    : [];
-
   const handleSelectShellSource = onSelectSource
     ? (src: AiOverviewShellSourceKind) => {
         if (src !== 'INTEL' && src !== 'FINANCE') {
@@ -307,19 +257,12 @@ export function DealAiOverviewCard({
       onRefresh={() => void handleRefreshClick()}
       onSelectSource={handleSelectShellSource}
       onAskQuestion={handleAskQuestion}
+      askPlaceholder={
+        scopeTitleSuffix
+          ? 'Ask anything or tell AI how to reply...'
+          : 'Ask anything about this deal...'
+      }
       resetKey={scopeStateKey}
-      chips={smartChips.map((chip) => ({
-        id: chip.id,
-        label: chip.label,
-        icon: actionTypeIcon(chip.actionType, 'w-3 h-3 text-[#8AB4F8]'),
-        onClick: () =>
-          onOpenAdvisor({
-            mode: 'ask',
-            prompt: chip.prompt,
-            requestedActionType: chip.actionType,
-            displayLabel: chip.label,
-          }),
-      }))}
       headerActions={
         activeOverview ? (
           <>

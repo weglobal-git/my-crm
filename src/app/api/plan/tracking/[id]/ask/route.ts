@@ -5,7 +5,10 @@ import { requirePlanAdmin } from "@/lib/plan/auth";
 import { getResolvedExportApiSecrets } from "@/lib/plan/config";
 import { getCountryConfig } from "@/lib/plan/constants";
 import { parseSbPartnerDossier } from "@/lib/plan/core/ai-auto-screen";
-import { ensureFullCompanySignature } from "@/lib/plan/core/gmail-helpers";
+import {
+  ensureFullCompanySignature,
+  formatEmailDraftParagraphs,
+} from "@/lib/plan/core/gmail-helpers";
 import { getPitchBlocks } from "@/lib/plan/core/pitch-blocks";
 import {
   extractSenderDisplayName,
@@ -299,6 +302,7 @@ export async function POST(
       `3. Return a draftAction ONLY when the user explicitly asks to draft/reply/follow up/rewrite an email (or requestedActionType="SEND_EMAIL_REPLY") OR asks to log/summarize to Activity (or requestedActionType="LOG_ACTIVITY").`,
       `4. When returning draftAction.actionType = "SEND_EMAIL_REPLY":`,
       `   - Put the exact English Gmail body in draftText (70-150 words, plain warm human B2B email, NO signature at the bottom because we append it verbatim).`,
+      `   - ALWAYS format draftText and draftTextTh with clean blank-line paragraph breaks: greeting line (e.g. "Hi Name,"), blank line, 1-2 short readable body paragraphs separated by blank lines (never one unbroken wall of text).`,
       `   - Put a natural Thai translation of that email body in draftTextTh (NO signature).`,
       `   - Put recipient email in emailTo (default "${fallbackRecipient}") and subject in emailSubject (default "${defaultReSubject}").`,
       `5. When returning draftAction.actionType = "LOG_ACTIVITY":`,
@@ -376,9 +380,13 @@ export async function POST(
           : "SEND_EMAIL_REPLY";
 
       if (actionType === "SEND_EMAIL_REPLY") {
-        const cleanEn = humanizeOutreachText(raw.draftAction.draftText);
+        const cleanEn = formatEmailDraftParagraphs(
+          humanizeOutreachText(raw.draftAction.draftText)
+        );
         const finalEn = ensureFullCompanySignature(cleanEn, signatureEn, "EN");
-        const cleanTh = raw.draftAction.draftTextTh?.trim() || "";
+        const cleanTh = raw.draftAction.draftTextTh?.trim()
+          ? formatEmailDraftParagraphs(raw.draftAction.draftTextTh)
+          : "";
         const finalTh = cleanTh
           ? ensureFullCompanySignature(cleanTh, signatureTh, "TH")
           : null;

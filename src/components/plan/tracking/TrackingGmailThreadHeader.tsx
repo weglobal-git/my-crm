@@ -10,7 +10,6 @@ import {
   RefreshCw,
   SquarePen,
 } from "lucide-react";
-import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import type { GmailThreadGroup } from "@/lib/plan/core/gmail-helpers";
 
 export type GmailThreadViewMode = "inbox" | "dropdown";
@@ -25,10 +24,8 @@ interface TrackingGmailThreadHeaderProps {
   onSelectThread: (threadKey: string) => void;
   isValidating: boolean;
   connectedEmail: string | null;
-  isAiPanelOpen: boolean;
   onRefresh: () => void;
   onComposeNew: () => void;
-  onToggleAiCoach: () => void;
 }
 
 function formatCompactThreadDate(ms: number): string {
@@ -86,10 +83,8 @@ export const TrackingGmailThreadHeader = React.memo(
     onSelectThread,
     isValidating,
     connectedEmail,
-    isAiPanelOpen,
     onRefresh,
     onComposeNew,
-    onToggleAiCoach,
   }: TrackingGmailThreadHeaderProps) {
     const [isDropdownOpen, setIsDropdownOpen] = useState(false);
     const dropdownRef = useRef<HTMLDivElement>(null);
@@ -320,20 +315,6 @@ export const TrackingGmailThreadHeader = React.memo(
             aria-label="Compose new email"
           >
             <SquarePen className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleAiCoach}
-            className={`p-1.5 rounded-full transition-colors cursor-pointer ${
-              isAiPanelOpen
-                ? "bg-[#8AB4F8]/20 text-[#8AB4F8]"
-                : "text-slate-400 hover:text-[#8AB4F8] hover:bg-[#3A3B3C]"
-            }`}
-            title="AI Mode & Reply Assistant"
-            aria-label="AI Mode and Reply Assistant"
-          >
-            <GeminiIcon className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>

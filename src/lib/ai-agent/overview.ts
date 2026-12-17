@@ -23,6 +23,7 @@ import {
   fetchAccountGmailHistory,
   sendAccountGmailMessage,
 } from '@/lib/gmail/account-gmail';
+import { formatEmailDraftParagraphs } from '@/lib/plan/core/gmail-helpers';
 import {
   normalizeAliasPhrase,
   resolveQuotationAliasWriteStrategy,
@@ -1056,6 +1057,7 @@ interface AdvisorAskLlmResponse {
     draftText: string;
     channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | 'EMAIL' | null;
     emailTo?: string | null;
+    emailCc?: string | null;
     emailSubject?: string | null;
     grade?: 'PROGRESS_27H' | 'OUTREACH_27H' | null;
     dueDateIso?: string | null;
@@ -1088,7 +1090,7 @@ const ADVISOR_STATIC_SYSTEM_INSTRUCTION = `คุณคือ "SB Interlab AI Se
 5. รูปแบบคำตอบและการส่งผลลัพธ์:
    - ห้ามเขียนคำถามถามต่อซ้ำลงใน \`replyText\` หากใส่ไว้ใน \`clarifyingQuestions\` แล้ว
    - ใส่ \`unknownProducts\` เฉพาะชื่อสินค้าที่ลูกค้าเอ่ยถึงแต่ไม่พบใน Catalog ตามคำต้นฉบับ (สูงสุด 2 รายการ)
-   - เมื่อร่างข้อความตอบกลับ (\`actionType = SEND_EXTERNAL_REPLY\`): เลือก \`channel\` ให้ตรงช่องทางจริง (\`EMAIL\` พร้อม \`emailTo\` + \`emailSubject\` สำหรับตอบเมล, \`WHATSAPP_COEX\` สำหรับ WhatsApp, หรือ \`LINE_GROUP\` สำหรับร่างคัดลอกไปวางใน LINE)
+   - เมื่อร่างข้อความตอบกลับ (\`actionType = SEND_EXTERNAL_REPLY\`): เลือก \`channel\` ให้ตรงช่องทางจริง (\`EMAIL\` พร้อม \`emailTo\` + \`emailSubject\` สำหรับตอบเมล, \`WHATSAPP_COEX\` สำหรับ WhatsApp, หรือ \`LINE_GROUP\` สำหรับร่างคัดลอกไปวางใน LINE) และสำหรับอีเมล (\`EMAIL\`) ต้องจัดย่อหน้าเว้นบรรทัดว่างให้สวยงามเสมอ (คำทักทาย -> บรรทัดว่าง -> เนื้อหาย่อหน้าสั้นๆ -> บรรทัดว่าง -> คำลงท้าย)
    - เมื่อตรวจสอบข้อมูลครบถ้วนแล้ว ให้เรียกเครื่องมือ \`submit_advisor_response\` เป็นขั้นตอนสุดท้ายเสมอ`;
 
 /**
@@ -1248,10 +1250,15 @@ export async function askDealAiAdvisorForActor(
         ctx.deal.company?.contacts?.find((c) => c.email)?.email ||
         null;
 
+      const normalizedDraftText =
+        inferredChannel === 'EMAIL'
+          ? formatEmailDraftParagraphs(parsed.draftAction.draftText)
+          : parsed.draftAction.draftText.trim();
+
       draftAction = {
         actionType: type,
         title: parsed.draftAction.title?.trim() || type,
-        draftText: parsed.draftAction.draftText.trim(),
+        draftText: normalizedDraftText,
         channel: inferredChannel,
         emailTo:
           inferredChannel === 'EMAIL'
@@ -1370,6 +1377,7 @@ export async function executeDealAiAdvisorActionForActor(
     originalDraftText?: string;
     channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | 'EMAIL' | null;
     emailTo?: string | null;
+    emailCc?: string | null;
     emailSubject?: string | null;
     emailMailboxSlot?: 'primary' | 'secondary' | null;
     emailThreadId?: string | null;
@@ -1502,6 +1510,7 @@ export async function executeDealAiAdvisorActionForActor(
       const sent = await sendAccountGmailMessage({
         mailboxSlot: slot,
         to: toAddr,
+        cc: input.emailCc?.trim() || null,
         subject: subjectLine,
         body: cleanText,
         threadId: input.emailThreadId || null,

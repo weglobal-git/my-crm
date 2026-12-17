@@ -23,6 +23,7 @@ import {
   Truck,
 } from "lucide-react";
 import { FlatSelect } from "@/components/ui/FormControls";
+import { CurrencyNumberInput } from "@/components/ui/CurrencyNumberInput";
 import { CurrencyFxSelector } from "@/components/common/CurrencyFxSelector";
 import {
   QuotationCurrency,
@@ -320,18 +321,15 @@ export function QuotationSidebarControls({
               <span className="text-slate-400">
                 {discountType === "PERCENT" ? "Discount (%)" : `Discount (${currency})`}
               </span>
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                value={discountValue || ""}
-                onChange={(e) =>
+              <CurrencyNumberInput
+                value={discountValue > 0 ? discountValue : ""}
+                onValueChange={(_rawValue, numericValue) =>
                   onChangeDiscount({
-                    discountValue: Math.max(0, parseFloat(e.target.value) || 0),
+                    discountValue: Math.max(0, numericValue ?? 0),
                   })
                 }
                 placeholder="0"
-                className="w-20 text-right bg-[#252728] border border-[#3E4042] rounded px-2 py-0.5 text-xs font-semibold text-slate-100 outline-none focus:border-[#C7F33C] tabular-nums"
+                className="w-24 text-right bg-[#252728] border border-[#3E4042] rounded px-2 py-0.5 text-xs font-semibold text-slate-100 outline-none focus:border-[#C7F33C] tabular-nums"
               />
             </div>
           )}

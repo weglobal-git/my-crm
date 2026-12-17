@@ -376,6 +376,7 @@ export async function executeDealAiAdvisorAction(input: {
   originalDraftText?: string;
   channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | 'EMAIL' | null;
   emailTo?: string | null;
+  emailCc?: string | null;
   emailSubject?: string | null;
   emailMailboxSlot?: 'primary' | 'secondary' | null;
   emailThreadId?: string | null;

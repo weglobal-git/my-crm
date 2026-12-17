@@ -94,6 +94,8 @@ export function AiModeFormattedText({
 export interface AiModeDraftEmailConfig {
   to: string;
   onChangeTo: (val: string) => void;
+  cc?: string;
+  onChangeCc?: (val: string) => void;
   subject: string;
   onChangeSubject: (val: string) => void;
   fromLabel?: string | null;
@@ -143,8 +145,23 @@ export function AiModeDraftActionCard({
 }: AiModeDraftActionCardProps) {
   const [copied, setCopied] = useState(false);
   const [previewLang, setPreviewLang] = useState<"EN" | "TH">("EN");
+  const [showCcField, setShowCcField] = useState(Boolean(emailConfig?.cc?.trim()));
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const hasThaiPreview = Boolean(draftTextTh && draftTextTh.trim());
   const showingThaiPreview = hasThaiPreview && previewLang === "TH";
+  const hasCcValue = Boolean(emailConfig?.cc?.trim());
+  const ccVisible = Boolean(emailConfig?.onChangeCc && (showCcField || hasCcValue));
+
+  // Auto-grow draft textarea to comfortably display full email + signature without cramping
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || showingThaiPreview) return;
+    el.style.height = "auto";
+    const minPx = emailConfig ? 190 : Math.max(108, rows * 24);
+    const maxPx = emailConfig ? 440 : 320;
+    const nextHeight = Math.min(Math.max(el.scrollHeight + 4, minPx), maxPx);
+    el.style.height = `${nextHeight}px`;
+  }, [draftText, showingThaiPreview, emailConfig, rows]);
 
   return (
     <div className="rounded-2xl bg-[#252728] p-3.5 flex flex-col gap-2.5">
@@ -217,14 +234,39 @@ export function AiModeDraftActionCard({
             </div>
           ) : null}
 
-          <input
-            type="email"
-            disabled={isDone || !canApprove}
-            value={emailConfig.to}
-            onChange={(e) => emailConfig.onChangeTo(e.target.value)}
-            placeholder="Recipient email (To)"
-            className="w-full rounded-lg bg-[#1F2023] border border-[#323438] focus:border-[#C7F33C] px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none disabled:opacity-65"
-          />
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              disabled={isDone || !canApprove}
+              value={emailConfig.to}
+              onChange={(e) => emailConfig.onChangeTo(e.target.value)}
+              placeholder="Recipient email (To)"
+              className="flex-1 min-w-0 rounded-lg bg-[#1F2023] border border-[#323438] focus:border-[#C7F33C] px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none disabled:opacity-65"
+            />
+            {emailConfig.onChangeCc && !ccVisible && !isDone && canApprove && (
+              <button
+                type="button"
+                onClick={() => setShowCcField(true)}
+                className="px-2 py-1.5 rounded-lg text-[11px] font-medium text-slate-400 hover:text-slate-100 hover:bg-[#303134] transition-colors shrink-0 cursor-pointer"
+                title="Add CC recipients"
+              >
+                + Cc
+              </button>
+            )}
+          </div>
+          {ccVisible && emailConfig.onChangeCc && (
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] text-slate-500 w-6 shrink-0 pl-0.5">Cc</span>
+              <input
+                type="text"
+                disabled={isDone || !canApprove}
+                value={emailConfig.cc ?? ""}
+                onChange={(e) => emailConfig.onChangeCc?.(e.target.value)}
+                placeholder="Cc recipients (comma separated)"
+                className="flex-1 min-w-0 rounded-lg bg-[#1F2023] border border-[#323438] focus:border-[#C7F33C] px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none disabled:opacity-65"
+              />
+            </div>
+          )}
           <input
             type="text"
             disabled={isDone || !canApprove}
@@ -242,11 +284,12 @@ export function AiModeDraftActionCard({
         </div>
       ) : (
         <textarea
-          rows={rows}
+          ref={textareaRef}
+          rows={emailConfig ? Math.max(rows, 8) : rows}
           disabled={isDone || !canApprove}
           value={draftText}
           onChange={(e) => onChangeDraftText(e.target.value)}
-          className="w-full rounded-xl bg-[#1F2023] border border-[#323438] focus:border-[#8AB4F8]/60 px-3.5 py-2.5 text-[13px] text-[#E8EAED] leading-relaxed focus:outline-none resize-y disabled:opacity-65"
+          className="w-full rounded-xl bg-[#1F2023] border border-[#323438] focus:border-[#8AB4F8]/60 px-3.5 py-2.5 text-[13px] text-[#E8EAED] leading-relaxed focus:outline-none resize-y overflow-y-auto custom-scrollbar disabled:opacity-65"
         />
       )}
 

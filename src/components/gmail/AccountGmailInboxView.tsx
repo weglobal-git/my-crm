@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import useSWR, { useSWRConfig } from "swr";
 import {
@@ -20,6 +20,7 @@ import {
   sendAccountGmailAction,
 } from "@/lib/actions/account-gmail";
 import { fetchAccountGmailHistoryGet } from "@/lib/pipeline-drawer-fetchers";
+import { clearPipelineCardChannelAlert } from "@/lib/pipeline-board-alerts";
 import {
   resolveAccountReplyDraftContext,
   type AccountGmailHistoryResponse,
@@ -34,11 +35,9 @@ import {
   type SubBarActionItem,
   type SubBarTab,
 } from "@/components/pipeline/EditDealSubBar";
-import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import {
   DrawerChatDock,
   DRAWER_CHAT_ICON_BUTTON_CLASS,
-  DRAWER_CHAT_PILL_BUTTON_CLASS,
 } from "@/components/ui/DrawerChatDock";
 import { ScrollableOverviewViewport } from "@/components/ui/ScrollableOverviewViewport";
 import { AccountGmailComposerCard } from "./AccountGmailComposerCard";
@@ -49,12 +48,10 @@ import {
   shortMailboxTag,
 } from "./AccountGmailThreadMessages";
 
-export interface GmailHelpMeReplyContext {
+export interface ActiveGmailReplyContext {
+  to: string;
+  cc?: string | null;
   subject: string;
-  toEmail: string;
-  senderName: string;
-  snippet: string;
-  bodyText: string;
   mailboxSlot: GmailMailboxSlot;
   threadId?: string | null;
   inReplyTo?: string | null;
@@ -73,7 +70,7 @@ export interface AccountGmailInboxViewProps {
   subBarTabs?: SubBarTab[];
   activeSubBarTab?: string;
   onSubBarTabChange?: (tabId: string) => void;
-  onHelpMeReply?: (context: GmailHelpMeReplyContext) => void;
+  onActiveEmailContextChange?: (context: ActiveGmailReplyContext | null) => void;
   topOverview?: React.ReactNode;
   dockPortalId?: string;
   toast: (options: {
@@ -99,7 +96,7 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
   subBarTabs,
   activeSubBarTab,
   onSubBarTabChange,
-  onHelpMeReply,
+  onActiveEmailContextChange,
   topOverview,
   dockPortalId,
   toast,
@@ -235,6 +232,44 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
     [primaryReplyTarget, connectedMailboxes, knownEmails, accountName]
   );
 
+  const replyAllCc = useMemo(
+    () =>
+      resolveAccountReplyDraftContext({
+        targetMsg: primaryReplyTarget,
+        connectedMailboxes,
+        fallbackEmail: knownEmails[0] || "",
+        fallbackSubject: `Update for ${accountName}`,
+        replyAll: true,
+      }).cc,
+    [primaryReplyTarget, connectedMailboxes, knownEmails, accountName]
+  );
+
+  useEffect(() => {
+    if (!onActiveEmailContextChange) return;
+    if (!defaultReplyCtx.to) {
+      onActiveEmailContextChange(null);
+      return;
+    }
+    onActiveEmailContextChange({
+      to: defaultReplyCtx.to,
+      cc: replyAllCc || null,
+      subject: defaultReplyCtx.subject,
+      mailboxSlot: defaultReplyCtx.mailboxSlot,
+      threadId: primaryReplyTarget?.threadId ?? null,
+      inReplyTo: defaultReplyCtx.inReplyTo,
+      references: defaultReplyCtx.references,
+    });
+  }, [
+    onActiveEmailContextChange,
+    defaultReplyCtx.to,
+    defaultReplyCtx.subject,
+    defaultReplyCtx.mailboxSlot,
+    defaultReplyCtx.inReplyTo,
+    defaultReplyCtx.references,
+    replyAllCc,
+    primaryReplyTarget?.threadId,
+  ]);
+
   const isAwaitingCustomerReply = Boolean(
     primaryReplyTarget && primaryReplyTarget.direction === "SENT"
   );
@@ -326,6 +361,7 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
           (key[0] === "deal-channel-summary" ||
             (key[0] === "deal-ai-overview" && key[2] === "gmail"))
       );
+      clearPipelineCardChannelAlert(globalMutate, "gmail", companyId, dealId);
     } catch (err) {
       setQuickSendError(err instanceof Error ? err.message : "Failed to send email");
     } finally {
@@ -406,6 +442,7 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
           (key[0] === "deal-channel-summary" ||
             (key[0] === "deal-ai-overview" && key[2] === "gmail"))
       );
+      clearPipelineCardChannelAlert(globalMutate, "gmail", companyId, dealId);
     } catch (err) {
       setSendError(err instanceof Error ? err.message : "Failed to send email");
     } finally {
@@ -769,7 +806,7 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
           />
         )}
 
-        {/* /radar-Matched Bottom-of-Thread Action Pills (Reply + Reply all + Help me reply) */}
+        {/* Bottom-of-Thread Manual Reply Pills (Reply + Reply all) */}
         {!showThreadList && activeMessages.length > 0 && !isComposerOpen && history?.hasAnyConnected && (
           <div className="sm:pl-[42px] pt-1 flex flex-wrap items-center gap-2">
             <button
@@ -789,30 +826,6 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
               >
                 <ReplyAll className="w-3.5 h-3.5" />
                 <span>Reply all</span>
-              </button>
-            )}
-
-            {onHelpMeReply && primaryReplyTarget && (
-              <button
-                type="button"
-                onClick={() => {
-                  const sender = parseGmailSenderDisplay(primaryReplyTarget.from);
-                  onHelpMeReply({
-                    subject: defaultReplyCtx.subject,
-                    toEmail: defaultReplyCtx.to,
-                    senderName: sender.name,
-                    snippet: primaryReplyTarget.snippet,
-                    bodyText: primaryReplyTarget.bodyText.slice(0, 2200),
-                    mailboxSlot: defaultReplyCtx.mailboxSlot,
-                    threadId: primaryReplyTarget.threadId,
-                    inReplyTo: defaultReplyCtx.inReplyTo,
-                    references: defaultReplyCtx.references,
-                  });
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 hover:bg-[#C7F33C]/20 text-xs font-medium text-[#C7F33C] transition-colors cursor-pointer"
-              >
-                <GeminiIcon className="w-3.5 h-3.5" />
-                <span>Help me reply</span>
               </button>
             )}
           </div>
@@ -908,43 +921,17 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
               ) : undefined
             }
             leftActions={
-              <>
-                <button
-                  type="button"
-                  onClick={() =>
-                    openComposer({ mode: "reply", initialBody: quickReplyText })
-                  }
-                  className={DRAWER_CHAT_ICON_BUTTON_CLASS}
-                  title="Open full email editor (To, Cc, Subject)"
-                  aria-label="Open full email editor"
-                >
-                  <SquarePen className="w-3.5 h-3.5" />
-                </button>
-                {onHelpMeReply && primaryReplyTarget && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const sender = parseGmailSenderDisplay(primaryReplyTarget.from);
-                      onHelpMeReply({
-                        subject: defaultReplyCtx.subject,
-                        toEmail: defaultReplyCtx.to,
-                        senderName: sender.name,
-                        snippet: primaryReplyTarget.snippet,
-                        bodyText: primaryReplyTarget.bodyText.slice(0, 2200),
-                        mailboxSlot: defaultReplyCtx.mailboxSlot,
-                        threadId: primaryReplyTarget.threadId,
-                        inReplyTo: defaultReplyCtx.inReplyTo,
-                        references: defaultReplyCtx.references,
-                      });
-                    }}
-                    className={DRAWER_CHAT_PILL_BUTTON_CLASS}
-                    title="Draft email reply with AI"
-                  >
-                    <GeminiIcon className="w-3 h-3 text-[#8AB4F8] shrink-0" />
-                    <span>AI Reply</span>
-                  </button>
-                )}
-              </>
+              <button
+                type="button"
+                onClick={() =>
+                  openComposer({ mode: "reply", initialBody: quickReplyText })
+                }
+                className={DRAWER_CHAT_ICON_BUTTON_CLASS}
+                title="Open full email editor (To, Cc, Subject)"
+                aria-label="Open full email editor"
+              >
+                <SquarePen className="w-3.5 h-3.5" />
+              </button>
             }
           />
         )}

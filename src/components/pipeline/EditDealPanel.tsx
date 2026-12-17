@@ -1,6 +1,6 @@
 "use client";
 
-import { MessageSquare, Save } from "lucide-react";
+import { Link2, MessageSquare, Save } from "lucide-react";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import { OpportunityWithRelations } from "./KanbanCard";
 
@@ -64,11 +64,7 @@ const loadSharedMediaTab = () => import("./SharedMediaTab").then((m) => m.Shared
 const SharedMediaTab = dynamic(loadSharedMediaTab, { ssr: false });
 const loadDealSystemLogsTab = () => import("./DealSystemLogsTab").then((m) => m.DealSystemLogsTab);
 const DealSystemLogsTab = dynamic(loadDealSystemLogsTab, { ssr: false });
-import {
-  buildActivityWorkspaceSubTabs,
-  buildChatHelpMeReplyLaunch,
-  buildGmailHelpMeReplyLaunch,
-} from "./DealInboxTab";
+import { buildActivityWorkspaceSubTabs } from "./DealInboxTab";
 import type { AiAdvisorLaunchRequest, AiAdvisorTurn } from "./DealAiAdvisorDrawer";
 const loadDealInboxTab = () => import("./DealInboxTab").then((m) => m.DealInboxTab);
 const DealInboxTab = dynamic(loadDealInboxTab, { ssr: false });
@@ -329,6 +325,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   // Card Actions Drawer State (Standard Component)
   const [isActionsDrawerOpen, setIsActionsDrawerOpen] = useState(false);
   const [actionsDrawerInitialTab, setActionsDrawerInitialTab] = useState<'deal' | 'ai'>('deal');
+  const [accountScrollTarget, setAccountScrollTarget] = useState<'channels' | null>(null);
   const [isStartFlowDrawerOpen, setIsStartFlowDrawerOpen] = useState(false);
   const [isStartingProductionFlow, setIsStartingProductionFlow] = useState(false);
   const [localFlowStatus, setLocalFlowStatus] = useState<string | null>(
@@ -1151,7 +1148,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                 onMouseEnter={() => schedulePreloadDealTab(tabId)}
                 onMouseLeave={cancelPreloadDealTab}
                 onFocus={() => preloadDealTab(tabId)}
-                onClick={() => setActiveTab(tabId)}
+                onClick={() => { if (tabId === 'cardInfo') setAccountScrollTarget(null); setActiveTab(tabId); }}
                 title={menu.label}
                 className={`
                   flex h-10 w-10 items-center justify-center rounded-full transition-all duration-200
@@ -1231,16 +1228,20 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                   onClick: () => void handlePrepareAiPlanFromContext(),
                 });
               }
-              if (canManageAiMemory || canManageChannels) {
+              if (canManageChannels && canUseAccountTab) {
+                actions.push({
+                  id: 'account-channels',
+                  label: 'Channels',
+                  icon: Link2,
+                  onClick: () => { setAccountScrollTarget('channels'); setActiveTab('cardInfo'); },
+                });
+              }
+              if (canManageAiMemory) {
                 actions.push({
                   id: 'ai-agent-memory',
-                  label: 'AI & Channels',
+                  label: 'AI Playbook',
                   icon: GeminiIcon,
-                  onClick: () => {
-                    setActionsDrawerInitialTab('ai');
-                    markSubDrawerOpened('actions');
-                    setIsActionsDrawerOpen(true);
-                  },
+                  onClick: () => { setActionsDrawerInitialTab('ai'); markSubDrawerOpened('actions'); setIsActionsDrawerOpen(true); },
                 });
               }
 
@@ -1380,12 +1381,8 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               isLoadingAiOverview={shouldLoadAiOverview && isActiveChannelReadyForAi && isLoadingAiOverview}
               channelSummary={channelSummary}
               onOpenChannelSettings={
-                canManageChannels || canManageAiMemory
-                  ? () => {
-                      setActionsDrawerInitialTab('ai');
-                      markSubDrawerOpened('actions');
-                      setIsActionsDrawerOpen(true);
-                    }
+                canManageChannels && canUseAccountTab
+                  ? () => { setAccountScrollTarget('channels'); setActiveTab('cardInfo'); }
                   : undefined
               }
               canDecideAiPlan={canDecideAiPlan}
@@ -1399,14 +1396,15 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                 else if (src === 'WHATSAPP') setActiveTab('whatsapp');
                 else if (src === 'LINE') setActiveTab('line');
               }}
-              onHelpMeReplyGmail={canDecideAiPlan ? (ctx) => openAiAdvisor(buildGmailHelpMeReplyLaunch(ctx, topic)) : undefined}
-              onHelpMeReplyChat={canDecideAiPlan ? (ctx) => openAiAdvisor(buildChatHelpMeReplyLaunch(ctx, topic)) : undefined}
               toast={toast}
             />
           ) : activeTab === 'cardInfo' && canUseAccountTab ? (
             <AccountUnifiedTab
               companyId={deal.company?.id ?? null}
               currentDealId={deal.id}
+              scrollToSection={accountScrollTarget}
+              canManageMailboxes={isAdmin || userRole === "MANAGEMENT"}
+              returnTo="/pipeline"
             />
           ) : activeTab === 'progress' && progressSubTab === 'progress' ? (
             <DealProgressTab
@@ -1489,9 +1487,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                     type="button"
                     onTouchStart={() => preloadDealTab(tabId)}
                     onMouseEnter={() => preloadDealTab(tabId)}
-                    onClick={() => {
-                      setActiveTab(tabId);
-                    }}
+                    onClick={() => { if (tabId === 'cardInfo') setAccountScrollTarget(null); setActiveTab(tabId); }}
                     title={menu.label}
                     className={`flex items-center justify-center h-9 w-9 rounded-full transition-all duration-200 cursor-pointer ${
                       isActive
@@ -1507,8 +1503,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           )}
         </div>
       </div>
-
-
 
       {/* Slide-in Omnichannel AI Advisor (shared across Activity / Gmail / WhatsApp / LINE) */}
       {hasOpenedAdvisor && (
@@ -1556,10 +1550,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           canConvertToInternal={canConvertToInternal}
           canDelete={canDelete}
           canManageAiMemory={canManageAiMemory}
-          canManageChannels={canManageChannels}
-          canManageMailboxes={isAdmin || userRole === "MANAGEMENT"}
           onNavigateToInformation={() => setActiveTab('information')}
-          onNavigateToAccount={canUseAccountTab ? () => setActiveTab('cardInfo') : undefined}
           onDealClosed={(dealId, status) => { setIsActionsDrawerOpen(false); onDealClosed?.(dealId, status); onClose(); }}
           onDealConverted={(newType) => {
             const targetType = (newType as OpportunityType) || (dealType === 'INTERNAL_TASK' ? OpportunityType.SALES_DEAL : OpportunityType.INTERNAL_TASK);

@@ -75,6 +75,7 @@ export const PinnedDealsContext = createContext<PinnedDealsContextType>({
 });
 
 export const CardDensityContext = createContext<PipelineCardDensity>("compact");
+export const BoardGmailAlertsContext = createContext<ReadonlySet<string>>(new Set());
 
 interface KanbanCardProps {
   deal: OpportunityWithRelations;
@@ -239,6 +240,15 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
   const hasPendingAiPlan = Boolean(deal.hasPendingAiPlan);
   const hasAiRisk = deal.aiRiskLevel === 'WARNING' || deal.aiRiskLevel === 'CRITICAL';
   const aiEnabled = Boolean(deal.aiEnabled);
+  const boardGmailAlertCompanyIds = useContext(BoardGmailAlertsContext);
+  const canShowChannelAlerts = canView('activity');
+  const hasGmailAlert = Boolean(
+    canShowChannelAlerts &&
+      (deal.channelAlerts?.gmail ||
+        (deal.company?.id && boardGmailAlertCompanyIds.has(deal.company.id)))
+  );
+  const hasWhatsappAlert = Boolean(canShowChannelAlerts && deal.channelAlerts?.whatsapp);
+  const hasLineAlert = Boolean(canShowChannelAlerts && deal.channelAlerts?.line);
   void pendingCount;
 
   const latestLog = useMemo(() => {
@@ -403,6 +413,63 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              {hasGmailAlert && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenPanel?.('gmail');
+                  }}
+                  title="Customer replied on Gmail — click to respond"
+                  aria-label="Unread Gmail reply"
+                  className="w-5 h-5 rounded flex items-center justify-center shrink-0 cursor-pointer hover:bg-white/10"
+                >
+                  <img
+                    src="/gmail-icon.svg"
+                    alt="Gmail reply needed"
+                    className="w-3.5 h-3.5 object-contain animate-gmail-bounce"
+                  />
+                </button>
+              )}
+
+              {hasWhatsappAlert && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenPanel?.('whatsapp');
+                  }}
+                  title="Unanswered WhatsApp message — click to reply"
+                  aria-label="Unread WhatsApp message"
+                  className="w-5 h-5 rounded flex items-center justify-center shrink-0 cursor-pointer hover:bg-white/10"
+                >
+                  <img
+                    src="/whatsapp-icon.svg"
+                    alt="WhatsApp reply needed"
+                    className="w-3.5 h-3.5 object-contain animate-gmail-bounce"
+                  />
+                </button>
+              )}
+
+              {hasLineAlert && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenPanel?.('line');
+                  }}
+                  title="New LINE group message — click to view"
+                  aria-label="Unread LINE message"
+                  className="w-5 h-5 rounded flex items-center justify-center shrink-0 cursor-pointer hover:bg-white/10"
+                >
+                  <img
+                    src="/line-icon.svg"
+                    alt="LINE update"
+                    className="w-3.5 h-3.5 object-contain animate-gmail-bounce"
+                  />
+                </button>
+              )}
+
               {hasPendingAiPlan && (
                 <button
                   type="button"
@@ -822,6 +889,69 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
           className="flex items-center gap-0.5 ml-auto shrink-0 min-h-[28px]" 
           onClick={(e) => e.stopPropagation()}
         >
+          {hasGmailAlert && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenPanel?.('gmail');
+              }}
+              title="Customer replied on Gmail — click to respond"
+              aria-label="Unread Gmail reply"
+              className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                highlight ? 'bg-black/15 hover:bg-black/25' : 'bg-[#252728] hover:bg-[#4E4F50]'
+              }`}
+            >
+              <img
+                src="/gmail-icon.svg"
+                alt="Gmail reply needed"
+                className="w-4 h-4 object-contain animate-gmail-bounce"
+              />
+            </button>
+          )}
+
+          {hasWhatsappAlert && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenPanel?.('whatsapp');
+              }}
+              title="Unanswered WhatsApp message — click to reply"
+              aria-label="Unread WhatsApp message"
+              className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                highlight ? 'bg-black/15 hover:bg-black/25' : 'bg-[#252728] hover:bg-[#4E4F50]'
+              }`}
+            >
+              <img
+                src="/whatsapp-icon.svg"
+                alt="WhatsApp reply needed"
+                className="w-4 h-4 object-contain animate-gmail-bounce"
+              />
+            </button>
+          )}
+
+          {hasLineAlert && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenPanel?.('line');
+              }}
+              title="New LINE group message — click to view"
+              aria-label="Unread LINE message"
+              className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+                highlight ? 'bg-black/15 hover:bg-black/25' : 'bg-[#252728] hover:bg-[#4E4F50]'
+              }`}
+            >
+              <img
+                src="/line-icon.svg"
+                alt="LINE update"
+                className="w-4 h-4 object-contain animate-gmail-bounce"
+              />
+            </button>
+          )}
+
           {hasPendingAiPlan && (
             <button
               type="button"

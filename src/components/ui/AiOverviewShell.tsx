@@ -429,37 +429,69 @@ export function AiOverviewShell({
                   {extraBodySlot}
                 </div>
 
-                {/* Pinned Bottom "Ask anything" Bar + Smart Action Chips */}
+                {/* Pinned Bottom "Ask anything" Bar (single-row pill when no chips) */}
                 {onAskQuestion && (
                   <div className="mt-2.5 shrink-0">
-                    <div className="rounded-[22px] bg-[#28292C] px-3.5 pt-2.5 pb-2 flex flex-col gap-2">
-                      <textarea
-                        rows={question.includes("\n") || question.length > 65 ? 2 : 1}
-                        value={question}
-                        onChange={(e) => setQuestion(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && !e.shiftKey) {
-                            e.preventDefault();
-                            handleLaunchAsk();
-                          }
-                        }}
-                        placeholder={askPlaceholder}
-                        className="w-full bg-transparent text-[13.5px] text-[#E8EAED] placeholder:text-[#9AA0A6] focus:outline-none resize-none leading-relaxed max-h-24"
-                      />
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                          {chips.map((chip) => (
-                            <button
-                              key={chip.id}
-                              type="button"
-                              onClick={chip.onClick}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#303134] hover:bg-[#3A3C40] text-[#D2D5DA] hover:text-white transition-colors cursor-pointer"
-                            >
-                              {chip.icon}
-                              <span>{chip.label}</span>
-                            </button>
-                          ))}
+                    {chips.length > 0 ? (
+                      <div className="rounded-[22px] bg-[#28292C] px-3.5 pt-2.5 pb-2 flex flex-col gap-2">
+                        <textarea
+                          rows={question.includes("\n") || question.length > 65 ? 2 : 1}
+                          value={question}
+                          onChange={(e) => setQuestion(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault();
+                              handleLaunchAsk();
+                            }
+                          }}
+                          placeholder={askPlaceholder}
+                          className="w-full bg-transparent text-[13.5px] text-[#E8EAED] placeholder:text-[#9AA0A6] focus:outline-none resize-none leading-relaxed max-h-24"
+                        />
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            {chips.map((chip) => (
+                              <button
+                                key={chip.id}
+                                type="button"
+                                onClick={chip.onClick}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#303134] hover:bg-[#3A3C40] text-[#D2D5DA] hover:text-white transition-colors cursor-pointer"
+                              >
+                                {chip.icon}
+                                <span>{chip.label}</span>
+                              </button>
+                            ))}
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!question.trim()}
+                            onClick={handleLaunchAsk}
+                            title="Open AI Mode"
+                            aria-label="Ask AI"
+                            className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 ${
+                              question.trim()
+                                ? "bg-[#8AB4F8] text-[#111317] hover:bg-[#A8C7FA] cursor-pointer"
+                                : "bg-[#303134] text-[#5F6368] cursor-not-allowed"
+                            }`}
+                          >
+                            <ArrowUp className="w-4 h-4" />
+                          </button>
                         </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-[22px] bg-[#28292C] pl-3.5 pr-2 py-2 flex items-end gap-2">
+                        <textarea
+                          rows={question.includes("\n") || question.length > 58 ? 2 : 1}
+                          value={question}
+                          onChange={(e) => setQuestion(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault();
+                              handleLaunchAsk();
+                            }
+                          }}
+                          placeholder={askPlaceholder}
+                          className="flex-1 min-w-0 bg-transparent text-[13.5px] text-[#E8EAED] placeholder:text-[#9AA0A6] focus:outline-none resize-none leading-relaxed max-h-24 py-0.5"
+                        />
                         <button
                           type="button"
                           disabled={!question.trim()}
@@ -475,7 +507,7 @@ export function AiOverviewShell({
                           <ArrowUp className="w-4 h-4" />
                         </button>
                       </div>
-                    </div>
+                    )}
                   </div>
                 )}
               </>

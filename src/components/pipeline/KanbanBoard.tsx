@@ -18,7 +18,8 @@ import {
   useDroppable,
 } from "@dnd-kit/core";
 import { KanbanColumn } from "./KanbanColumn";
-import { KanbanCardUI, CardDensityContext, CompanyHolidaysContext, UserLeavesContext, OpportunityWithRelations, checkIsRedCard, PendingAcceleratorsContext, OwnerFilterContext, PinnedDealsContext } from "./KanbanCard";
+import { KanbanCardUI, BoardGmailAlertsContext, CardDensityContext, CompanyHolidaysContext, UserLeavesContext, OpportunityWithRelations, checkIsRedCard, PendingAcceleratorsContext, OwnerFilterContext, PinnedDealsContext } from "./KanbanCard";
+import { useBoardGmailAlerts } from "@/lib/pipeline-board-alerts";
 import type { PipelineCardDensity } from "@/lib/pipeline-card-density-shared";
 import { useCompanyHolidays, useUserLeaves } from "@/lib/useCompanyHolidays";
 import type { UserLeaveDTO } from "@/lib/actions/holiday";
@@ -235,6 +236,7 @@ export function KanbanBoard({
   // Manager Call retired in Slice 1; AI Pending state travels directly on Opportunity.hasPendingAiPlan
   void initialPendingAccelerators;
   const pendingAcceleratorsMap = EMPTY_PENDING_ACCELERATORS;
+  const boardGmailAlertCompanyIds = useBoardGmailAlerts(rawOpportunities, !isCompletedTab);
 
   // Per-user pinned deals preference state
   const [pinnedDealIds, setPinnedDealIds] = useState<Set<string>>(() => {
@@ -1587,6 +1589,7 @@ export function KanbanBoard({
   }
 
   return (
+    <BoardGmailAlertsContext.Provider value={boardGmailAlertCompanyIds}>
     <CardDensityContext.Provider value={cardDensity}>
     <OwnerFilterContext.Provider value={ownerFilterContextValue}>
       <PendingAcceleratorsContext.Provider value={pendingAcceleratorsMap}>
@@ -1741,5 +1744,6 @@ export function KanbanBoard({
       </PendingAcceleratorsContext.Provider>
     </OwnerFilterContext.Provider>
     </CardDensityContext.Provider>
+    </BoardGmailAlertsContext.Provider>
   );
 }

@@ -25,8 +25,8 @@ export function CalendarDayItemsPopover({ date, items, onClose, onItemClick, use
       if (sectionRef.current && sectionRef.current.contains(target)) {
         return;
       }
-      // If clicking inside a child dialog/popover (such as financial info), don't close this popover
-      if ((target as Element)?.closest?.('[role="dialog"]')) {
+      // If clicking inside a child dialog/popover/portal (such as financial info, date picker, or select), don't close this popover
+      if ((target as Element)?.closest?.('[role="dialog"], [data-calendar-portal="true"], [role="listbox"]')) {
         return;
       }
       onClose();

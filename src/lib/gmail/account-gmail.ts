@@ -16,7 +16,10 @@ import {
   mapWithConcurrency,
   parseEmailAddressList,
 } from "@/lib/plan/core/gmail-helpers";
-import { extractEmailAddress } from "@/lib/plan/core/tracking-types";
+import {
+  extractCorporateDomainFromEmail,
+  extractEmailAddress,
+} from "@/lib/plan/core/tracking-types";
 import {
   buildAccountGmailSearchQuery,
   collectAccountEmailTargets,
@@ -76,6 +79,7 @@ function getGmailOAuthCredentials(): { clientId: string; clientSecret: string } 
 const GMAIL_HISTORY_CACHE_TTL_MS = 30_000;
 const GMAIL_HISTORY_CACHE_MAX_ENTRIES = 80;
 const GMAIL_MAILBOX_CFG_CACHE_TTL_MS = 30_000;
+const GMAIL_UNANSWERED_SENDERS_TTL_MS = 120_000;
 
 const gmailAccessTokenCache = new Map<
   string,
@@ -91,9 +95,17 @@ let gmailMailboxConfigsCache:
       rows: Array<{ slot: GmailMailboxSlot; cfg: StoredGmailMailboxConfig | null }>;
     }
   | null = null;
+let gmailUnansweredSendersCache:
+  | {
+      expiresAt: number;
+      emails: Set<string>;
+      domains: Set<string>;
+    }
+  | null = null;
 
 export function invalidateAccountGmailCaches(companyId?: string) {
   gmailMailboxConfigsCache = null;
+  gmailUnansweredSendersCache = null;
   if (companyId) {
     for (const key of gmailHistoryCache.keys()) {
       if (key.startsWith(`${companyId}:`)) {
@@ -743,8 +755,9 @@ export async function sendAccountGmailMessage(params: {
     },
   });
 
-  // Immediately expire cached Gmail history so sent messages show up right away
+  // Immediately expire cached Gmail history & board alerts so sent replies reflect right away
   gmailHistoryCache.clear();
+  gmailUnansweredSendersCache = null;
 
   return {
     gmailMessageId: sentRes.data.id || null,
@@ -753,4 +766,181 @@ export async function sendAccountGmailMessage(params: {
     mailboxSlot: params.mailboxSlot,
     sentTo: externalTo,
   };
+}
+
+/**
+ * Lightweight 2-minute-cached check for unanswered inbound Gmail threads across
+ * connected shared mailboxes. Returns the list of Pipeline `companyId`s whose
+ * saved Account/Contact emails or corporate domains currently have a customer email
+ * awaiting staff reply. Designed for async non-blocking board alert badges.
+ */
+export async function fetchPipelineBoardGmailAlertCompanyIds(
+  companyIds: string[]
+): Promise<string[]> {
+  const cleanIds = Array.from(
+    new Set(companyIds.map((id) => id.trim()).filter(Boolean))
+  ).slice(0, 200);
+  if (cleanIds.length === 0) return [];
+
+  const allSlots = await loadAllMailboxConfigs();
+  const activeMailboxes = allSlots.filter(
+    (entry): entry is { slot: GmailMailboxSlot; cfg: StoredGmailMailboxConfig } =>
+      Boolean(entry.cfg?.refreshToken && entry.cfg?.emailAddress)
+  );
+  if (activeMailboxes.length === 0) return [];
+
+  const connectedEmails = activeMailboxes.map((m) => m.cfg.emailAddress.trim().toLowerCase());
+  const internalDomains = Array.from(
+    new Set(
+      connectedEmails
+        .map((e) => extractCorporateDomainFromEmail(e))
+        .filter((d): d is string => Boolean(d))
+    )
+  );
+
+  const now = Date.now();
+  let unansweredEmails: Set<string>;
+  let unansweredDomains: Set<string>;
+
+  if (gmailUnansweredSendersCache && gmailUnansweredSendersCache.expiresAt > now) {
+    unansweredEmails = gmailUnansweredSendersCache.emails;
+    unansweredDomains = gmailUnansweredSendersCache.domains;
+  } else {
+    unansweredEmails = new Set<string>();
+    unansweredDomains = new Set<string>();
+
+    await Promise.all(
+      activeMailboxes.map(async ({ slot, cfg }) => {
+        try {
+          const gmail = createCachedSlotGmailClient(slot, cfg.refreshToken);
+          const listRes = await gmail.users.threads.list({
+            userId: "me",
+            q: "in:inbox newer_than:21d -category:promotions -category:social",
+            maxResults: 35,
+          });
+          const threadIds = (listRes.data.threads || [])
+            .map((t) => t.id)
+            .filter((id): id is string => Boolean(id));
+          if (threadIds.length === 0) return;
+
+          const mailboxEmail = cfg.emailAddress.trim().toLowerCase();
+
+          await mapWithConcurrency(threadIds, 8, async (tid) => {
+            try {
+              const threadRes = await gmail.users.threads.get({
+                userId: "me",
+                id: tid,
+                format: "metadata",
+                metadataHeaders: [
+                  "From",
+                  "To",
+                  "Cc",
+                  "Reply-To",
+                  "Subject",
+                  "Auto-Submitted",
+                  "Precedence",
+                  "List-Unsubscribe",
+                ],
+              });
+              const msgs = threadRes.data.messages || [];
+              // Inspect from newest to oldest to find the latest human message
+              for (let i = msgs.length - 1; i >= 0; i -= 1) {
+                const msg = msgs[i];
+                const headers = msg.payload?.headers;
+                const fromRaw = getHeader(headers, "From") || "";
+                const toRaw = getHeader(headers, "To") || "";
+                const ccRaw = getHeader(headers, "Cc") || "";
+                const replyToRaw = getHeader(headers, "Reply-To") || "";
+                const subject = getHeader(headers, "Subject") || "";
+                const fromEmail = extractEmailAddress(fromRaw);
+
+                const isSent =
+                  isInternalTeamEmail(fromEmail, mailboxEmail, internalDomains) ||
+                  (msg.labelIds || []).includes("SENT");
+                if (isSent) {
+                  // Staff already replied most recently -> thread does not need reply
+                  return;
+                }
+
+                const isNoise = isAutomatedNoiseEmail({
+                  from: fromRaw,
+                  subject,
+                  autoSubmitted: getHeader(headers, "Auto-Submitted"),
+                  precedence: getHeader(headers, "Precedence"),
+                  listUnsubscribe: getHeader(headers, "List-Unsubscribe"),
+                });
+                if (isNoise) continue;
+
+                // Latest human message is an external customer email awaiting reply
+                const participantEmails = [
+                  ...parseEmailAddressList(fromRaw),
+                  ...parseEmailAddressList(replyToRaw),
+                  ...parseEmailAddressList(toRaw),
+                  ...parseEmailAddressList(ccRaw),
+                ];
+                for (const addr of participantEmails) {
+                  if (isInternalTeamEmail(addr, mailboxEmail, internalDomains)) continue;
+                  unansweredEmails.add(addr);
+                  const corpDom = extractCorporateDomainFromEmail(addr);
+                  if (corpDom) unansweredDomains.add(corpDom);
+                }
+                return;
+              }
+            } catch {
+              // ignore individual thread fetch errors
+            }
+          });
+        } catch {
+          // non-fatal if mailbox token temporarily fails
+        }
+      })
+    );
+
+    gmailUnansweredSendersCache = {
+      expiresAt: now + GMAIL_UNANSWERED_SENDERS_TTL_MS,
+      emails: unansweredEmails,
+      domains: unansweredDomains,
+    };
+  }
+
+  if (unansweredEmails.size === 0 && unansweredDomains.size === 0) return [];
+
+  const companies = await prisma.company.findMany({
+    where: { id: { in: cleanIds } },
+    select: {
+      id: true,
+      email: true,
+      emails: true,
+      contacts: {
+        where: { isActive: true },
+        select: { email: true, emails: true },
+      },
+    },
+  });
+
+  const matchedCompanyIds: string[] = [];
+  for (const company of companies) {
+    const contactEmails: Array<string | null> = [];
+    for (const c of company.contacts) {
+      if (c.email) contactEmails.push(c.email);
+      for (const e of c.emails) {
+        if (e) contactEmails.push(e);
+      }
+    }
+    const targets = collectAccountEmailTargets({
+      companyEmail: company.email,
+      companyEmails: company.emails,
+      contactEmails,
+      boundChannelEmails: [],
+      exportEntityDomains: [],
+      exportEntityWebsites: [],
+      internalEmails: connectedEmails,
+    });
+    const hasMatch =
+      targets.externalEmails.some((e) => unansweredEmails.has(e)) ||
+      targets.corporateDomains.some((d) => unansweredDomains.has(d));
+    if (hasMatch) matchedCompanyIds.push(company.id);
+  }
+
+  return matchedCompanyIds;
 }

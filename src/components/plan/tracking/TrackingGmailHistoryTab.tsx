@@ -19,12 +19,10 @@ import {
   resolveReplyDraftContext,
 } from "@/lib/plan/core/gmail-helpers";
 import type { ExportImporterItem } from "@/lib/plan/plan-snapshot";
-import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import { AiOverviewEmptyCtaBar } from "@/components/ui/AiOverviewShell";
 import {
   DrawerChatDock,
   DRAWER_CHAT_ICON_BUTTON_CLASS,
-  DRAWER_CHAT_PILL_BUTTON_CLASS,
 } from "@/components/ui/DrawerChatDock";
 import { ScrollableOverviewViewport } from "@/components/ui/ScrollableOverviewViewport";
 import { TrackingAiOverviewCard } from "@/components/plan/tracking/TrackingAiOverviewCard";
@@ -302,16 +300,26 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingComposerDraft]);
 
-  const buildEmailContext = () => ({
-    to: defaultReplyCtx.to,
-    cc: defaultReplyCtx.cc || null,
-    subject: defaultReplyCtx.subject,
-    threadId: defaultReplyCtx.threadId,
-    inReplyTo: defaultReplyCtx.inReplyTo,
-    references: defaultReplyCtx.references,
-    quotedText: defaultReplyCtx.quotedText || null,
-    followUpDays,
-  });
+  const buildEmailContext = () => {
+    const replyAllCtx = resolveReplyDraftContext({
+      targetMsg: primaryReplyTarget,
+      myEmail,
+      fallbackEmail: knownEmails[0] || "",
+      fallbackSubject:
+        aiPitchDraft?.subject || `Carebeau from Thailand for ${card.companyName}`,
+      replyAll: true,
+    });
+    return {
+      to: replyAllCtx.to,
+      cc: replyAllCtx.cc || null,
+      subject: replyAllCtx.subject,
+      threadId: replyAllCtx.threadId,
+      inReplyTo: replyAllCtx.inReplyTo,
+      references: replyAllCtx.references,
+      quotedText: replyAllCtx.quotedText || null,
+      followUpDays,
+    };
+  };
 
   const launchAiModeWithContext = (req: TrackingAdvisorLaunchPayload) => {
     onOpenAdvisor?.({
@@ -319,26 +327,6 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
       scope: "gmail",
       threadMessages: messages,
       emailContext: req.emailContext ?? buildEmailContext(),
-    });
-  };
-
-  const handleHelpMeReply = () => {
-    if (!onOpenAdvisor) return;
-    const cleanSubject = defaultReplyCtx.subject || `Carebeau from Thailand for ${card.companyName}`;
-    launchAiModeWithContext({
-      mode: "ask",
-      requestedActionType: "SEND_EMAIL_REPLY",
-      displayLabel: isAwaitingCustomerReply
-        ? `Help me follow up: "${cleanSubject}"`
-        : messages.length === 0
-          ? `Help me write outreach to ${card.companyName}`
-          : `Help me reply: "${cleanSubject}"`,
-      prompt:
-        messages.length === 0
-          ? `Draft a warm, human B2B outreach email to ${card.companyName} tailored to our tracking goal and company research.`
-          : isAwaitingCustomerReply
-            ? `Draft a short, friendly B2B Gmail follow-up for "${cleanSubject}" since we are waiting for ${card.companyName}'s reply.`
-            : `Analyze the latest customer email in "${cleanSubject}" and draft a clear, natural B2B Gmail reply addressing their points.`,
     });
   };
 
@@ -488,16 +476,8 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
         onSelectThread={handleSelectThread}
         isValidating={isValidating}
         connectedEmail={gmailStatus.emailAddress}
-        isAiPanelOpen={false}
         onRefresh={() => void refreshHistory()}
         onComposeNew={() => openInlineComposer({ mode: "new" })}
-        onToggleAiCoach={() => {
-          if (advisorTurnCount > 0 && onOpenAdvisor) {
-            launchAiModeWithContext({ mode: "resume" });
-          } else {
-            handleHelpMeReply();
-          }
-        }}
       />
 
       {/* Shared Split Viewport (docked fixed-height AI Overview on top, unobstructed Gmail below) */}
@@ -539,7 +519,6 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
                 body: aiPitchDraft?.body || "",
               })
             }
-            onHelpWrite={onOpenAdvisor ? handleHelpMeReply : undefined}
           />
         ) : (
           <TrackingGmailThreadMessages
@@ -560,7 +539,6 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
             canReplyAll={defaultReplyCtx.canReplyAll}
             onReply={() => openInlineComposer({ mode: "reply" })}
             onReplyAll={() => openInlineComposer({ mode: "replyAll" })}
-            onHelpMeReply={onOpenAdvisor ? handleHelpMeReply : undefined}
           />
         )}
 
@@ -587,7 +565,6 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
             followUpDays={followUpDays}
             onFollowUpDaysChange={setFollowUpDays}
             isSending={isSending}
-            isSuggesting={false}
             sendError={sendError}
             canInsertPitch={Boolean(!replyThreadId && aiPitchDraft)}
             onInsertPitch={() => {
@@ -595,7 +572,6 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
               if (aiPitchDraft.subject) setReplySubject(aiPitchDraft.subject);
               setReplyBody(aiPitchDraft.body);
             }}
-            onAskAi={handleHelpMeReply}
             onDiscard={() => {
               setIsComposerOpen(false);
               setSendError(null);
@@ -653,30 +629,17 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
             ) : undefined
           }
           leftActions={
-            <>
-              <button
-                type="button"
-                onClick={() =>
-                  openInlineComposer({ mode: "reply", body: quickReplyText })
-                }
-                className={DRAWER_CHAT_ICON_BUTTON_CLASS}
-                title="Open full email editor (To, Cc, Subject)"
-                aria-label="Open full email editor"
-              >
-                <SquarePen className="w-3.5 h-3.5" />
-              </button>
-              {onOpenAdvisor && (
-                <button
-                  type="button"
-                  onClick={handleHelpMeReply}
-                  className={DRAWER_CHAT_PILL_BUTTON_CLASS}
-                  title="Draft email reply with AI Mode"
-                >
-                  <GeminiIcon className="w-3 h-3 text-[#8AB4F8] shrink-0" />
-                  <span>AI Reply</span>
-                </button>
-              )}
-            </>
+            <button
+              type="button"
+              onClick={() =>
+                openInlineComposer({ mode: "reply", body: quickReplyText })
+              }
+              className={DRAWER_CHAT_ICON_BUTTON_CLASS}
+              title="Open full email editor (To, Cc, Subject)"
+              aria-label="Open full email editor"
+            >
+              <SquarePen className="w-3.5 h-3.5" />
+            </button>
           }
         />
       )}

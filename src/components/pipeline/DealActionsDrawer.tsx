@@ -26,10 +26,6 @@ const DealAiMemoryContent = dynamic(
   () => import("./DealAiMemoryModal").then((m) => m.DealAiMemoryContent),
   { ssr: false }
 );
-const DealChannelsSettingsSection = dynamic(
-  () => import("./DealChannelsSettingsSection").then((m) => m.DealChannelsSettingsSection),
-  { ssr: false }
-);
 
 export interface DealActionsDrawerProps {
   isOpen: boolean;
@@ -42,10 +38,7 @@ export interface DealActionsDrawerProps {
   canConvertToInternal?: boolean;
   canDelete: boolean;
   canManageAiMemory?: boolean;
-  canManageChannels?: boolean;
-  canManageMailboxes?: boolean;
   onNavigateToInformation?: () => void;
-  onNavigateToAccount?: () => void;
   onDealClosed?: (dealId: string, status: "WON" | "LOST") => void;
   onDealConverted?: (newType?: string) => void;
   onDealDeleted?: (dealId: string) => void;
@@ -62,10 +55,7 @@ export function DealActionsDrawer({
   canConvertToInternal,
   canDelete,
   canManageAiMemory = false,
-  canManageChannels = false,
-  canManageMailboxes = false,
   onNavigateToInformation,
-  onNavigateToAccount,
   onDealClosed,
   onDealConverted,
   onDealDeleted,
@@ -91,9 +81,9 @@ export function DealActionsDrawer({
   const [isConverting, setIsConverting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // AI & Channels tab state (Connect/Disconnect Gmail, WhatsApp, LINE + AI Memory)
+  // AI Playbook & Memory tab state (channel connections now live in Account > Channels)
   const hasDealActions = canCloseDeal || canConvert || canConvertToInternal || canDelete;
-  const hasAiSection = canManageAiMemory || canManageChannels;
+  const hasAiSection = canManageAiMemory;
   const resolvedDefaultTab: "deal" | "ai" =
     initialTab === "ai" && hasAiSection
       ? "ai"
@@ -392,7 +382,7 @@ export function DealActionsDrawer({
             <EditDealSubBar
               tabs={[
                 { id: "deal", label: "Deal Actions" },
-                { id: "ai", label: "AI & Channels" },
+                { id: "ai", label: "AI Playbook" },
               ]}
               activeTab={activeTab}
               onTabChange={(id) => setActiveTab(id as "deal" | "ai")}
@@ -407,32 +397,14 @@ export function DealActionsDrawer({
               </div>
             ) : activeTab === "ai" && hasAiSection ? (
               <div className="space-y-6">
-                {canManageChannels && isOpen && (
-                  <DealChannelsSettingsSection
-                    dealId={deal.id}
-                    companyId={deal.company?.id ?? null}
-                    accountName={deal.company?.displayName || deal.company?.name || deal.topic}
-                    canManageMailboxes={canManageMailboxes}
-                    onNavigateToAccount={
-                      onNavigateToAccount
-                        ? () => {
-                            onClose();
-                            onNavigateToAccount();
-                          }
-                        : undefined
-                    }
-                  />
-                )}
                 {canManageAiMemory && isOpen && (
-                  <div className={canManageChannels ? "pt-4 border-t border-[#3A3B3C]/60" : ""}>
-                    <DealAiMemoryContent
-                      embedded
-                      companyId={deal.company?.id ?? null}
-                      companyName={deal.company?.displayName || deal.company?.name || null}
-                      isAdmin={isAdmin}
-                      canManageRules={canManageAiMemory}
-                    />
-                  </div>
+                  <DealAiMemoryContent
+                    embedded
+                    companyId={deal.company?.id ?? null}
+                    companyName={deal.company?.displayName || deal.company?.name || null}
+                    isAdmin={isAdmin}
+                    canManageRules={canManageAiMemory}
+                  />
                 )}
               </div>
             ) : (

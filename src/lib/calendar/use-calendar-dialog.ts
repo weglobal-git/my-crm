@@ -26,6 +26,7 @@ export function useCalendarDialog(
     const onKeyDown = (event: KeyboardEvent) => {
       if (dialogStack.at(-1) !== id) return;
       if (event.key === 'Escape') {
+        if (document.querySelector('[data-calendar-portal="true"]')) return;
         event.preventDefault();
         event.stopPropagation();
         closeRef.current();

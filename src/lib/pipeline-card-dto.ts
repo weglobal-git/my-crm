@@ -146,12 +146,19 @@ type OptionalProgressCardFields =
   | 'aiInboxDepartmentId'
   | 'hasPendingAiPlan'
   | 'aiRiskLevel';
+export interface PipelineCardChannelAlerts {
+  gmail?: boolean;
+  whatsapp?: boolean;
+  line?: boolean;
+}
+
 type KanbanCardOwnerDTO = Omit<RawKanbanCardDTO['owner'], 'isAiSystemUser'> & {
   isAiSystemUser?: boolean;
 };
 export type KanbanCardDTO = Omit<RawKanbanCardDTO, OptionalProgressCardFields | 'owner'> &
   Partial<Pick<RawKanbanCardDTO, OptionalProgressCardFields>> & {
     owner: KanbanCardOwnerDTO;
+    channelAlerts?: PipelineCardChannelAlerts;
   };
 export type PipelineCardDTO = KanbanCardDTO;
 

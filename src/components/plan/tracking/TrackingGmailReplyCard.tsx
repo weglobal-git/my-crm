@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Loader2, MoreHorizontal, Pencil, Reply, Send, Sparkles, Trash2 } from "lucide-react";
+import { Loader2, MoreHorizontal, Pencil, Reply, Send, Trash2 } from "lucide-react";
 
 interface TrackingGmailReplyCardProps {
   replyTo: string;
@@ -24,11 +24,9 @@ interface TrackingGmailReplyCardProps {
   followUpDays: number;
   onFollowUpDaysChange: (days: number) => void;
   isSending: boolean;
-  isSuggesting: boolean;
   sendError: string | null;
   canInsertPitch: boolean;
   onInsertPitch: () => void;
-  onAskAi: () => void;
   onDiscard: () => void;
   onSubmit: (e: React.FormEvent) => void;
 }
@@ -57,11 +55,9 @@ export const TrackingGmailReplyCard = React.memo(function TrackingGmailReplyCard
   followUpDays,
   onFollowUpDaysChange,
   isSending,
-  isSuggesting,
   sendError,
   canInsertPitch,
   onInsertPitch,
-  onAskAi,
   onDiscard,
   onSubmit,
 }: TrackingGmailReplyCardProps) {
@@ -203,17 +199,6 @@ export const TrackingGmailReplyCard = React.memo(function TrackingGmailReplyCard
               <Send className="w-3 h-3" />
             )}
             <span>{isSending ? "Sending..." : "Send"}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={isSuggesting}
-            onClick={onAskAi}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium text-[#C7F33C] hover:bg-[#3A3B3C] cursor-pointer disabled:opacity-50"
-            title="Ask AI Reply Coach to draft"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>AI</span>
           </button>
 
           {canInsertPitch && (

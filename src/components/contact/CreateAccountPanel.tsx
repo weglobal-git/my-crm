@@ -20,6 +20,12 @@ import { AddressTypeSelect } from "@/components/ui/AddressTypeSelect";
 import { AddressAutocomplete } from "@/components/contact/AddressAutocomplete";
 import { EmailInput, isValidEmail } from "@/components/ui/EmailInput";
 import { PhoneInputWithCountry } from "@/components/ui/PhoneInputWithCountry";
+import {
+  ContactDepartmentSelect,
+  ContactRoleSelect,
+} from "@/components/ui/ContactTaxonomySelect";
+import { getDefaultDepartmentForRole } from "@/lib/data/contact-taxonomy";
+import { mergePhonesAtIndex } from "@/lib/phone-smart-parser";
 import { useDialog } from "@/providers/DialogProvider";
 import { createCompanySafe, CreateCompanyAddressInput } from "@/lib/actions/contact";
 import type { CreateCompanyContactInput } from "@/lib/contact/account-people-invariant";
@@ -58,6 +64,7 @@ interface PersonDraftItem {
   tempId: string;
   name: string;
   role: string;
+  contactDepartment: string;
   email: string;
   phone: string;
   isNameAutoSynced: boolean;
@@ -67,6 +74,7 @@ const emptyPersonDraft = (defaultName = "", autoSync = false): PersonDraftItem =
   tempId: `person_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
   name: defaultName,
   role: "",
+  contactDepartment: "",
   email: "",
   phone: "",
   isNameAutoSynced: autoSync,
@@ -179,16 +187,21 @@ export function CreateAccountPanel({
 
   const handlePersonChange = (
     index: number,
-    field: "name" | "role" | "email" | "phone",
+    field: "name" | "role" | "contactDepartment" | "email" | "phone",
     value: string
   ) => {
     setPeople((prev) => {
       const next = [...prev];
       const current = next[index];
       if (!current) return prev;
+      const autoDept =
+        field === "role" && !current.contactDepartment.trim()
+          ? getDefaultDepartmentForRole(value)
+          : null;
       next[index] = {
         ...current,
         [field]: value,
+        ...(autoDept ? { contactDepartment: autoDept } : {}),
         ...(field === "name" ? { isNameAutoSynced: false } : {}),
       };
       return next;
@@ -359,6 +372,7 @@ export function CreateAccountPanel({
       .map((p) => ({
         name: p.name.trim(),
         role: p.role.trim() || undefined,
+        contactDepartment: p.contactDepartment.trim() || undefined,
         email: p.email.trim() || undefined,
         emails: p.email.trim() ? [p.email.trim()] : undefined,
         phone: p.phone.trim() || undefined,
@@ -615,12 +629,18 @@ export function CreateAccountPanel({
                   <div className="flex-1 min-w-0">
                     <PhoneInputWithCountry
                       value={phoneVal}
+                      defaultCountryQuery={country}
                       onChange={(val) => {
                         const next = [...phones];
                         next[idx] = val;
                         setPhones(next);
                       }}
-                      placeholder="+66 81 234 5678"
+                      onMultiPaste={(pastedPhones) => {
+                        setPhones((prev) =>
+                          mergePhonesAtIndex(prev, idx, pastedPhones)
+                        );
+                      }}
+                      placeholder="Phone number or paste multiple"
                     />
                   </div>
                   {phones.length > 1 && (
@@ -693,7 +713,7 @@ export function CreateAccountPanel({
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <div className="space-y-1">
+                  <div className="space-y-1 sm:col-span-2">
                     <label className={FIELD_LABEL_CLASS}>
                       Full Name <span className="text-rose-400">*</span>
                     </label>
@@ -714,14 +734,20 @@ export function CreateAccountPanel({
                   </div>
                   <div className="space-y-1">
                     <label className={FIELD_LABEL_CLASS}>Role / Title</label>
-                    <input
-                      type="text"
+                    <ContactRoleSelect
                       value={person.role}
-                      onChange={(e) =>
-                        handlePersonChange(idx, "role", e.target.value)
+                      onChange={(val) => handlePersonChange(idx, "role", val)}
+                      placeholder="Select role..."
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className={FIELD_LABEL_CLASS}>Department</label>
+                    <ContactDepartmentSelect
+                      value={person.contactDepartment}
+                      onChange={(val) =>
+                        handlePersonChange(idx, "contactDepartment", val)
                       }
-                      placeholder="e.g. Purchasing, Owner"
-                      className={TONAL_INPUT_CLASS}
+                      placeholder="Select department..."
                     />
                   </div>
                   <div className="space-y-1">
@@ -740,11 +766,12 @@ export function CreateAccountPanel({
                     <label className={FIELD_LABEL_CLASS}>Phone</label>
                     <PhoneInputWithCountry
                       value={person.phone}
+                      defaultCountryQuery={country}
                       onChange={(val) => handlePersonChange(idx, "phone", val)}
                       placeholder={
                         idx === 0
                           ? "Inherits Account phone if blank"
-                          : "+66 81 234 5678"
+                          : "Phone number"
                       }
                     />
                   </div>

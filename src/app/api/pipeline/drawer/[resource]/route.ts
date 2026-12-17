@@ -18,7 +18,11 @@ import { getDealProgressFlow } from "@/lib/actions/progress-flow";
 import { getAllUsers } from "@/lib/actions/users";
 import { getOrGenerateDealAiOverviewForActor } from "@/lib/ai-agent/overview";
 import { listAgentLearningRulesForActor } from "@/lib/ai-agent/service";
-import { fetchAccountGmailHistory } from "@/lib/gmail/account-gmail";
+import {
+  fetchAccountGmailHistory,
+  fetchPipelineBoardGmailAlertCompanyIds,
+  getAccountGmailStatus,
+} from "@/lib/gmail/account-gmail";
 import { fetchAccountChatInbox, fetchDealChannelSummary } from "@/lib/inbox/account-inbox";
 import type { AiOverviewScope } from "@/lib/ai-agent/types";
 
@@ -141,6 +145,22 @@ export async function GET(
           companyId: sp.get("companyId")?.trim() || opportunity.companyId || null,
         });
         return NextResponse.json(data, { headers: NO_STORE_HEADERS });
+      }
+
+      case "gmail-status": {
+        const accessCtx = await resolveAccessContext();
+        if (accessCtx.role !== "ADMIN" && accessCtx.role !== "MANAGEMENT") {
+          await requireAnyMenuPermission(accessCtx.userId, accessCtx.role, [
+            "pipeline",
+            "contact",
+            "export_plan",
+          ]);
+        }
+        const data = await getAccountGmailStatus(req.nextUrl.origin);
+        return NextResponse.json(
+          { success: true, data },
+          { headers: NO_STORE_HEADERS }
+        );
       }
 
       case "inbox-gmail": {
@@ -328,6 +348,22 @@ export async function GET(
         }
         const users = await getAllUsers();
         return NextResponse.json(users, { headers: USERS_CACHE_HEADERS });
+      }
+
+      case "board-gmail-alerts": {
+        const actor = await requirePipelineActor();
+        await requireAnyMenuPermission(actor.id, actor.role, ["pipeline.activity"]);
+        const rawIds = sp.get("companyIds") || "";
+        const companyIds = rawIds
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 200);
+        const alertCompanyIds = await fetchPipelineBoardGmailAlertCompanyIds(companyIds);
+        return NextResponse.json(
+          { success: true, companyIds: alertCompanyIds },
+          { headers: NO_STORE_HEADERS }
+        );
       }
 
       case "ai-memory": {

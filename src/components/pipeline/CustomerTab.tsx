@@ -17,7 +17,9 @@ import {
   ArrowDownToLine,
 } from "lucide-react";
 import { CalendarDatePicker } from "@/components/ui/CalendarDatePicker";
+import { CurrencyNumberInput } from "@/components/ui/CurrencyNumberInput";
 import { formatDateToDateKey } from "@/lib/business-days";
+import { parseMoneyInput } from "@/lib/format-currency-input";
 
 const CURRENCY_OPTIONS = [
   { value: "THB", label: "THB (฿)" },
@@ -145,7 +147,7 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
       : undefined;
 
     const updatedPayload = {
-      value: formData.value !== "" ? parseFloat(formData.value.toString()) : null,
+      value: parseMoneyInput(formData.value),
       currency: formData.currency,
       ...(formData.goodsReadyDate !== initialFormData.goodsReadyDate
         ? {
@@ -342,11 +344,12 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
             <label className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
               Total Value <span className="text-rose-500">*</span>
             </label>
-            <input
-              type="number"
+            <CurrencyNumberInput
               name="value"
               value={formData.value}
-              onChange={handleChange}
+              onValueChange={(rawValue) =>
+                setFormData((prev) => ({ ...prev, value: rawValue }))
+              }
               placeholder="0.00"
               className="w-full bg-[#2C2E30] border border-[#3A3B3C]/80 rounded-lg px-2.5 py-1.5 text-slate-100 text-[13px] placeholder:text-slate-500 focus:outline-none focus:border-[#C7F33C] transition-colors tabular-nums"
             />

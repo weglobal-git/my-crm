@@ -1,14 +1,12 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import { useSWRConfig } from 'swr';
+import { clearPipelineCardChannelAlert } from '@/lib/pipeline-board-alerts';
 import {
-  CalendarClock,
   Check,
-  ListTodo,
   Loader2,
-  MessageSquarePlus,
   Search,
-  Send,
   X,
 } from 'lucide-react';
 import {
@@ -21,7 +19,6 @@ import {
   parseAdvisorSlashCommand,
   type AdvisorSlashCommandName,
 } from '@/lib/ai-agent/slash-commands';
-import { buildSmartOverviewChips } from '@/lib/ai-agent/overview-chips';
 import { expandThaiCosmeticSearchText } from '@/lib/ai-agent/product-brain-policy';
 import { FlatSelect } from '@/components/ui/FormControls';
 import { GeminiIcon } from '@/components/ui/GeminiIcon';
@@ -42,6 +39,7 @@ import type {
 
 export interface AiAdvisorEmailContext {
   to: string;
+  cc?: string | null;
   subject: string;
   mailboxSlot: 'primary' | 'secondary';
   threadId?: string | null;
@@ -59,6 +57,7 @@ export interface AiAdvisorTurn {
   draftAction?: AiAdvisorDraftAction | null;
   editedDraftText?: string;
   editedEmailTo?: string;
+  editedEmailCc?: string;
   editedEmailSubject?: string;
   editedEmailMailboxSlot?: 'primary' | 'secondary';
   actionStatus?: 'IDLE' | 'EXECUTING' | 'DONE' | 'DISMISSED';
@@ -106,19 +105,6 @@ export interface DealAiAdvisorDrawerProps {
   }) => void;
 }
 
-function actionTypeIcon(actionType: AiAdvisorActionType, className = 'w-3.5 h-3.5') {
-  switch (actionType) {
-    case 'SEND_EXTERNAL_REPLY':
-      return <Send className={className} />;
-    case 'LOG_ACTIVITY':
-      return <MessageSquarePlus className={className} />;
-    case 'CREATE_TODO':
-      return <ListTodo className={className} />;
-    case 'SET_DUE_DATE':
-      return <CalendarClock className={className} />;
-  }
-}
-
 function actionBadgeLabel(draft: AiAdvisorDraftAction): string {
   switch (draft.actionType) {
     case 'LOG_ACTIVITY':
@@ -154,39 +140,6 @@ function approveButtonLabel(draft: AiAdvisorDraftAction): string {
         : draft.channel === 'LINE_GROUP'
         ? 'Copy for LINE'
         : 'Confirm Reply';
-  }
-}
-
-function suggestedNextActionMeta(cmd: AdvisorSlashCommandName): {
-  label: string;
-  actionType: AiAdvisorActionType;
-  prompt: string;
-} {
-  switch (cmd) {
-    case 'reply':
-      return {
-        label: 'Draft customer reply',
-        actionType: 'SEND_EXTERNAL_REPLY',
-        prompt: 'ช่วยร่างข้อความตอบกลับลูกค้าจากข้อมูลที่คุยกันล่าสุดให้พร้อมส่ง',
-      };
-    case 'activity':
-      return {
-        label: 'Save to Activity',
-        actionType: 'LOG_ACTIVITY',
-        prompt: 'ช่วยสรุปความคืบหน้าล่าสุดเป็นบันทึก Activity สั้นกระชับ',
-      };
-    case 'todo':
-      return {
-        label: 'Create To-Do',
-        actionType: 'CREATE_TODO',
-        prompt: 'ช่วยสร้างรายการ To-Do ที่ต้องทำต่อจากเรื่องที่คุยกัน',
-      };
-    case 'due':
-      return {
-        label: 'Set follow-up date',
-        actionType: 'SET_DUE_DATE',
-        prompt: 'ช่วยแนะนำและตั้งวันติดตามงาน (Due Date) ที่เหมาะสม',
-      };
   }
 }
 
@@ -235,6 +188,8 @@ export function DealAiAdvisorDrawer({
   const [mappingScope, setMappingScope] = useState<'GLOBAL' | 'CUSTOMER'>('GLOBAL');
   const [resolvingPhrase, setResolvingPhrase] = useState<string | null>(null);
 
+  const { mutate: globalMutate } = useSWRConfig();
+  const [activeEmailCtx, setActiveEmailCtx] = useState<AiAdvisorEmailContext | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const lastDispatchedLaunchIdRef = useRef<number>(0);
 
@@ -243,10 +198,12 @@ export function DealAiAdvisorDrawer({
     requestedActionType?: AiAdvisorActionType,
     displayLabel?: string,
     snapshotTurns: AiAdvisorTurn[] = turns,
-    emailContext?: AiAdvisorEmailContext
+    emailContext?: AiAdvisorEmailContext | null
   ) => {
     const trimmed = rawPrompt.trim();
     if (!trimmed) return;
+
+    const effectiveEmailCtx = emailContext !== undefined ? emailContext : activeEmailCtx;
 
     const parsedSlash = parseAdvisorSlashCommand(trimmed);
     const effectiveActionType = requestedActionType ?? parsedSlash.actionType ?? undefined;
@@ -293,16 +250,21 @@ export function DealAiAdvisorDrawer({
 
       const data = res.data;
       const mergedDraft: AiAdvisorDraftAction | null = data.draftAction
-        ? emailContext && data.draftAction.actionType === 'SEND_EXTERNAL_REPLY'
+        ? effectiveEmailCtx && data.draftAction.actionType === 'SEND_EXTERNAL_REPLY'
           ? {
               ...data.draftAction,
-              channel: 'EMAIL',
-              emailTo: data.draftAction.emailTo || emailContext.to,
-              emailSubject: data.draftAction.emailSubject || emailContext.subject,
-              emailMailboxSlot: emailContext.mailboxSlot,
-              emailThreadId: emailContext.threadId ?? null,
-              emailInReplyTo: emailContext.inReplyTo ?? null,
-              emailReferences: emailContext.references ?? null,
+              channel:
+                data.draftAction.channel === 'WHATSAPP_COEX' ||
+                data.draftAction.channel === 'LINE_GROUP'
+                  ? data.draftAction.channel
+                  : 'EMAIL',
+              emailTo: data.draftAction.emailTo || effectiveEmailCtx.to,
+              emailCc: effectiveEmailCtx.cc ?? null,
+              emailSubject: data.draftAction.emailSubject || effectiveEmailCtx.subject,
+              emailMailboxSlot: effectiveEmailCtx.mailboxSlot,
+              emailThreadId: effectiveEmailCtx.threadId ?? null,
+              emailInReplyTo: effectiveEmailCtx.inReplyTo ?? null,
+              emailReferences: effectiveEmailCtx.references ?? null,
             }
           : data.draftAction
         : null;
@@ -318,10 +280,11 @@ export function DealAiAdvisorDrawer({
           suggestedNextCommand: data.suggestedNextCommand ?? null,
           draftAction: mergedDraft,
           editedDraftText: mergedDraft?.draftText ?? '',
-          editedEmailTo: mergedDraft?.emailTo ?? emailContext?.to ?? '',
-          editedEmailSubject: mergedDraft?.emailSubject ?? emailContext?.subject ?? '',
+          editedEmailTo: mergedDraft?.emailTo ?? effectiveEmailCtx?.to ?? '',
+          editedEmailCc: mergedDraft?.emailCc ?? effectiveEmailCtx?.cc ?? '',
+          editedEmailSubject: mergedDraft?.emailSubject ?? effectiveEmailCtx?.subject ?? '',
           editedEmailMailboxSlot:
-            mergedDraft?.emailMailboxSlot ?? emailContext?.mailboxSlot ?? 'primary',
+            mergedDraft?.emailMailboxSlot ?? effectiveEmailCtx?.mailboxSlot ?? 'primary',
           actionStatus: 'IDLE',
           unknownProducts: data.unknownProducts,
         },
@@ -347,13 +310,16 @@ export function DealAiAdvisorDrawer({
 
     queueMicrotask(() => {
       onLaunchHandled();
+      if (req.emailContext) {
+        setActiveEmailCtx(req.emailContext);
+      }
       if (req.mode === 'ask' && req.prompt?.trim()) {
         void runAsk(
           req.prompt,
           req.requestedActionType,
           req.displayLabel,
           currentTurns,
-          req.emailContext
+          req.emailContext ?? activeEmailCtx
         );
       } else {
         inputRef.current?.focus();
@@ -399,6 +365,10 @@ export function DealAiAdvisorDrawer({
           turn.draftAction.channel === 'EMAIL'
             ? (turn.editedEmailTo ?? turn.draftAction.emailTo ?? '').trim()
             : null,
+        emailCc:
+          turn.draftAction.channel === 'EMAIL'
+            ? (turn.editedEmailCc ?? turn.draftAction.emailCc ?? '').trim() || null
+            : null,
         emailSubject:
           turn.draftAction.channel === 'EMAIL'
             ? (turn.editedEmailSubject ?? turn.draftAction.emailSubject ?? '').trim()
@@ -441,6 +411,13 @@ export function DealAiAdvisorDrawer({
         createdNote: res.createdNote,
         updatedDeal: res.updatedDeal,
       });
+      if (turn.draftAction.actionType === 'SEND_EXTERNAL_REPLY') {
+        if (turn.draftAction.channel === 'EMAIL') {
+          clearPipelineCardChannelAlert(globalMutate, 'gmail', companyId, dealId);
+        } else if (turn.draftAction.channel === 'WHATSAPP_COEX') {
+          clearPipelineCardChannelAlert(globalMutate, 'whatsapp', companyId, dealId);
+        }
+      }
       toast({ title: res.deliveryNote || 'Action completed', type: 'success' });
     } catch (err) {
       setTurns((prev) =>
@@ -577,17 +554,8 @@ export function DealAiAdvisorDrawer({
     turnUnknownProducts.push(item);
   }
 
-  const hasCustomerChat = Boolean(
-    overview?.sourcePreviews.some((s) => s.senderType === 'CUSTOMER')
-  );
-  const smartChips = buildSmartOverviewChips({
-    hasPendingAiPlan,
-    hasCustomerChat,
-    hasInteractiveChat: Boolean(overview?.hasInteractiveChat),
-    activeInteractiveChannel: overview?.activeInteractiveChannel ?? null,
-    riskLevel: overview?.riskLevel ?? 'NONE',
-    isEmptyNewCard,
-  });
+  void hasPendingAiPlan;
+  void isEmptyNewCard;
 
   const isLaunchingPrompt = Boolean(
     isOpen && launchRequest && launchRequest.mode !== 'resume' && launchRequest.prompt?.trim()
@@ -613,21 +581,8 @@ export function DealAiAdvisorDrawer({
               Ask anything about this deal
             </h3>
             <p className="text-[13px] text-[#9AA0A6] leading-relaxed">
-              Ask follow-ups, check catalog specs, verify quotations, or tell AI what to reply.
+              Discuss strategy, check catalog specs, or tell AI how you want to reply.
             </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-            {smartChips.map((chip) => (
-              <button
-                key={chip.id}
-                type="button"
-                onClick={() => void runAsk(chip.prompt, chip.actionType, chip.label)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-[#28292C] hover:bg-[#323438] text-[#E8EAED] transition-colors cursor-pointer"
-              >
-                {actionTypeIcon(chip.actionType, 'w-3.5 h-3.5 text-[#8AB4F8]')}
-                <span>{chip.label}</span>
-              </button>
-            ))}
           </div>
         </div>
       }
@@ -638,35 +593,13 @@ export function DealAiAdvisorDrawer({
           onChange={setQuestion}
           onSubmit={handleSubmitInput}
           isSending={isAsking}
-          placeholder="Ask anything..."
+          placeholder="Ask anything or tell AI how to reply..."
           sendTitle="Send (Enter)"
           sendAriaLabel="Send message"
-          topBanner={
-            smartChips.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-1.5 px-0.5">
-                {smartChips.slice(0, 3).map((chip) => (
-                  <button
-                    key={chip.id}
-                    type="button"
-                    disabled={isAsking}
-                    onClick={() => void runAsk(chip.prompt, chip.actionType, chip.label)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#28292C] hover:bg-[#3A3B3C] border border-[#3A3B3C] text-slate-300 hover:text-white transition-colors cursor-pointer disabled:opacity-40"
-                  >
-                    {actionTypeIcon(chip.actionType, 'w-3 h-3 text-[#8AB4F8]')}
-                    <span>{chip.label}</span>
-                  </button>
-                ))}
-              </div>
-            ) : undefined
-          }
         />
       }
     >
       {turns.map((turn) => {
-        const nextActionMeta =
-          turn.suggestedNextCommand && !turn.draftAction
-            ? suggestedNextActionMeta(turn.suggestedNextCommand)
-            : null;
         const isEmailDraft =
           turn.draftAction?.actionType === 'SEND_EXTERNAL_REPLY' &&
           turn.draftAction?.channel === 'EMAIL';
@@ -704,26 +637,6 @@ export function DealAiAdvisorDrawer({
                   </div>
                 )}
 
-                {nextActionMeta && (
-                  <div className="flex items-center">
-                    <button
-                      type="button"
-                      disabled={isAsking}
-                      onClick={() =>
-                        void runAsk(
-                          nextActionMeta.prompt,
-                          nextActionMeta.actionType,
-                          nextActionMeta.label
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#28292C] hover:bg-[#323438] text-xs font-medium text-[#8AB4F8] transition-colors cursor-pointer disabled:opacity-40"
-                    >
-                      {actionTypeIcon(nextActionMeta.actionType, 'w-3.5 h-3.5')}
-                      <span>{nextActionMeta.label}</span>
-                    </button>
-                  </div>
-                )}
-
                 {turn.draftAction && turn.actionStatus !== 'DISMISSED' && (
                   <AiModeDraftActionCard
                     badgeLabel={actionBadgeLabel(turn.draftAction)}
@@ -743,6 +656,13 @@ export function DealAiAdvisorDrawer({
                               setTurns((prev) =>
                                 prev.map((t) =>
                                   t.id === turn.id ? { ...t, editedEmailTo: val } : t
+                                )
+                              ),
+                            cc: turn.editedEmailCc ?? turn.draftAction.emailCc ?? '',
+                            onChangeCc: (val) =>
+                              setTurns((prev) =>
+                                prev.map((t) =>
+                                  t.id === turn.id ? { ...t, editedEmailCc: val } : t
                                 )
                               ),
                             subject:

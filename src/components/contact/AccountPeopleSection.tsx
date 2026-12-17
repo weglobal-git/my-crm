@@ -10,10 +10,11 @@ import {
   Mail,
   Phone,
   Plus,
-  Save,
+  Search,
   ShieldAlert,
   Trash2,
   User,
+  Users,
   X,
 } from "lucide-react";
 import type {
@@ -24,6 +25,12 @@ import { getContactSystemLogsKey } from "@/lib/contact/account-cache-keys";
 import { fetchContactSystemLogsGet } from "@/lib/pipeline-drawer-fetchers";
 import { EmailInput } from "@/components/ui/EmailInput";
 import { PhoneInputWithCountry } from "@/components/ui/PhoneInputWithCountry";
+import {
+  ContactDepartmentSelect,
+  ContactRoleSelect,
+} from "@/components/ui/ContactTaxonomySelect";
+import { getDefaultDepartmentForRole } from "@/lib/data/contact-taxonomy";
+import { mergePhonesAtIndex } from "@/lib/phone-smart-parser";
 import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 
 const TONAL_INPUT_CLASS =
@@ -39,13 +46,19 @@ export interface PersonFormState {
 
 export interface AccountPeopleSectionProps {
   contacts: AccountOverviewResult["contacts"];
-  searchQuery: string;
+  accountCountry?: string | null;
+  searchQuery?: string;
+  embedded?: boolean;
   isAddingPerson: boolean;
+  onStartAddPerson?: () => void;
   onCancelAddPerson: () => void;
   onCreatePerson: (input: PersonFormState) => Promise<boolean>;
   isSavingNewPerson: boolean;
-  onSavePerson: (personId: string, form: PersonFormState) => Promise<void>;
-  savingPersonId: string | null;
+  personDrafts: Record<string, PersonFormState>;
+  onUpdatePersonDraft: (
+    contact: AccountOverviewResult["contacts"][number],
+    patch: Partial<PersonFormState>
+  ) => void;
   onDeletePerson: (personId: string, personName: string) => Promise<void>;
   initialExpandedPersonId?: string | null;
 }
@@ -106,7 +119,7 @@ function ContactHistoryInline({ contactId }: { contactId: string }) {
   );
 }
 
-function buildInitialPersonForm(
+export function buildInitialPersonForm(
   c: AccountOverviewResult["contacts"][number]
 ): PersonFormState {
   const emails =
@@ -130,25 +143,44 @@ function buildInitialPersonForm(
   };
 }
 
+export function isPersonFormEqual(a: PersonFormState, b: PersonFormState): boolean {
+  const cleanList = (arr: string[]) => arr.map((v) => v.trim()).filter(Boolean);
+  const aEmails = cleanList(a.emails);
+  const bEmails = cleanList(b.emails);
+  const aPhones = cleanList(a.phones);
+  const bPhones = cleanList(b.phones);
+  return (
+    a.name.trim() === b.name.trim() &&
+    a.role.trim() === b.role.trim() &&
+    a.contactDepartment.trim() === b.contactDepartment.trim() &&
+    aEmails.length === bEmails.length &&
+    aEmails.every((v, idx) => v === bEmails[idx]) &&
+    aPhones.length === bPhones.length &&
+    aPhones.every((v, idx) => v === bPhones[idx])
+  );
+}
+
 export const AccountPeopleSection = React.memo(function AccountPeopleSection({
   contacts,
-  searchQuery,
+  accountCountry = null,
+  searchQuery = "",
+  embedded = false,
   isAddingPerson,
+  onStartAddPerson,
   onCancelAddPerson,
   onCreatePerson,
   isSavingNewPerson,
-  onSavePerson,
-  savingPersonId,
+  personDrafts,
+  onUpdatePersonDraft,
   onDeletePerson,
   initialExpandedPersonId = null,
 }: AccountPeopleSectionProps) {
+  const [inlineSearch, setInlineSearch] = useState("");
+  const effectiveSearch = searchQuery || inlineSearch;
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() =>
     initialExpandedPersonId ? new Set([initialExpandedPersonId]) : new Set()
   );
   const [showLogsById, setShowLogsById] = useState<Record<string, boolean>>({});
-  const [draftForms, setDraftForms] = useState<Record<string, PersonFormState>>(
-    {}
-  );
 
   // Add new person form state
   const [newForm, setNewForm] = useState<PersonFormState>({
@@ -165,7 +197,7 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
   );
 
   const filteredContacts = useMemo(() => {
-    const prepared = prepareSmartSearchQuery(searchQuery);
+    const prepared = prepareSmartSearchQuery(effectiveSearch);
     if (prepared.tokens.length === 0) return contacts;
     return contacts.filter((c) =>
       matchesSmartSearch(
@@ -181,7 +213,7 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
         prepared
       )
     );
-  }, [contacts, searchQuery]);
+  }, [contacts, effectiveSearch]);
 
   const toggleExpand = (contact: AccountOverviewResult["contacts"][number]) => {
     setExpandedIds((prev) => {
@@ -190,11 +222,6 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
         next.delete(contact.id);
       } else {
         next.add(contact.id);
-        setDraftForms((forms) =>
-          forms[contact.id]
-            ? forms
-            : { ...forms, [contact.id]: buildInitialPersonForm(contact) }
-        );
       }
       return next;
     });
@@ -204,13 +231,7 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
     contact: AccountOverviewResult["contacts"][number],
     patch: Partial<PersonFormState>
   ) => {
-    setDraftForms((prev) => ({
-      ...prev,
-      [contact.id]: {
-        ...(prev[contact.id] ?? buildInitialPersonForm(contact)),
-        ...patch,
-      },
-    }));
+    onUpdatePersonDraft(contact, patch);
   };
 
   const handleSubmitNew = async (e: React.FormEvent) => {
@@ -228,7 +249,60 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
   };
 
   return (
-    <div className="flex flex-col px-4 py-3.5 pb-8 space-y-3.5">
+    <section
+      id="account-people-section"
+      className={
+        embedded
+          ? "pt-4 border-t border-[#3A3B3C]/60 space-y-2.5 scroll-mt-3"
+          : "flex flex-col px-4 py-3.5 pb-8 space-y-3.5"
+      }
+    >
+      {embedded && (
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+            <Users className="w-3 h-3 text-slate-500" />
+            <span>People</span>
+            {contacts.length > 0 && (
+              <span className="text-slate-500 tabular-nums font-normal">
+                {contacts.length}
+              </span>
+            )}
+          </h3>
+          {onStartAddPerson && !isAddingPerson && (
+            <button
+              type="button"
+              onClick={onStartAddPerson}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#C7F33C] hover:text-[#d7ff5b] transition-colors cursor-pointer"
+            >
+              <Plus className="w-3 h-3" />
+              Add Person
+            </button>
+          )}
+        </div>
+      )}
+
+      {embedded && contacts.length > 4 && (
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={inlineSearch}
+            onChange={(e) => setInlineSearch(e.target.value)}
+            placeholder="Filter people..."
+            className="w-full rounded-lg bg-[#2C2E30] border border-[#3A3B3C]/80 pl-8 pr-7 py-1 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#C7F33C] transition-colors"
+          />
+          {inlineSearch && (
+            <button
+              type="button"
+              onClick={() => setInlineSearch("")}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Flat Inline Add Person Form */}
       {isAddingPerson && (
         <form
@@ -259,23 +333,29 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
               className={`${TONAL_INPUT_CLASS} sm:col-span-2`}
               autoFocus
             />
-            <input
-              type="text"
+            <ContactRoleSelect
               value={newForm.role}
-              onChange={(e) =>
-                setNewForm((p) => ({ ...p, role: e.target.value }))
+              onChange={(val) =>
+                setNewForm((p) => {
+                  const autoDept =
+                    !p.contactDepartment.trim()
+                      ? getDefaultDepartmentForRole(val)
+                      : null;
+                  return {
+                    ...p,
+                    role: val,
+                    ...(autoDept ? { contactDepartment: autoDept } : {}),
+                  };
+                })
               }
-              placeholder="Role / Title (e.g. Purchasing)"
-              className={TONAL_INPUT_CLASS}
+              placeholder="Role / Title"
             />
-            <input
-              type="text"
+            <ContactDepartmentSelect
               value={newForm.contactDepartment}
-              onChange={(e) =>
-                setNewForm((p) => ({ ...p, contactDepartment: e.target.value }))
+              onChange={(val) =>
+                setNewForm((p) => ({ ...p, contactDepartment: val }))
               }
               placeholder="Department"
-              className={TONAL_INPUT_CLASS}
             />
           </div>
 
@@ -345,12 +425,19 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
                 <div className="flex-1 min-w-0">
                   <PhoneInputWithCountry
                     value={ph}
+                    defaultCountryQuery={accountCountry}
                     onChange={(val) => {
                       const next = [...newForm.phones];
                       next[idx] = val;
                       setNewForm((p) => ({ ...p, phones: next }));
                     }}
-                    placeholder="+66 81 234 5678"
+                    onMultiPaste={(pastedPhones) => {
+                      setNewForm((p) => ({
+                        ...p,
+                        phones: mergePhonesAtIndex(p.phones, idx, pastedPhones),
+                      }));
+                    }}
+                    placeholder="Phone number or paste multiple"
                   />
                 </div>
                 {newForm.phones.length > 1 && (
@@ -393,41 +480,46 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
 
       {/* Flat Contact List (/radar hairline rhythm) */}
       {filteredContacts.length === 0 ? (
-        <div className="py-10 text-center space-y-1">
-          <p className="text-[13px] font-medium text-slate-200">
-            {searchQuery.trim()
-              ? "No matching contacts"
-              : "No contact persons yet"}
-          </p>
-          <p className="text-xs text-slate-400">
-            Add a contact email or phone to sync Gmail and WhatsApp automatically.
-          </p>
+        <div className={embedded ? "py-2 text-xs text-slate-500" : "py-10 text-center space-y-1"}>
+          {embedded ? (
+            effectiveSearch.trim()
+              ? "No matching contacts."
+              : "No contact persons yet."
+          ) : (
+            <>
+              <p className="text-[13px] font-medium text-slate-200">
+                {effectiveSearch.trim()
+                  ? "No matching contacts"
+                  : "No contact persons yet"}
+              </p>
+              <p className="text-xs text-slate-400">
+                Add a contact email or phone to sync Gmail and WhatsApp automatically.
+              </p>
+            </>
+          )}
         </div>
       ) : (
-        <div className="divide-y divide-[#3A3B3C]/60">
+        <div className="divide-y divide-[#3A3B3C]/45">
           {filteredContacts.map((contact) => {
             const isExpanded = expandedIds.has(contact.id);
-            const form = draftForms[contact.id] ?? buildInitialPersonForm(contact);
+            const initialForm = buildInitialPersonForm(contact);
+            const form = personDrafts[contact.id] ?? initialForm;
+            const isDirty = Boolean(
+              personDrafts[contact.id] && !isPersonFormEqual(form, initialForm)
+            );
             const primaryEmail =
               contact.emails?.[0] || contact.email || null;
             const primaryPhone =
               contact.phones?.[0] || contact.phone || null;
-            const isSaving = savingPersonId === contact.id;
             const showingLogs = Boolean(showLogsById[contact.id]);
 
             return (
-              <div key={contact.id} className="py-1 first:pt-0">
+              <div key={contact.id}>
                 <div
                   onClick={() => toggleExpand(contact)}
-                  className="flex items-center gap-2.5 py-2 px-1 -mx-1 rounded-lg cursor-pointer hover:bg-white/[0.03] transition-colors"
+                  className="flex items-center gap-3 py-2.5 px-1 -mx-1 rounded-lg cursor-pointer hover:bg-white/[0.03] transition-colors"
                 >
-                  {isExpanded ? (
-                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  ) : (
-                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  )}
-
-                  <div className="w-7 h-7 rounded-full bg-[#3A3B3C] shrink-0 overflow-hidden flex items-center justify-center">
+                  <div className="w-8 h-8 rounded-full bg-[#303134] border border-[#3A3B3C]/80 shrink-0 overflow-hidden flex items-center justify-center">
                     {contact.image ? (
                       <img
                         src={contact.image}
@@ -435,7 +527,7 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <User className="w-3.5 h-3.5 text-slate-300" />
+                      <User className="w-4 h-4 text-slate-300" />
                     )}
                   </div>
 
@@ -449,10 +541,21 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
                           · {contact.role}
                         </span>
                       )}
+                      {contact.contactDepartment && (
+                        <span className="text-[11px] text-slate-500 truncate">
+                          · {contact.contactDepartment}
+                        </span>
+                      )}
                       {contact.department?.name && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#3A3B3C]/80 text-slate-300 shrink-0">
                           {contact.department.name}
                         </span>
+                      )}
+                      {isDirty && (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full bg-[#C7F33C] shrink-0"
+                          title="Unsaved changes"
+                        />
                       )}
                     </div>
                     {!isExpanded && (primaryEmail || primaryPhone) && (
@@ -472,10 +575,16 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
                       </div>
                     )}
                   </div>
+
+                  {isExpanded ? (
+                    <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                  )}
                 </div>
 
                 {isExpanded && (
-                  <div className="pl-6 pr-1 pb-3 pt-1.5 space-y-2.5">
+                  <div className="pl-11 pr-1 pb-3 pt-1.5 space-y-2.5">
                     {contact.isMasked && (
                       <div className="flex items-center gap-2 rounded-lg bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-300">
                         <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
@@ -495,25 +604,28 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
                         placeholder="Full name *"
                         className={`${TONAL_INPUT_CLASS} sm:col-span-2`}
                       />
-                      <input
-                        type="text"
+                      <ContactRoleSelect
                         value={form.role}
-                        onChange={(e) =>
-                          updateDraft(contact, { role: e.target.value })
-                        }
-                        placeholder="Role / Title"
-                        className={TONAL_INPUT_CLASS}
-                      />
-                      <input
-                        type="text"
-                        value={form.contactDepartment}
-                        onChange={(e) =>
+                        onChange={(val) => {
+                          const autoDept =
+                            !form.contactDepartment.trim()
+                              ? getDefaultDepartmentForRole(val)
+                              : null;
                           updateDraft(contact, {
-                            contactDepartment: e.target.value,
+                            role: val,
+                            ...(autoDept ? { contactDepartment: autoDept } : {}),
+                          });
+                        }}
+                        placeholder="Role / Title"
+                      />
+                      <ContactDepartmentSelect
+                        value={form.contactDepartment}
+                        onChange={(val) =>
+                          updateDraft(contact, {
+                            contactDepartment: val,
                           })
                         }
                         placeholder="Department"
-                        className={TONAL_INPUT_CLASS}
                       />
                     </div>
 
@@ -590,12 +702,22 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
                               <div className="flex-1 min-w-0">
                                 <PhoneInputWithCountry
                                   value={ph}
+                                  defaultCountryQuery={accountCountry}
                                   onChange={(val) => {
                                     const next = [...form.phones];
                                     next[idx] = val;
                                     updateDraft(contact, { phones: next });
                                   }}
-                                  placeholder="+66 81 234 5678"
+                                  onMultiPaste={(pastedPhones) => {
+                                    updateDraft(contact, {
+                                      phones: mergePhonesAtIndex(
+                                        form.phones,
+                                        idx,
+                                        pastedPhones
+                                      ),
+                                    });
+                                  }}
+                                  placeholder="Phone number or paste multiple"
                                 />
                               </div>
                               {form.phones.length > 1 && (
@@ -651,20 +773,6 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
                           Delete
                         </button>
                       </div>
-
-                      <button
-                        type="button"
-                        disabled={isSaving || !form.name.trim()}
-                        onClick={() => void onSavePerson(contact.id, form)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#C7F33C] text-[#111111] text-[11.5px] font-semibold hover:bg-[#d7ff5b] disabled:opacity-40 cursor-pointer"
-                      >
-                        {isSaving ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : (
-                          <Save className="w-3 h-3" />
-                        )}
-                        Save
-                      </button>
                     </div>
 
                     {showingLogs && (
@@ -677,6 +785,6 @@ export const AccountPeopleSection = React.memo(function AccountPeopleSection({
           })}
         </div>
       )}
-    </div>
+    </section>
   );
 });

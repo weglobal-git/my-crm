@@ -4,7 +4,10 @@ import type {
   AiOverviewScope,
   DealAiOverviewDTO,
 } from "@/lib/ai-agent/types";
-import type { AccountGmailHistoryResponse } from "@/lib/gmail/account-gmail-core";
+import type {
+  AccountGmailHistoryResponse,
+  AccountGmailStatusResponse,
+} from "@/lib/gmail/account-gmail-core";
 import type {
   AccountChatInboxResponse,
   ChatInboxChannel,
@@ -92,6 +95,25 @@ export async function fetchDealChannelSummaryGet(input: {
   return fetchDrawerJson<DealChannelSummaryDTO>(
     `/api/pipeline/drawer/channel-summary?${params.toString()}`
   );
+}
+
+export async function fetchAccountGmailStatusGet(): Promise<{
+  success: boolean;
+  data?: AccountGmailStatusResponse;
+  error?: string;
+}> {
+  try {
+    return await fetchDrawerJson<{
+      success: boolean;
+      data?: AccountGmailStatusResponse;
+      error?: string;
+    }>("/api/pipeline/drawer/gmail-status");
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Failed to load Gmail status",
+    };
+  }
 }
 
 export async function fetchAccountGmailHistoryGet(input: {
@@ -210,6 +232,20 @@ export async function fetchDealSharedMediaGet(
 
 export async function fetchCrmUsersDirectory(): Promise<CrmUsersDirectoryResult> {
   return fetchDrawerJson<CrmUsersDirectoryResult>("/api/pipeline/drawer/users");
+}
+
+export async function fetchBoardGmailAlertsGet(
+  companyIds: string[]
+): Promise<{ success: boolean; companyIds: string[] }> {
+  const clean = Array.from(new Set(companyIds.map((id) => id.trim()).filter(Boolean))).slice(
+    0,
+    200
+  );
+  if (clean.length === 0) return { success: true, companyIds: [] };
+  const params = new URLSearchParams({ companyIds: clean.join(",") });
+  return fetchDrawerJson<{ success: boolean; companyIds: string[] }>(
+    `/api/pipeline/drawer/board-gmail-alerts?${params.toString()}`
+  );
 }
 
 export async function fetchAgentLearningRulesGet(

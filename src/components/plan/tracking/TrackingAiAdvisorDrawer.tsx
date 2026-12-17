@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { MessageSquarePlus, Send } from "lucide-react";
 import type {
   TrackingAiOverviewDto,
   TrackingOverviewScope,
@@ -56,6 +55,7 @@ export interface TrackingAdvisorTurn {
   draftAction?: TrackingAdvisorDraftAction | null;
   editedDraftText?: string;
   editedEmailTo?: string;
+  editedEmailCc?: string;
   editedEmailSubject?: string;
   actionStatus?: "IDLE" | "EXECUTING" | "DONE" | "DISMISSED";
   actionNote?: string | null;
@@ -276,6 +276,8 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
             effectiveEmailCtx?.to ||
             fallbackRecipient ||
             "",
+          editedEmailCc:
+            mergedDraft?.emailCc ?? effectiveEmailCtx?.cc ?? "",
           editedEmailSubject:
             mergedDraft?.emailSubject || effectiveEmailCtx?.subject || "",
           actionStatus: "IDLE",
@@ -359,9 +361,14 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
       setErrorBanner(null);
 
       try {
+        const cleanCc = (
+          turn.editedEmailCc ??
+          turn.draftAction.emailCc ??
+          ""
+        ).trim();
         await onSendGmailPitch({
           to: validRecipients.join(", "),
-          cc: turn.draftAction.emailCc ?? null,
+          cc: cleanCc || null,
           subject,
           body: finalText,
           followUpDays: activeEmailCtx?.followUpDays ?? 5,
@@ -418,25 +425,6 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
     }
   };
 
-  const quickChips = [
-    {
-      id: "draft-gmail",
-      label: "Draft Gmail reply",
-      actionType: "SEND_EMAIL_REPLY" as const,
-      prompt:
-        "Draft a natural B2B Gmail reply or follow-up based on the latest email thread and tracking goal.",
-      icon: <Send className="w-3 h-3 text-[#8AB4F8]" />,
-    },
-    {
-      id: "log-activity",
-      label: "Log to Activity",
-      actionType: "LOG_ACTIVITY" as const,
-      prompt:
-        "Summarize the latest progress for this company into a short 1-2 sentence CRM Activity log.",
-      icon: <MessageSquarePlus className="w-3 h-3 text-[#8AB4F8]" />,
-    },
-  ];
-
   const isLaunchingPrompt = Boolean(
     isOpen &&
       launchRequest &&
@@ -467,26 +455,8 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
               Ask anything about {companyName}
             </h3>
             <p className="text-[13px] text-[#9AA0A6] leading-relaxed">
-              Analyze Gmail threads, tailor your export pitch, refine reply drafts, or log concise activity updates.
+              Discuss strategy first, then tell AI how you want to reply or what to log.
             </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-            {quickChips.map((chip) => (
-              <button
-                key={chip.id}
-                type="button"
-                onClick={() =>
-                  void runAsk(chip.prompt, {
-                    requestedActionType: chip.actionType,
-                    displayLabel: chip.label,
-                  })
-                }
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-[#28292C] hover:bg-[#323438] text-[#E8EAED] transition-colors cursor-pointer"
-              >
-                {chip.icon}
-                <span>{chip.label}</span>
-              </button>
-            ))}
           </div>
         </div>
       }
@@ -497,7 +467,7 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
           onChange={setQuestion}
           onSubmit={handleSubmitInput}
           isSending={isAsking}
-          placeholder="Ask anything or refine the reply (e.g. offer 500 pcs MOQ)..."
+          placeholder="Ask anything or tell AI how to reply..."
           sendTitle="Send (Enter)"
           sendAriaLabel="Send message"
           topBanner={
@@ -512,27 +482,7 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
                   Dismiss
                 </button>
               </div>
-            ) : (
-              <div className="flex flex-wrap items-center gap-1.5 px-0.5">
-                {quickChips.map((chip) => (
-                  <button
-                    key={chip.id}
-                    type="button"
-                    disabled={isAsking}
-                    onClick={() =>
-                      void runAsk(chip.prompt, {
-                        requestedActionType: chip.actionType,
-                        displayLabel: chip.label,
-                      })
-                    }
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#28292C] hover:bg-[#3A3B3C] border border-[#3A3B3C] text-slate-300 hover:text-white transition-colors cursor-pointer disabled:opacity-40"
-                  >
-                    {chip.icon}
-                    <span>{chip.label}</span>
-                  </button>
-                ))}
-              </div>
-            )
+            ) : undefined
           }
         />
       }
@@ -540,24 +490,6 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
       {turns.map((turn) => {
         const isEmailDraft =
           turn.draftAction?.actionType === "SEND_EMAIL_REPLY";
-        const nextAction =
-          turn.suggestedNextAction && !turn.draftAction
-            ? turn.suggestedNextAction === "SEND_EMAIL_REPLY"
-              ? {
-                  label: "Draft Gmail reply",
-                  actionType: "SEND_EMAIL_REPLY" as const,
-                  prompt:
-                    "Draft the exact Gmail reply email based on the strategy above.",
-                  icon: <Send className="w-3.5 h-3.5" />,
-                }
-              : {
-                  label: "Save to Activity",
-                  actionType: "LOG_ACTIVITY" as const,
-                  prompt:
-                    "Turn the key progress above into a concise 1-2 sentence CRM Activity update.",
-                  icon: <MessageSquarePlus className="w-3.5 h-3.5" />,
-                }
-            : null;
 
         return (
           <div
@@ -593,25 +525,6 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
                     </div>
                   )}
 
-                {nextAction && (
-                  <div className="flex items-center">
-                    <button
-                      type="button"
-                      disabled={isAsking}
-                      onClick={() =>
-                        void runAsk(nextAction.prompt, {
-                          requestedActionType: nextAction.actionType,
-                          displayLabel: nextAction.label,
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#28292C] hover:bg-[#323438] text-xs font-medium text-[#8AB4F8] transition-colors cursor-pointer disabled:opacity-40"
-                    >
-                      {nextAction.icon}
-                      <span>{nextAction.label}</span>
-                    </button>
-                  </div>
-                )}
-
                 {turn.draftAction && turn.actionStatus !== "DISMISSED" && (
                   <AiModeDraftActionCard
                     badgeLabel={
@@ -644,6 +557,18 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
                                 prev.map((t) =>
                                   t.id === turn.id
                                     ? { ...t, editedEmailTo: val }
+                                    : t
+                                )
+                              ),
+                            cc:
+                              turn.editedEmailCc ??
+                              turn.draftAction.emailCc ??
+                              "",
+                            onChangeCc: (val) =>
+                              setTurns((prev) =>
+                                prev.map((t) =>
+                                  t.id === turn.id
+                                    ? { ...t, editedEmailCc: val }
                                     : t
                                 )
                               ),

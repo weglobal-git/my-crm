@@ -2,13 +2,25 @@
 
 import { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { Search, ChevronDown, Check, X, ShieldAlert } from "lucide-react";
-import { parsePhoneNumberFromString, AsYouType, CountryCode } from "libphonenumber-js/max";
+import { parsePhoneNumberFromString, CountryCode } from "libphonenumber-js/max";
 import { COUNTRIES, CountryData, DEFAULT_COUNTRY } from "@/lib/data/countries";
 import { filterAndRankBySmartSearch } from "@/lib/smart-search";
+import {
+  detectInternationalRecovery,
+  parseStoredPhoneValue,
+  resolveAccountCountryHint,
+  resolveSmartPhoneInput,
+  resolveSmartPhonePaste,
+  splitPastedPhoneSegments,
+} from "@/lib/phone-smart-parser";
 
 interface PhoneInputWithCountryProps {
   value?: string;
   onChange: (value: string) => void;
+  /** Optional Account country name or ISO code (e.g. "Myanmar", "SA") for smart domestic disambiguation & default flag. */
+  defaultCountryQuery?: string | null;
+  /** Optional handler invoked when 2+ numbers are pasted (receives all resolved formatted phones in order). */
+  onMultiPaste?: (formattedPhones: string[]) => void;
   placeholder?: string;
   disabled?: boolean;
   className?: string;
@@ -18,7 +30,9 @@ interface PhoneInputWithCountryProps {
 export function PhoneInputWithCountry({
   value = "",
   onChange,
-  placeholder = "081 234 5678",
+  defaultCountryQuery = null,
+  onMultiPaste,
+  placeholder = "Phone number",
   disabled = false,
   className = "",
   id,
@@ -47,34 +61,22 @@ export function PhoneInputWithCountry({
     }
   }, [isDialDropdownOpen]);
 
-  // Parse dial code and national number from value
-  const parsePhone = useCallback((phoneStr: string): { country: CountryData; nationalNumber: string } => {
-    if (!phoneStr) {
-      return { country: DEFAULT_COUNTRY, nationalNumber: "" };
-    }
+  const accountCountry = useMemo(
+    () => resolveAccountCountryHint(defaultCountryQuery),
+    [defaultCountryQuery]
+  );
+  const fallbackCountry = accountCountry ?? DEFAULT_COUNTRY;
 
-    const trimmed = phoneStr.trim();
-    if (trimmed.startsWith("+")) {
-      // Find matching country by longest dial code prefix
-      const sortedByDialLen = [...COUNTRIES].sort((a, b) => b.dialCode.length - a.dialCode.length);
-      for (const c of sortedByDialLen) {
-        if (trimmed.startsWith(c.dialCode)) {
-          const rest = trimmed.slice(c.dialCode.length).trim();
-          return { country: c, nationalNumber: rest };
-        }
-      }
-    }
+  const parsed = useMemo(
+    () => parseStoredPhoneValue(value, fallbackCountry),
+    [value, fallbackCountry]
+  );
+  const [manualCountry, setManualCountry] = useState<CountryData | null>(null);
 
-    // Default to Thailand if domestic number starting with 0
-    if (trimmed.startsWith("0")) {
-      return { country: DEFAULT_COUNTRY, nationalNumber: trimmed.replace(/^0/, "") };
-    }
-
-    return { country: DEFAULT_COUNTRY, nationalNumber: trimmed };
-  }, []);
-
-  const parsed = useMemo(() => parsePhone(value), [value, parsePhone]);
-  const [selectedCountry, setSelectedCountry] = useState<CountryData>(parsed.country);
+  const activeCountry =
+    value && value.trim().length > 0
+      ? parsed.country
+      : manualCountry ?? fallbackCountry;
 
   const filteredCountries = useMemo(() => {
     if (!search.trim()) return COUNTRIES;
@@ -115,67 +117,117 @@ export function PhoneInputWithCountry({
   }, [isDialDropdownOpen]);
 
   const handleCountryChange = (country: CountryData) => {
-    setSelectedCountry(country);
+    setManualCountry(country);
     closeDialDropdown();
-    const combined = parsed.nationalNumber ? `${country.dialCode} ${parsed.nationalNumber}` : "";
-    onChange(combined);
-  };
-
-  const handleNumberChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    let rawVal = e.target.value;
-
-    // Detect if user pasted multiple numbers separated by delimiters
-    if (/[,\/;\n|]|\band\b|\bor\b|และ|หรือ/i.test(rawVal)) {
-      const parts = rawVal.split(/[,\/;\n|]|\band\b|\bor\b|และ|หรือ/i);
-      rawVal = parts[0] || "";
-    }
-
-    // If user typed '+' directly into input, re-parse
-    if (rawVal.trim().startsWith("+")) {
-      const p = parsePhone(rawVal.trim());
-      setSelectedCountry(p.country);
-      onChange(rawVal.trim());
+    if (!parsed.nationalNumber) {
+      onChange("");
       return;
     }
 
-    // Allow only digits, hyphens, and spaces
-    let sanitized = rawVal.replace(/[^\d\s-]/g, "");
-
-    // Strip leading zero if typed after an international dial code
-    const digitsOnly = sanitized.replace(/\D/g, "");
-    if (digitsOnly.startsWith("0")) {
-      sanitized = digitsOnly.replace(/^0+/, "");
-    }
-
-    // Max length protection: standard ITU-T E.164 phone numbers are max 15 digits
-    if (digitsOnly.length > 15) {
-      sanitized = digitsOnly.slice(0, 15);
-    }
-
-    // Format As-You-Type for the selected country
-    let formattedNational = sanitized;
-    if (digitsOnly.length >= 2) {
-      try {
-        const ayt = new AsYouType(activeCountry.code as CountryCode);
-        if (activeCountry.code === "TH") {
-          const domestic = digitsOnly.startsWith("0") ? digitsOnly : "0" + digitsOnly;
-          formattedNational = ayt.input(domestic).replace(/^0\s?/, "");
-        } else {
-          formattedNational = ayt.input(sanitized);
-          if (formattedNational.startsWith("0") && activeCountry.dialCode) {
-            formattedNational = formattedNational.replace(/^0\s?/, "");
-          }
-        }
-      } catch {
-        formattedNational = sanitized;
+    const nationalDigits = parsed.nationalNumber.replace(/\D/g, "");
+    const targetDialDigits = country.dialCode.replace(/\D/g, "");
+    // If existing digits already begin with the chosen country's calling code (e.g. fixing "+66 959961611313" -> "+95"),
+    // strip the redundant calling code cleanly via libphonenumber.
+    if (nationalDigits.startsWith(targetDialDigits)) {
+      const candidate = parsePhoneNumberFromString(`+${nationalDigits}`);
+      if (
+        candidate &&
+        candidate.isValid() &&
+        (candidate.country === country.code || `+${candidate.countryCallingCode}` === country.dialCode)
+      ) {
+        const resolved = resolveSmartPhoneInput({
+          rawInput: `+${nationalDigits}`,
+          currentCountry: country,
+          accountCountry: country,
+          isPaste: true,
+        });
+        onChange(resolved.formattedValue);
+        return;
       }
     }
 
-    const combined = formattedNational.trim() ? `${activeCountry.dialCode} ${formattedNational.trim()}` : "";
+    const combined = `${country.dialCode} ${parsed.nationalNumber}`;
     onChange(combined);
   };
 
-  const activeCountry = value && value.trim().startsWith("+") ? parsed.country : selectedCountry;
+  const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const rawPaste = e.clipboardData?.getData("text") ?? "";
+    if (!rawPaste.trim()) return;
+
+    const segments = splitPastedPhoneSegments(rawPaste);
+    const pasteDigits = rawPaste.replace(/\D/g, "");
+    const inputEl = e.currentTarget;
+    const isFullReplace =
+      !parsed.nationalNumber ||
+      (inputEl.selectionStart === 0 && inputEl.selectionEnd === inputEl.value.length);
+
+    const shouldIntercept =
+      segments.length > 1 ||
+      isFullReplace ||
+      /^\s*(?:\+|00)/.test(rawPaste) ||
+      pasteDigits.length >= 7;
+
+    if (!shouldIntercept) return;
+
+    const resolvedList = resolveSmartPhonePaste({
+      rawPaste,
+      currentCountry: activeCountry,
+      accountCountry,
+    });
+    if (resolvedList.length === 0) return;
+
+    e.preventDefault();
+    setManualCountry(resolvedList[0].country);
+
+    if (resolvedList.length > 1 && onMultiPaste) {
+      onMultiPaste(resolvedList.map((r) => r.formattedValue));
+      return;
+    }
+
+    onChange(resolvedList[0].formattedValue);
+  };
+
+  const handleNumberChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const rawVal = e.target.value;
+
+    // Fallback multi-number detection if pasted via autofill or OS menu bypassing onPaste
+    const segments = splitPastedPhoneSegments(rawVal);
+    if (segments.length > 1) {
+      const resolvedList = resolveSmartPhonePaste({
+        rawPaste: rawVal,
+        currentCountry: activeCountry,
+        accountCountry,
+      });
+      if (resolvedList.length > 0) {
+        setManualCountry(resolvedList[0].country);
+        if (resolvedList.length > 1 && onMultiPaste) {
+          onMultiPaste(resolvedList.map((r) => r.formattedValue));
+          return;
+        }
+        onChange(resolvedList[0].formattedValue);
+        return;
+      }
+    }
+
+    const prevDigits = parsed.nationalNumber.replace(/\D/g, "");
+    const nextDigits = rawVal.replace(/\D/g, "");
+    const isDeleting = nextDigits.length < prevDigits.length;
+    const isLikelyPaste = nextDigits.length - prevDigits.length >= 4;
+
+    const resolved = resolveSmartPhoneInput({
+      rawInput: rawVal,
+      currentCountry: activeCountry,
+      accountCountry,
+      isPaste: isLikelyPaste,
+      allowUnprefixedCountrySwitch: !isDeleting,
+    });
+
+    if (resolved.autoDetectedCountry) {
+      setManualCountry(resolved.country);
+    }
+
+    onChange(resolved.formattedValue);
+  };
 
   // Real-time phone number validation using Google's libphonenumber dataset
   const validationInfo = useMemo(() => {
@@ -200,6 +252,23 @@ export function PhoneInputWithCountry({
       return { isValid: false, type: null, isPossible: false, rawLength: rawDigits.length };
     }
   }, [activeCountry.dialCode, activeCountry.code, parsed.nationalNumber]);
+
+  const recoverySuggestion = useMemo(() => {
+    if (validationInfo.isValid !== false || validationInfo.rawLength < 8) {
+      return null;
+    }
+    return detectInternationalRecovery({
+      nationalNumber: parsed.nationalNumber,
+      currentCountry: activeCountry,
+      accountCountry,
+    });
+  }, [
+    validationInfo.isValid,
+    validationInfo.rawLength,
+    parsed.nationalNumber,
+    activeCountry,
+    accountCountry,
+  ]);
 
   return (
     <div
@@ -312,8 +381,8 @@ export function PhoneInputWithCountry({
         type="tel"
         value={parsed.nationalNumber}
         onChange={handleNumberChange}
+        onPaste={handlePaste}
         disabled={disabled}
-        maxLength={20}
         placeholder={placeholder}
         className="w-full bg-transparent px-2.5 py-1.5 text-[13px] text-slate-100 placeholder-slate-500 focus:outline-none"
       />
@@ -341,15 +410,30 @@ export function PhoneInputWithCountry({
           </span>
         )}
 
-        {validationInfo.isValid === false && validationInfo.rawLength >= 7 && (
-          <span
-            className="text-xs font-medium text-amber-400 bg-amber-400/10 border border-amber-400/20 px-2 py-0.5 rounded-full flex items-center gap-1 animate-in fade-in duration-150"
-            title="Check number length or prefix for selected country"
-          >
-            <ShieldAlert className="w-2.5 h-2.5 text-amber-400" />
-            <span>Check number</span>
-          </span>
-        )}
+        {validationInfo.isValid === false &&
+          validationInfo.rawLength >= 7 &&
+          (recoverySuggestion && !disabled ? (
+            <button
+              type="button"
+              onClick={() => {
+                setManualCountry(recoverySuggestion.country);
+                onChange(recoverySuggestion.formattedValue);
+              }}
+              className="text-xs font-semibold text-[#C7F33C] bg-[#C7F33C]/10 border border-[#C7F33C]/35 hover:bg-[#C7F33C]/20 px-2 py-0.5 rounded-full flex items-center gap-1 transition-colors cursor-pointer animate-in fade-in duration-150"
+              title={`Switch to ${recoverySuggestion.country.name} (${recoverySuggestion.formattedValue})`}
+            >
+              <span>{recoverySuggestion.country.flag}</span>
+              <span>Use {recoverySuggestion.country.dialCode}</span>
+            </button>
+          ) : (
+            <span
+              className="text-xs font-medium text-amber-400 bg-amber-400/10 border border-amber-400/20 px-2 py-0.5 rounded-full flex items-center gap-1 animate-in fade-in duration-150"
+              title="Check number length or prefix for selected country"
+            >
+              <ShieldAlert className="w-2.5 h-2.5 text-amber-400" />
+              <span>Check number</span>
+            </span>
+          ))}
       </div>
     </div>
   );

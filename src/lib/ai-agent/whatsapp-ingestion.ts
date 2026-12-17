@@ -12,6 +12,7 @@ import { ensureAiAgentSystemUser } from './service';
 import { resolveWhatsAppBoundRouting } from './whatsapp-routing';
 import { notifyPrivatePipelineUpdate } from '@/lib/pipeline-security';
 import { pipelineCardSelect } from '@/lib/pipeline-card-dto';
+import { isCourtesyOnlyMessage } from '@/lib/inbox/account-inbox-core';
 
 aiGateway.registerAdapter('GOOGLE_GEMINI', new GoogleGeminiAdapter());
 
@@ -661,8 +662,10 @@ export async function processWhatsAppWebhookEvents(
         chatUpdatedDeals.add(opportunityId);
       }
 
-      // Flag card on inbound customer message; clear pending red border when staff replies from mobile (OUTBOUND_ECHO)
-      if (ev.direction === 'INBOUND' && hasUsefulContent && opportunityId && aiEnabled) {
+      // Flag card on actionable inbound customer message (skip pure courtesy/thank-you closings at 0 tokens);
+      // clear pending red border when staff replies from mobile (OUTBOUND_ECHO)
+      const needsHumanReply = !isCourtesyOnlyMessage(ev.textContent, ev.messageType);
+      if (ev.direction === 'INBOUND' && hasUsefulContent && needsHumanReply && opportunityId && aiEnabled) {
         threadsToFlag.add(opportunityId);
         threadsToClear.delete(opportunityId);
       } else if (ev.direction === 'OUTBOUND_ECHO' && opportunityId) {

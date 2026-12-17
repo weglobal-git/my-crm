@@ -6,6 +6,7 @@ import {
   doesGmailMessageBelongToEntity,
   ensureFullCompanySignature,
   extractSameCompanyEmailParticipants,
+  formatEmailDraftParagraphs,
   formatQuotedReplyBlock,
   groupMessagesByThread,
   isAutomatedNoiseEmail,
@@ -331,5 +332,25 @@ describe("gmail-helpers", () => {
       captured.map((c) => c.email),
       ["info@nirvasian.com", "cindy@nirvasian.com", "mouad@nirvasian.com"]
     );
+  });
+
+  it("normalizes email draft paragraph breaks while keeping signature lines single-spaced", () => {
+    const inlineGreeting =
+      "Hi Evgeniy, Thanks for your interest in Carebeau.\nBest regards,\nJakkaphan (Boy) Jindarug\nOverseas Sales Manager";
+    assert.equal(
+      formatEmailDraftParagraphs(inlineGreeting),
+      "Hi Evgeniy,\n\nThanks for your interest in Carebeau.\n\nBest regards,\nJakkaphan (Boy) Jindarug\nOverseas Sales Manager"
+    );
+
+    const singleNewlineGreeting =
+      "Dear Team,\nWe have an active distributor in Vietnam.\n\n\n\nKind regards,\nSB Interlab";
+    assert.equal(
+      formatEmailDraftParagraphs(singleNewlineGreeting),
+      "Dear Team,\n\nWe have an active distributor in Vietnam.\n\nKind regards,\nSB Interlab"
+    );
+
+    const alreadyClean =
+      "Hi Evgeniy,\n\nThanks for your interest.\n\nBest regards,\nJakkaphan (Boy) Jindarug\nSB Interlab Co., Ltd. | Thailand";
+    assert.equal(formatEmailDraftParagraphs(alreadyClean), alreadyClean);
   });
 });

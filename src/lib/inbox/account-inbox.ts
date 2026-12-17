@@ -19,6 +19,7 @@ import {
 } from "@/lib/gmail/account-gmail";
 import { notifyPrivatePipelineUpdate } from "@/lib/pipeline-security";
 import {
+  isCourtesyOnlyMessage,
   mapChakraHistoryMessage,
   normalizeWhatsAppInputE164,
   type AccountChatInboxResponse,
@@ -901,7 +902,7 @@ export async function fetchDealChannelSummary(params: {
           },
           orderBy: { occurredAt: "desc" },
           take: 20,
-          select: { occurredAt: true },
+          select: { occurredAt: true, textContent: true, messageType: true },
         },
       },
     }),
@@ -932,7 +933,11 @@ export async function fetchDealChannelSummary(params: {
 
   for (const t of threads) {
     const lastStaffMs = t.lastStaffMessageAt ? t.lastStaffMessageAt.getTime() : 0;
-    const unanswered = t.messages.filter((m) => m.occurredAt.getTime() > lastStaffMs).length;
+    const unanswered = t.messages.filter(
+      (m) =>
+        m.occurredAt.getTime() > lastStaffMs &&
+        !isCourtesyOnlyMessage(m.textContent, m.messageType)
+    ).length;
     const threadHasAnyMsg = Boolean(t.lastMessageAt || t.messages.length > 0);
     if (t.platform === "WHATSAPP_COEX") {
       whatsappThreads += 1;

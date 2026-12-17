@@ -7,7 +7,6 @@ import {
   type GmailHistoryMessageDto,
 } from "@/lib/plan/core/tracking-types";
 import { parseEmailAddressList } from "@/lib/plan/core/gmail-helpers";
-import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import { AiOverviewEmptyCtaBar } from "@/components/ui/AiOverviewShell";
 import { ScrollableOverviewViewport } from "@/components/ui/ScrollableOverviewViewport";
 
@@ -238,13 +237,11 @@ export function TrackingGmailEmptyState({
   checkedEmail,
   matchedDomain,
   onCompose,
-  onHelpWrite,
 }: {
   companyName: string;
   checkedEmail?: string | null;
   matchedDomain?: string | null;
   onCompose: () => void;
-  onHelpWrite?: () => void;
 }) {
   return (
     <div className="py-10 text-center space-y-3">
@@ -273,16 +270,6 @@ export function TrackingGmailEmptyState({
           <SquarePen className="w-3.5 h-3.5" />
           <span>Compose Email</span>
         </button>
-        {onHelpWrite && (
-          <button
-            type="button"
-            onClick={onHelpWrite}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-[#4E4F50] text-slate-200 hover:bg-[#3A3B3C] text-xs font-medium cursor-pointer transition-colors"
-          >
-            <GeminiIcon className="w-3.5 h-3.5 text-[#8AB4F8]" />
-            <span>Help me write</span>
-          </button>
-        )}
       </div>
     </div>
   );
@@ -294,14 +281,12 @@ export function TrackingGmailThreadActionPills({
   canReplyAll,
   onReply,
   onReplyAll,
-  onHelpMeReply,
 }: {
   isAwaitingCustomerReply: boolean;
   recipientEmail: string;
   canReplyAll: boolean;
   onReply: () => void;
   onReplyAll: () => void;
-  onHelpMeReply?: () => void;
 }) {
   return (
     <div className="sm:pl-[42px] pt-1 flex flex-wrap items-center gap-2">
@@ -328,19 +313,6 @@ export function TrackingGmailThreadActionPills({
         >
           <ReplyAll className="w-3.5 h-3.5" />
           <span>Reply all</span>
-        </button>
-      )}
-
-      {onHelpMeReply && (
-        <button
-          type="button"
-          onClick={onHelpMeReply}
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 hover:bg-[#C7F33C]/20 text-xs font-medium text-[#C7F33C] transition-colors cursor-pointer"
-        >
-          <GeminiIcon className="w-3.5 h-3.5" />
-          <span>
-            {isAwaitingCustomerReply ? "Help me follow up" : "Help me reply"}
-          </span>
         </button>
       )}
     </div>
