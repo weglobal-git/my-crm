@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { AlertCircle, Clock, Loader2, Printer, Save, X } from "lucide-react";
+import { ModalShell } from "@/components/ui/overlays";
 import { QuotationCurrency } from "@/lib/quotation/quotation-dto";
 import {
   formatCatalogHistoryDateTime,
@@ -65,16 +66,24 @@ export function CatalogSaveModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[460] bg-black/75 flex items-center justify-center p-4 print-hidden"
-      onClick={() => {
+    <ModalShell
+      isOpen={true}
+      onClose={() => {
         if (!isSaving) onClose();
       }}
+      size="compact"
+      layer="nestedModal"
+      hideHeader
+      closeOnBackdropClick={!isSaving}
+      closeOnEscape={!isSaving}
+      surfaceClassName="print-hidden"
+      ariaLabel={
+        editingCatalog && saveMode === "update"
+          ? "Update Saved Catalog"
+          : "Save Catalog to History"
+      }
     >
-      <div
-        className="w-full max-w-md bg-[#252728] border border-[#4E4F50] rounded-2xl p-5 space-y-4"
-        onClick={(e) => e.stopPropagation()}
-      >
+      <div className="space-y-4">
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -226,6 +235,6 @@ export function CatalogSaveModal({
           </div>
         </form>
       </div>
-    </div>
+    </ModalShell>
   );
 }

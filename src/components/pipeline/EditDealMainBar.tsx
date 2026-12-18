@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Building2, Menu, X, Pencil, GitBranch, Loader2, Users } from "lucide-react";
+import { Building2, Menu, X, Pencil, GitBranch, Users } from "lucide-react";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import { DealTypeIcon } from "./DealTypeBadge";
 import { OpportunityType } from "@prisma/client";
@@ -164,15 +164,12 @@ export function EditDealMainBar({
                 : "border-[#3A3B3C] bg-[#1C1C1D] text-slate-400 hover:border-[#4E4F50] hover:text-slate-200"
             }`}
           >
-            {isTogglingAi ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#8AB4F8] shrink-0" />
-            ) : (
-              <GeminiIcon
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  aiEnabled ? "text-[#8AB4F8]" : "text-slate-500"
-                }`}
-              />
-            )}
+            <GeminiIcon
+              thinking={isTogglingAi}
+              className={`w-3.5 h-3.5 shrink-0 ${
+                aiEnabled || isTogglingAi ? "text-[#8AB4F8]" : "text-slate-500"
+              }`}
+            />
             <span className="hidden sm:inline">AI</span>
             <span
               aria-hidden="true"

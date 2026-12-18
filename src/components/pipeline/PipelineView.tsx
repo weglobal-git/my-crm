@@ -12,6 +12,7 @@ import { CardTypeFilterValue } from "@/components/pipeline/CardTypeFilter";
 import { PipelineFiltersDrawer, PipelineFilterContent } from "@/components/pipeline/PipelineFiltersDrawer";
 import { LtcPillButton, LtcDrawer } from "@/components/pipeline/ltc";
 import { PipelineAiQueueTrigger } from "@/components/pipeline/ai-queue/PipelineAiQueueTrigger";
+import { PIPELINE_CARD_COLORS } from "@/lib/pipeline/card-status-tokens";
 import { useSearchParams } from "next/navigation";
 import { PipelineStage } from "@prisma/client";
 import { OpportunityWithRelations } from "./KanbanCard";
@@ -674,9 +675,9 @@ export function PipelineView({
                 aria-label="Board card status summary and filters"
                 className={`h-8 px-1 rounded-full flex items-center text-xs font-semibold shrink-0 tabular-nums select-none transition-colors ${
                   hasYellowFilter
-                    ? "bg-[#252728] border border-[#FACC15]"
+                    ? PIPELINE_CARD_COLORS.yellow.toolbarBorderActive
                     : hasRedFilter
-                    ? "bg-[#252728] border border-[#C7F33C]"
+                    ? PIPELINE_CARD_COLORS.red.toolbarBorderActive
                     : "bg-[#252728] border border-[#3A3B3C] hover:border-[#4E4F50]"
                 }`}
               >
@@ -691,9 +692,9 @@ export function PipelineView({
                   }
                   className={`h-6 px-2 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
                     hasYellowFilter
-                      ? "bg-[#FACC15]/20 text-[#FDE047] font-bold"
+                      ? PIPELINE_CARD_COLORS.yellow.toolbarPillActive
                       : boardStats.yellow > 0
-                      ? "text-[#FACC15] font-bold hover:bg-[#3A3B3C]"
+                      ? PIPELINE_CARD_COLORS.yellow.toolbarPillCount
                       : "text-slate-400 hover:bg-[#3A3B3C] hover:text-slate-200"
                   }`}
                 >
@@ -715,9 +716,9 @@ export function PipelineView({
                   }
                   className={`h-6 px-2 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
                     hasRedFilter
-                      ? "bg-[#C7F33C]/20 text-[#C7F33C] font-bold"
+                      ? PIPELINE_CARD_COLORS.red.toolbarPillActive
                       : boardStats.red > 0
-                      ? "text-[#C7F33C] font-bold hover:bg-[#3A3B3C]"
+                      ? PIPELINE_CARD_COLORS.red.toolbarPillCount
                       : "text-slate-400 hover:bg-[#3A3B3C] hover:text-slate-200"
                   }`}
                 >

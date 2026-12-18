@@ -5,6 +5,7 @@ import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { Check, Loader2, Pencil, RotateCcw, X } from "lucide-react";
 import { KanbanCard, OpportunityWithRelations, type CardTimingState } from "./KanbanCard";
+import { PIPELINE_CARD_COLORS } from "@/lib/pipeline/card-status-tokens";
 import type { PendingAcceleratorInfo } from "@/lib/actions/ai-accelerator";
 import { updatePipelineStageDepartmentTitle } from "@/lib/actions/pipeline-stage-title";
 import { useDialog } from "@/providers/DialogProvider";
@@ -205,7 +206,7 @@ export const KanbanColumn = memo(function KanbanColumn({
             className="h-7 md:h-8 px-2.5 min-w-[2rem] md:min-w-[2.25rem] flex items-center justify-center rounded-full bg-[#3A3B3C] text-xs font-semibold shrink-0 tabular-nums select-none"
             title={`Red Cards: ${redCardsCount} | Total: ${deals.length}`}
           >
-            <span className={redCardsCount > 0 ? "text-[#C7F33C] font-bold" : "text-slate-400"}>
+            <span className={redCardsCount > 0 ? PIPELINE_CARD_COLORS.red.counterText : "text-slate-400"}>
               {redCardsCount}
             </span>
             <span className="text-slate-500 font-normal mx-0.5">|</span>

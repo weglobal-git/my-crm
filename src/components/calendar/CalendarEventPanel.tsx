@@ -22,8 +22,7 @@ import {
 import { calendarDepartmentsKey, calendarEventDetailKey } from "@/lib/calendar/calendar-cache";
 import type { CalendarRepeatFrequency } from "@prisma/client";
 import type { CalendarEventDetailDTO, CalendarMonthItemDTO } from "@/lib/calendar/calendar-dto";
-import { useCalendarDialog } from "@/lib/calendar/use-calendar-dialog";
-import { calendarPanelBackdropClass, calendarPanelMotionClass, useCalendarPanelTransition } from "@/lib/calendar/use-calendar-panel-transition";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import { CalendarSelect } from './CalendarSelect';
 import { CalendarDatePicker } from '@/components/ui/CalendarDatePicker';
 import { CalendarTimePicker } from './CalendarTimePicker';
@@ -65,7 +64,6 @@ export function CalendarEventPanel({
   initialDepartments = [],
   refreshToken = 0,
 }: CalendarEventPanelProps) {
-  const panelRef = useRef<HTMLDivElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const deleteMenuRef = useRef<HTMLDivElement>(null);
   const createRequestIdRef = useRef(`cal-${crypto.randomUUID()}`);
@@ -318,8 +316,6 @@ export function CalendarEventPanel({
 
     return () => clearTimeout(timer);
   }, [isOpen, isEditMode, editingItemId, resolvedDetailEvent, detailErr, hydrateDraft]);
-
-  useCalendarDialog(isOpen, panelRef, onClose, titleInputRef);
 
   // Date parsing helpers for input controls
   const startDateStr = draft.startAt ? format(new Date(draft.startAt), "yyyy-MM-dd") : "";
@@ -600,22 +596,18 @@ export function CalendarEventPanel({
     }
   };
 
-  const { shouldRender, isVisible } = useCalendarPanelTransition(isOpen);
-  if (!shouldRender) return null;
-
   return (
-    <>
-      {/* Backdrop */}
-      <button
-        type="button"
-        aria-label="Close event panel"
-        className={`fixed inset-0 z-[100] ${calendarPanelBackdropClass(isVisible)}`}
-        onClick={onClose}
-      />
-
-      {/* Slide-over Drawer (NO SHADOWS) */}
-      <div ref={panelRef} role="dialog" aria-modal="true" aria-labelledby="calendar-event-panel-title" tabIndex={-1} className={`${calendarPanelMotionClass(isVisible)} fixed inset-0 md:inset-y-3 md:right-3 md:left-auto md:mx-0 w-full md:w-[500px] md:max-w-[calc(100vw-24px)] z-[101] flex flex-col bg-[#252728] border-0 md:border border-[#3A3B3C] rounded-none md:rounded-2xl overflow-hidden`}>
-        {/* Header */}
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={onClose}
+      size="compact"
+      layer="drawer"
+      hideHeader
+      noBodyPadding
+      trapFocus
+      ariaLabelledBy="calendar-event-panel-title"
+    >
+      {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#3A3B3C] bg-[#252728] shrink-0">
           <div className="flex items-center gap-2">
             <div className="w-7 h-7 rounded-lg bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center text-[#C7F33C]">
@@ -648,7 +640,7 @@ export function CalendarEventPanel({
                 </button>
 
                 {showDeleteConfirm && (
-                  <div className="absolute right-0 top-full z-50 mt-1.5 w-60 rounded-xl border border-[#3A3B3C] bg-[#252728] p-1.5 animate-in fade-in zoom-in-95 duration-150">
+                  <div className="absolute right-0 top-full z-50 mt-1.5 w-60 rounded-xl border border-[#3A3B3C] bg-[#252728] p-1.5">
                     <div className="px-3 py-2">
                       <p className="text-xs font-semibold text-slate-200">{editingOccurrence && draft.repeatFrequency !== "NONE" ? "Delete recurring event" : "Delete event?"}</p>
                       <p className="mt-0.5 text-[11px] leading-4 text-slate-400">This action cannot be undone.</p>
@@ -865,7 +857,6 @@ export function CalendarEventPanel({
             )}
           </div>
         </div>
-      </div>
-    </>
+    </SlideOverPanel>
   );
 }

@@ -7,7 +7,6 @@ import {
   ArrowUpRight,
   ChevronDown,
   ChevronUp,
-  Loader2,
   RefreshCw,
   Search,
   X,
@@ -40,11 +39,14 @@ const FILTER_TABS: Array<{ id: QueueFilterTab; label: string }> = [
 ];
 
 function reasonPillClass(reason: AiQueueReason): string {
+  if (reason.code === "PENDING_AI_PLAN") {
+    return "bg-[#A78BFA]/15 border-[#A78BFA]/45 text-[#DDD6FE]";
+  }
   if (reason.severity === "critical") {
-    return "bg-rose-500/15 border-rose-500/35 text-rose-300";
+    return "bg-[#E05A5A]/15 border-[#E05A5A]/45 text-[#FCA5A5]";
   }
   if (reason.severity === "warning") {
-    return "bg-amber-500/15 border-amber-500/35 text-amber-300";
+    return "bg-[#E5B84B]/15 border-[#E5B84B]/45 text-[#F3D06B]";
   }
   return "bg-[#3A3B3C] border-[#4E4F50] text-slate-300";
 }
@@ -161,12 +163,15 @@ export function PipelineAiQueueDrawer({
     <SlideOverPanel
       isOpen={isOpen}
       onClose={onClose}
-      size="lg"
+      size="default"
       noBodyPadding
       ariaLabel="Pipeline AI Action Queue"
       title={
         <div className="flex items-center gap-2 min-w-0">
-          <GeminiIcon className="w-4 h-4 text-[#C7F33C] shrink-0" />
+          <GeminiIcon
+            thinking={isValidating || Boolean(briefLoadingId)}
+            className="w-4 h-4 text-[#A78BFA] shrink-0"
+          />
           <span className="text-sm font-bold text-slate-100 truncate">
             AI Action Queue
           </span>
@@ -227,7 +232,7 @@ export function PipelineAiQueueDrawer({
           <div className="text-[11px] uppercase text-center tracking-wider text-slate-400 font-semibold">
             Critical
           </div>
-          <div className="text-lg font-bold text-center text-rose-400 tabular-nums">
+          <div className="text-lg font-bold text-center text-[#F07171] tabular-nums">
             {data?.criticalCount ?? 0}
           </div>
         </div>
@@ -235,7 +240,7 @@ export function PipelineAiQueueDrawer({
           <div className="text-[11px] uppercase text-center tracking-wider text-slate-400 font-semibold">
             Unreplied Inbox
           </div>
-          <div className="text-lg font-bold text-center text-amber-300 tabular-nums">
+          <div className="text-lg font-bold text-center text-[#F3D06B] tabular-nums">
             {data?.unrepliedChannelCount ?? 0}
           </div>
         </div>
@@ -268,8 +273,8 @@ export function PipelineAiQueueDrawer({
       {/* Queue Body */}
       <div className="flex-1 overflow-y-auto custom-scrollbar divide-y divide-[#3A3B3C]/60">
           {isLoading && !data ? (
-            <div className="py-16 flex flex-col items-center justify-center gap-2 text-slate-400 text-xs">
-              <Loader2 className="w-5 h-5 animate-spin text-[#C7F33C]" />
+            <div className="py-16 flex flex-col items-center justify-center gap-2.5 text-slate-400 text-xs">
+              <GeminiIcon thinking className="w-6 h-6 text-[#A78BFA]" />
               <span>Scanning AI-tracked deals...</span>
             </div>
           ) : filteredItems.length === 0 ? (
@@ -297,9 +302,9 @@ export function PipelineAiQueueDrawer({
                         <span
                           className={`w-2 h-2 rounded-full shrink-0 ${
                             item.urgency === "CRITICAL"
-                              ? "bg-rose-500"
+                              ? "bg-[#E05A5A]"
                               : item.urgency === "ACTION_NEEDED"
-                              ? "bg-amber-400"
+                              ? "bg-[#E5B84B]"
                               : "bg-slate-500"
                           }`}
                         />
@@ -334,7 +339,10 @@ export function PipelineAiQueueDrawer({
                         className="h-7 px-2.5 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 hover:bg-[#C7F33C]/20 text-[11px] font-medium text-[#C7F33C] inline-flex items-center gap-1 cursor-pointer"
                         title="Generate or view All-Channel AI Brief for this card"
                       >
-                        <GeminiIcon className="w-3 h-3 shrink-0" />
+                        <GeminiIcon
+                          thinking={isBriefLoading}
+                          className="w-3.5 h-3.5 shrink-0"
+                        />
                         <span>Brief</span>
                         {isExpanded ? (
                           <ChevronUp className="w-3 h-3" />
@@ -380,7 +388,7 @@ export function PipelineAiQueueDrawer({
                     <div className="rounded-2xl bg-[#1F2023] border border-[#323438] px-4 py-3.5 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#C7F33C]">
-                          <GeminiIcon className="w-3.5 h-3.5" />
+                          <GeminiIcon thinking={isBriefLoading} className="w-4 h-4 shrink-0" />
                           <span>All-Channel Card Brief</span>
                         </div>
                         <button
@@ -397,9 +405,9 @@ export function PipelineAiQueueDrawer({
                       </div>
 
                       {isBriefLoading && !brief ? (
-                        <div className="py-4 flex items-center gap-2 text-xs text-slate-400">
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C7F33C]" />
-                          <span>Synthesizing Activity, Gmail, WhatsApp & LINE...</span>
+                        <div className="py-4 flex items-center gap-2.5 text-xs text-slate-400">
+                          <GeminiIcon thinking className="w-4 h-4 text-[#A78BFA] shrink-0" />
+                          <span>Synthesizing Activity, Gmail, WhatsApp &amp; LINE...</span>
                         </div>
                       ) : briefError ? (
                         <p className="text-xs text-rose-400">{briefError}</p>

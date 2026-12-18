@@ -12,7 +12,7 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { useSwipeToClose } from "@/hooks/useSwipeToClose";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import {
   doesCardNeedEmailReply,
   fetchGmailHistoryClient,
@@ -112,8 +112,8 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
   onActivityCreated,
 }: TrackingEntityDrawerProps) {
   const isOpen = Boolean(card);
-  const [mounted, setMounted] = useState(false);
-  const [internalIsOpen, setInternalIsOpen] = useState(false);
+  const [cachedCard, setCachedCard] = useState<TrackingCardDto | null>(card);
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
 
   const [activeTab, setActiveTab] = useState<DrawerTabId>(initialTab || "activity");
   const [activitySubTab, setActivitySubTab] = useState<ActivitySubTab>("activity");
@@ -156,6 +156,18 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
     setPendingComposerDraft(null);
   }
 
+  if (card && card !== cachedCard) {
+    setCachedCard(card);
+  }
+  if (isOpen !== prevIsOpen) {
+    setPrevIsOpen(isOpen);
+    if (!isOpen) {
+      setIsActionsOpen(false);
+      setIsPromoteDrawerOpen(false);
+      setIsAdvisorOpen(false);
+    }
+  }
+
   const handleOpenAdvisor = useCallback((req: TrackingAdvisorLaunchPayload) => {
     advisorLaunchSeqRef.current += 1;
     setHasOpenedAdvisor(true);
@@ -166,45 +178,6 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
   const handleSelectOverviewSource = useCallback((src: AiOverviewShellSourceKind) => {
     if (src === "EMAIL") setActiveTab("gmail");
   }, []);
-
-  const { dragOffset, isDragging, isDismissed, swipeHandlers } =
-    useSwipeToClose({
-      onClose,
-      isOpen,
-    });
-
-  useEffect(() => {
-    if (isOpen) {
-      queueMicrotask(() => setMounted(true));
-      const timer = setTimeout(() => setInternalIsOpen(true), 10);
-      return () => clearTimeout(timer);
-    } else {
-      queueMicrotask(() => setInternalIsOpen(false));
-      const timer = setTimeout(() => {
-        setMounted(false);
-        setIsActionsOpen(false);
-        setIsPromoteDrawerOpen(false);
-        setIsAdvisorOpen(false);
-      }, 300);
-      return () => clearTimeout(timer);
-    }
-  }, [isOpen]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.key === "Escape" &&
-        !isActionsOpen &&
-        !isPromoteDrawerOpen &&
-        !isAdvisorOpen
-      ) {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, isActionsOpen, isPromoteDrawerOpen, isAdvisorOpen, onClose]);
 
   const {
     data: swrActivities,
@@ -311,65 +284,27 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
     }
   };
 
-  if (!isOpen && !mounted) return null;
-
+  const displayCard = card ?? cachedCard;
   const stageLabel =
-    TRACKING_STAGES.find((s) => s.id === card?.trackingStage)?.label ||
-    (card?.trackingStage === "DROPPED" ? "Hold" : "Leads");
-  const cardNeedsEmailReply = card ? doesCardNeedEmailReply(card) : false;
+    TRACKING_STAGES.find((s) => s.id === displayCard?.trackingStage)?.label ||
+    (displayCard?.trackingStage === "DROPPED" ? "Hold" : "Leads");
+  const cardNeedsEmailReply = displayCard ? doesCardNeedEmailReply(displayCard) : false;
 
   return (
     <>
-      <div
-        className={`fixed inset-0 bg-black/40 backdrop-blur-sm z-[100] transition-opacity duration-300 ${
-          internalIsOpen && !isDismissed
-            ? "opacity-100"
-            : "opacity-0 pointer-events-none"
-        }`}
-        style={
-          isDismissed
-            ? {
-                opacity: 0,
-                transition: "opacity 0.2s ease-out",
-                pointerEvents: "none",
-              }
-            : dragOffset > 0
-              ? {
-                  opacity: Math.max(0, 1 - dragOffset / 350),
-                  transition: isDragging ? "none" : "opacity 0.2s ease-out",
-                }
-              : undefined
-        }
-        onClick={onClose}
-      />
-
-      <div
-        {...swipeHandlers}
-        style={
-          isDismissed
-            ? {
-                transform: "translateX(100%)",
-                opacity: 0,
-                transition:
-                  "transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease-out",
-                pointerEvents: "none",
-              }
-            : dragOffset > 0
-              ? {
-                  transform: `translateX(${dragOffset}px)`,
-                  transition: isDragging ? "none" : "transform 0.2s ease-out",
-                }
-              : undefined
-        }
-        className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[600px] md:max-w-[calc(100vw-32px)] z-[101] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${
-          internalIsOpen && !isDismissed
-            ? "opacity-100 translate-y-0 md:translate-x-0 scale-100"
-            : "opacity-0 translate-y-4 md:translate-y-0 md:translate-x-8 scale-[0.97] pointer-events-none"
-        }`}
+      <SlideOverPanel
+        isOpen={isOpen}
+        onClose={onClose}
+        size="default"
+        layer="drawer"
+        hideHeader
+        noBodyPadding
+        closeOnEscape={!isActionsOpen && !isPromoteDrawerOpen && !isAdvisorOpen}
+        ariaLabel={displayCard?.companyName || "Tracking Entity"}
       >
         <div
           id="tracking-panel-slide-host"
-          className="relative flex flex-col w-full h-full rounded-none md:rounded-2xl overflow-hidden border-0 md:border border-[#3A3B3C] bg-[#252728]"
+          className="relative flex flex-col w-full h-full overflow-hidden bg-[#252728]"
         >
           <div className="flex flex-col md:flex-row w-full flex-1 min-h-0 overflow-hidden">
             {/* Desktop Left Tab Rail */}
@@ -635,7 +570,7 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
             onSelectTab={setActiveTab}
           />
         </div>
-      </div>
+      </SlideOverPanel>
 
       {card && (hasOpenedAdvisor || isAdvisorOpen) && (
         <TrackingAiAdvisorDrawer

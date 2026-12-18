@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo } from "react";
 import { X, Search, Check, Minus, UserPlus, ArrowRightLeft, Loader2, ChevronDown, ChevronRight } from "lucide-react";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import useSWR from "swr";
 import { fetchCrmUsersDirectory } from "@/lib/pipeline-drawer-fetchers";
 import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
@@ -48,7 +49,6 @@ export function MemberSelectDrawer({
   const [search, setSearch] = useState("");
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>(initialSelectedUserIds || []);
   const [collapsedDepts, setCollapsedDepts] = useState<Record<string, boolean>>({});
-  const drawerRef = useRef<HTMLDivElement>(null);
 
   // Reset state when opening (render-time synchronization, avoiding cascading renders)
   const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
@@ -67,28 +67,6 @@ export function MemberSelectDrawer({
     fetchCrmUsersDirectory,
     { revalidateOnFocus: false, dedupingInterval: 120_000 }
   );
-
-  // Click outside and Escape key to close
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (isSubmitting) return;
-      if (drawerRef.current && !drawerRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isSubmitting) {
-        onClose();
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isOpen, isSubmitting, onClose]);
 
   // Group users by department
   const { departmentGroups, totalEligibleCount } = useMemo(() => {
@@ -208,46 +186,38 @@ export function MemberSelectDrawer({
   }, [mode, selectedUserIds, allUsers]);
 
   return (
-    <>
-      {/* Backdrop */}
-      <div 
-        className={`fixed inset-0 bg-black/40 backdrop-blur-sm z-[120] transition-opacity duration-300 ${isOpen ? "opacity-100" : "opacity-0 pointer-events-none"}`} 
-        onClick={() => isSubmitting ? null : onClose()}
-      />
-
-      {/* Floating Drawer Card (Anchored to Right Edge with margins on desktop) */}
-      <div className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[450px] md:max-w-[calc(100vw-32px)] z-[121] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${isOpen ? "opacity-100 translate-y-0 md:translate-x-0 scale-100" : "opacity-0 translate-y-4 md:translate-x-8 scale-[0.97] pointer-events-none"}`}>
-        <div ref={drawerRef} className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden shadow-2xl">
-          {/* Header */}
-          <div className="flex items-center justify-between p-5 sm:p-6 border-b border-[#1C1C1D] shrink-0">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-full bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
-                {mode === "multiple" ? (
-                  <UserPlus className="w-4 h-4 text-[#C7F33C]" />
-                ) : (
-                  <ArrowRightLeft className="w-4 h-4 text-[#C7F33C]" />
-                )}
-              </div>
-              <div className="flex flex-col min-w-0">
-                <h2 className="text-xl font-bold text-slate-100 truncate">
-                  {title || (mode === "multiple" ? "Add Team Members" : "Transfer Deal")}
-                </h2>
-                {subtitle && (
-                  <p className="text-xs text-slate-400 truncate">{subtitle}</p>
-                )}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isSubmitting}
-              className="p-2 hover:bg-[#3A3B3C] rounded-full transition-colors text-slate-400 hover:text-slate-200 shrink-0 cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={() => {
+        if (!isSubmitting) onClose();
+      }}
+      size="compact"
+      layer="subDrawer"
+      noBodyPadding
+      closeOnBackdropClick={!isSubmitting}
+      closeOnEscape={!isSubmitting}
+      ariaLabel={title || (mode === "multiple" ? "Add Team Members" : "Transfer Deal")}
+      title={
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-full bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
+            {mode === "multiple" ? (
+              <UserPlus className="w-4 h-4 text-[#C7F33C]" />
+            ) : (
+              <ArrowRightLeft className="w-4 h-4 text-[#C7F33C]" />
+            )}
           </div>
-
-        {/* Search Bar */}
+          <div className="flex flex-col min-w-0">
+            <span className="text-base font-bold text-slate-100 truncate">
+              {title || (mode === "multiple" ? "Add Team Members" : "Transfer Deal")}
+            </span>
+            {subtitle && (
+              <span className="text-xs text-slate-400 font-normal truncate">{subtitle}</span>
+            )}
+          </div>
+        </div>
+      }
+    >
+      {/* Search Bar */}
         <div className="p-3 border-b border-[#3A3B3C] bg-[#252728] shrink-0">
           <div className="relative flex items-center">
             <Search className="w-4 h-4 absolute left-3 text-slate-400 pointer-events-none" />
@@ -504,8 +474,6 @@ export function MemberSelectDrawer({
             )}
           </button>
         </div>
-      </div>
-    </div>
-  </>
-);
+    </SlideOverPanel>
+  );
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import {
   Trophy,
   X,
@@ -84,7 +85,6 @@ export function LeaderboardDrawer({
   selectedYear,
   onChangePeriod,
 }: LeaderboardDrawerProps) {
-  const drawerRef = useRef<HTMLDivElement>(null);
   const [isDeptDropdownOpen, setIsDeptDropdownOpen] = useState(false);
   const [isPeriodModalOpen, setIsPeriodModalOpen] = useState(false);
   const deptDropdownRef = useRef<HTMLDivElement>(null);
@@ -114,38 +114,9 @@ export function LeaderboardDrawer({
     setSubDrawerStack((prev) => (prev.length > 0 ? prev.slice(0, -1) : prev));
   };
 
-  useEffect(() => {
-    if (!isOpen) {
-      setSubDrawerStack([]);
-    }
-  }, [isOpen]);
-
-  // Close on Escape or click outside (only when no sub-drawer is open)
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleClickOutside = (e: MouseEvent) => {
-      if (hasActiveSubDrawer || isPeriodModalOpen) {
-        return;
-      }
-      if (drawerRef.current && !drawerRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !hasActiveSubDrawer && !isPeriodModalOpen) {
-        onClose();
-      }
-    };
-
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isOpen, onClose, hasActiveSubDrawer, isPeriodModalOpen]);
+  if (!isOpen && subDrawerStack.length > 0) {
+    setSubDrawerStack([]);
+  }
 
   // Close department dropdown on outside click
   useEffect(() => {
@@ -216,28 +187,22 @@ export function LeaderboardDrawer({
     }
   };
 
+  const canDismissMain = !hasActiveSubDrawer && !isPeriodModalOpen;
+
   return (
     <>
-      {/* Backdrop */}
-      <div
-        className={`fixed inset-0 bg-black/50 backdrop-blur-xs z-[100] transition-opacity duration-300 ${
-          isOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-        }`}
-        onClick={onClose}
-      />
-
-      {/* Floating Right Side Drawer (Flat UI - zero shadows) */}
-      <div
-        className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[500px] md:max-w-[calc(100vw-32px)] z-[101] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${
-          isOpen
-            ? "opacity-100 translate-y-0 md:translate-x-0 scale-100"
-            : "opacity-0 translate-y-4 md:translate-x-8 scale-[0.97] pointer-events-none"
-        }`}
+      <SlideOverPanel
+        isOpen={isOpen}
+        onClose={() => {
+          if (canDismissMain) onClose();
+        }}
+        size="compact"
+        hideHeader
+        noBodyPadding
+        closeOnBackdropClick={canDismissMain}
+        closeOnEscape={canDismissMain}
+        ariaLabel="Leaderboard"
       >
-        <div
-          ref={drawerRef}
-          className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden"
-        >
           {/* Header */}
           <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#1C1C1D] shrink-0 bg-[#252728] relative">
             {isLoading && data && (
@@ -603,86 +568,95 @@ export function LeaderboardDrawer({
               </>
             )}
           </div>
-        </div>
-      </div>
+      </SlideOverPanel>
 
-      {/* Active Sub-Window (Only top of stack renders; "Back" returns to previous view) */}
-      {activeSubDrawer?.kind === "breakdown" && (
-        <ScoreBreakdownModal
-          item={activeSubDrawer.item}
-          onClose={popSubDrawer}
-          onSelectCategory={(categoryId, target) =>
-            handleOpenCategoryDetail(categoryId, target)
-          }
-          onOpenAnalyse={
-            canUserInspectAnalyseTarget(activeSubDrawer.item, canAnalyseAll)
-              ? (target) =>
-                  pushSubDrawer({
-                    kind: "analyse",
-                    mode: "individual",
-                    userId: target.userId,
-                  })
-              : undefined
-          }
-        />
-      )}
+      {/* Active Sub-Window (Stay mounted so SlideOverPanel plays Airbnb exit animation cleanly) */}
+      <ScoreBreakdownModal
+        item={activeSubDrawer?.kind === "breakdown" ? activeSubDrawer.item : null}
+        onClose={popSubDrawer}
+        onSelectCategory={(categoryId, target) =>
+          handleOpenCategoryDetail(categoryId, target)
+        }
+        onOpenAnalyse={
+          activeSubDrawer?.kind === "breakdown" &&
+          canUserInspectAnalyseTarget(activeSubDrawer.item, canAnalyseAll)
+            ? (target) =>
+                pushSubDrawer({
+                  kind: "analyse",
+                  mode: "individual",
+                  userId: target.userId,
+                })
+            : undefined
+        }
+      />
 
-      {activeSubDrawer?.kind === "health" && (
-        <DailyCardHealthDrawer
-          item={activeSubDrawer.item}
-          period={{ month: activeMonth, year: activeYear }}
-          onClose={popSubDrawer}
-          onOpenAnalyse={
-            canUserInspectAnalyseTarget(activeSubDrawer.item, canAnalyseAll)
-              ? (target) =>
-                  pushSubDrawer({
-                    kind: "analyse",
-                    mode: "individual",
-                    userId: target.userId,
-                  })
-              : undefined
-          }
-        />
-      )}
+      <DailyCardHealthDrawer
+        item={activeSubDrawer?.kind === "health" ? activeSubDrawer.item : null}
+        period={{ month: activeMonth, year: activeYear }}
+        onClose={popSubDrawer}
+        onOpenAnalyse={
+          activeSubDrawer?.kind === "health" &&
+          canUserInspectAnalyseTarget(activeSubDrawer.item, canAnalyseAll)
+            ? (target) =>
+                pushSubDrawer({
+                  kind: "analyse",
+                  mode: "individual",
+                  userId: target.userId,
+                })
+            : undefined
+        }
+      />
 
-      {activeSubDrawer?.kind === "discipline" && (
-        <DailyLtcDrawer
-          item={activeSubDrawer.item}
-          period={{ month: activeMonth, year: activeYear }}
-          initialTab={activeSubDrawer.initialTab}
-          onClose={popSubDrawer}
-          onOpenAnalyse={
-            canUserInspectAnalyseTarget(activeSubDrawer.item, canAnalyseAll)
-              ? (target) =>
-                  pushSubDrawer({
-                    kind: "analyse",
-                    mode: "individual",
-                    userId: target.userId,
-                  })
-              : undefined
-          }
-        />
-      )}
+      <DailyLtcDrawer
+        item={activeSubDrawer?.kind === "discipline" ? activeSubDrawer.item : null}
+        period={{ month: activeMonth, year: activeYear }}
+        initialTab={
+          activeSubDrawer?.kind === "discipline"
+            ? activeSubDrawer.initialTab
+            : undefined
+        }
+        onClose={popSubDrawer}
+        onOpenAnalyse={
+          activeSubDrawer?.kind === "discipline" &&
+          canUserInspectAnalyseTarget(activeSubDrawer.item, canAnalyseAll)
+            ? (target) =>
+                pushSubDrawer({
+                  kind: "analyse",
+                  mode: "individual",
+                  userId: target.userId,
+                })
+            : undefined
+        }
+      />
 
-      {(activeSubDrawer?.kind === "velocity" ||
-        activeSubDrawer?.kind === "outcome") && (
-        <CategoryDetailDrawer
-          item={activeSubDrawer.item}
-          mode={activeSubDrawer.kind}
-          period={{ month: activeMonth, year: activeYear }}
-          onClose={popSubDrawer}
-          onOpenAnalyse={
-            canUserInspectAnalyseTarget(activeSubDrawer.item, canAnalyseAll)
-              ? (target) =>
-                  pushSubDrawer({
-                    kind: "analyse",
-                    mode: "individual",
-                    userId: target.userId,
-                  })
-              : undefined
-          }
-        />
-      )}
+      <CategoryDetailDrawer
+        item={
+          activeSubDrawer?.kind === "velocity" ||
+          activeSubDrawer?.kind === "outcome"
+            ? activeSubDrawer.item
+            : null
+        }
+        mode={
+          activeSubDrawer?.kind === "velocity" ||
+          activeSubDrawer?.kind === "outcome"
+            ? activeSubDrawer.kind
+            : null
+        }
+        period={{ month: activeMonth, year: activeYear }}
+        onClose={popSubDrawer}
+        onOpenAnalyse={
+          (activeSubDrawer?.kind === "velocity" ||
+            activeSubDrawer?.kind === "outcome") &&
+          canUserInspectAnalyseTarget(activeSubDrawer.item, canAnalyseAll)
+            ? (target) =>
+                pushSubDrawer({
+                  kind: "analyse",
+                  mode: "individual",
+                  userId: target.userId,
+                })
+            : undefined
+        }
+      />
 
       <LeaderboardAnalyseModal
         isOpen={activeSubDrawer?.kind === "analyse"}

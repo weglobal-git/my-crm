@@ -80,7 +80,7 @@ export function ProductAiQuickQuoteDrawer({
     <SlideOverPanel
       isOpen={isOpen}
       onClose={onClose}
-      widthClass="w-[650px]"
+      size="default"
       title={
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="w-7 h-7 rounded-lg bg-[#242D16] border border-[#688523] flex items-center justify-center text-[#C7F33C] shrink-0">

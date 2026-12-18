@@ -79,7 +79,7 @@ Do not add prose rules for checks that can be enforced automatically. Follow `.a
 | Rule / Boundary | Tier-2 Enforcer |
 | --- | --- |
 | TypeScript strict compile across repo | `npm run typecheck` |
-| God-file ceilings (`>= 1000L`), `<= 600L` new `src/` file cap, `0` `console.log` & `useEffect` ratchets, Gemini model allowlist, **canonical overlays (`@/components/ui/overlays`) + repo-wide zero shadows + no dead `animate-in`**, `/plan` UI & core rules, no `revalidatePath('/pipeline')`, Manual-Only AI mode | `npm run verify:guards` + `npm run test:guards` |
+| God-file ceilings (`>= 1000L`), `<= 600L` new `src/` file cap, `0` `console.log` & `useEffect` ratchets, Gemini model allowlist, **canonical overlays (`@/components/ui/overlays`, 0 raw shells) + 2-size Drawer (`480/640`) & Modal (`480/960` + 5 allowlisted `workspace 1400`) + repo-wide zero shadows + no dead `animate-in`**, `/plan` UI & core rules, no `revalidatePath('/pipeline')`, Manual-Only AI mode | `npm run verify:guards` + `npm run test:guards` |
 | Dead files, unused exports & unused dependencies | `npm run check:dead-code` (`knip`) |
 | `/plan` ESLint architectural & hygiene rules | `npm run lint:plan` |
 | Rung-3 live app & API auth smoke harness | `npm run verify:smoke` |

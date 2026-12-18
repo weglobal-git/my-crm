@@ -10,7 +10,8 @@ import {
   Layers,
 } from "lucide-react";
 import type { LeaderboardItem } from "@/lib/dashboard/leaderboard-types";
-import { useEffect, useRef } from "react";
+import { useState } from "react";
+import { SlideOverPanel } from "@/components/ui/overlays";
 
 export type DrilldownCategoryId =
   | "card_health"
@@ -36,25 +37,19 @@ export function ScoreBreakdownModal({
   onOpenAnalyse,
   onSelectCategory,
 }: ScoreBreakdownModalProps) {
-  const drawerRef = useRef<HTMLDivElement>(null);
+  const [cachedItem, setCachedItem] = useState<LeaderboardItem | null>(
+    item?.breakdown ? item : null
+  );
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    if (item) {
-      document.body.style.overflow = "hidden";
-      window.addEventListener("keydown", handleKeyDown);
-    }
-    return () => {
-      document.body.style.overflow = "auto";
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [item, onClose]);
+  const isOpen = Boolean(item?.breakdown);
+  if (item?.breakdown && cachedItem !== item) {
+    setCachedItem(item);
+  }
 
-  if (!item || !item.breakdown) return null;
+  const activeItem = item?.breakdown ? item : cachedItem;
+  if (!activeItem || !activeItem.breakdown) return null;
 
-  const b = item.breakdown;
+  const b = activeItem.breakdown;
   const disciplineXp = b.disciplineTotalXp ?? b.cleanBonusXp + (b.ltcXp ?? 0);
   const velocityXp = b.velocityXp ?? b.quotationXp ?? 0;
   const outcomeXp = b.outcomeXp ?? b.dealsWonXp ?? 0;
@@ -65,76 +60,72 @@ export function ScoreBreakdownModal({
   const isClickable = Boolean(onSelectCategory);
 
   return (
-    <>
-      {/* Dark Overlay over parent LeaderboardDrawer (z-[101]) */}
-      <div
-        className="fixed inset-0 bg-black/70 backdrop-blur-xs z-[110] transition-opacity duration-200"
-        onClick={onClose}
-      />
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={onClose}
+      size="compact"
+      layer="subDrawer"
+      hideHeader
+      noBodyPadding
+      ariaLabel="Score Breakdown"
+    >
+      {/* Header with Back Navigation */}
+      <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#3A3B3C] border border-[#4E4F50] text-slate-200 hover:bg-[#C7F33C] hover:text-black hover:border-[#C7F33C] text-xs font-bold transition-colors cursor-pointer shrink-0"
+            title="Back to previous view"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back</span>
+          </button>
 
-      {/* Floating Right Side Drawer (Flat UI - zero shadows) */}
-      <div className="fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[500px] md:max-w-[calc(100vw-32px)] z-[111] flex transition-all duration-200 ease-out">
-        <div
-          ref={drawerRef}
-          className="w-full bg-[#252728] border-0 md:border border-[#4E4F50] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden"
-        >
-          {/* Header with Back Navigation */}
-          <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <button
-                type="button"
-                onClick={onClose}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#3A3B3C] border border-[#4E4F50] text-slate-200 hover:bg-[#C7F33C] hover:text-black hover:border-[#C7F33C] text-xs font-bold transition-colors cursor-pointer shrink-0"
-                title="Back to previous view"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back</span>
-              </button>
-
-              <div className="w-9 h-9 rounded-full bg-[#3A3B3C] border border-[#4E4F50] overflow-hidden flex items-center justify-center shrink-0">
-                {item.image ? (
-                  <img
-                    src={item.image}
-                    alt={item.name}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <span className="text-xs font-black text-slate-200">
-                    {item.name.slice(0, 2).toUpperCase()}
-                  </span>
-                )}
-              </div>
-
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <h2 className="text-sm sm:text-base font-bold text-slate-100 truncate">
-                    {item.name}
-                  </h2>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#C7F33C] text-black shrink-0">
-                    #{item.rank}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-400 truncate">
-                  Unified Portfolio Breakdown (Max 100 XP)
-                </p>
-              </div>
-            </div>
-
-            {onOpenAnalyse && (
-              <button
-                type="button"
-                onClick={() => onOpenAnalyse(item)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#C7F33C]/15 border border-[#C7F33C]/40 text-[#C7F33C] hover:bg-[#C7F33C] hover:text-black text-[11px] font-bold transition-all cursor-pointer shrink-0"
-                title="Explain score calculation in Thai"
-              >
-                <Sparkles className="w-3 h-3" />
-                <span>Analyse</span>
-              </button>
+          <div className="w-9 h-9 rounded-full bg-[#3A3B3C] border border-[#4E4F50] overflow-hidden flex items-center justify-center shrink-0">
+            {activeItem.image ? (
+              <img
+                src={activeItem.image}
+                alt={activeItem.name}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <span className="text-xs font-black text-slate-200">
+                {activeItem.name.slice(0, 2).toUpperCase()}
+              </span>
             )}
           </div>
 
-          {/* Scrollable Content Body */}
-          <div className="flex-1 overflow-y-auto custom-scrollbar p-4 sm:p-5 space-y-3 text-xs">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-sm sm:text-base font-bold text-slate-100 truncate">
+                {activeItem.name}
+              </h2>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#C7F33C] text-black shrink-0">
+                #{activeItem.rank}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400 truncate">
+              Unified Portfolio Breakdown (Max 100 XP)
+            </p>
+          </div>
+        </div>
+
+        {onOpenAnalyse && (
+          <button
+            type="button"
+            onClick={() => onOpenAnalyse(activeItem)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#C7F33C]/15 border border-[#C7F33C]/40 text-[#C7F33C] hover:bg-[#C7F33C] hover:text-black text-[11px] font-bold transition-all cursor-pointer shrink-0"
+            title="Explain score calculation in Thai"
+          >
+            <Sparkles className="w-3 h-3" />
+            <span>Analyse</span>
+          </button>
+        )}
+      </div>
+
+      {/* Scrollable Content Body */}
+      <div className="flex-1 overflow-y-auto custom-scrollbar p-4 sm:p-5 space-y-3 text-xs">
             {/* Total Highlight */}
             <div className="p-4 rounded-2xl bg-[#1C1C1D] border border-[#C7F33C]/45 flex items-center justify-between">
               <div>
@@ -159,7 +150,7 @@ export function ScoreBreakdownModal({
 
             {/* 1. Card Health (Max 30 XP) */}
             <div
-              onClick={() => onSelectCategory?.("card_health", item)}
+              onClick={() => onSelectCategory?.("card_health", activeItem)}
               className={`flex items-center justify-between p-3.5 rounded-2xl bg-[#1C1C1D] border border-[#3A3B3C] hover:bg-[#3A3B3C]/65 hover:border-[#C7F33C]/50 transition-colors ${
                 isClickable ? "cursor-pointer group" : ""
               }`}
@@ -193,7 +184,7 @@ export function ScoreBreakdownModal({
 
             {/* 2. Discipline & LTC Care (Max 20 XP) */}
             <div
-              onClick={() => onSelectCategory?.("clean_ltc", item)}
+              onClick={() => onSelectCategory?.("clean_ltc", activeItem)}
               className={`flex items-center justify-between p-3.5 rounded-2xl bg-[#1C1C1D] border border-[#3A3B3C] hover:bg-[#3A3B3C]/65 hover:border-emerald-400/50 transition-colors ${
                 isClickable ? "cursor-pointer group" : ""
               }`}
@@ -227,7 +218,7 @@ export function ScoreBreakdownModal({
 
             {/* 3. Velocity & Teamwork (Max 25 XP) */}
             <div
-              onClick={() => onSelectCategory?.("velocity", item)}
+              onClick={() => onSelectCategory?.("velocity", activeItem)}
               className={`flex items-center justify-between p-3.5 rounded-2xl bg-[#1C1C1D] border border-[#3A3B3C] hover:bg-[#3A3B3C]/65 hover:border-amber-400/50 transition-colors ${
                 isClickable ? "cursor-pointer group" : ""
               }`}
@@ -258,7 +249,7 @@ export function ScoreBreakdownModal({
 
             {/* 4. Portfolio Outcome (Max 25 XP) */}
             <div
-              onClick={() => onSelectCategory?.("outcome", item)}
+              onClick={() => onSelectCategory?.("outcome", activeItem)}
               className={`flex items-center justify-between p-3.5 rounded-2xl bg-[#1C1C1D] border border-[#3A3B3C] hover:bg-[#3A3B3C]/65 hover:border-sky-400/50 transition-colors ${
                 isClickable ? "cursor-pointer group" : ""
               }`}
@@ -291,9 +282,7 @@ export function ScoreBreakdownModal({
                 )}
               </div>
             </div>
-          </div>
-        </div>
       </div>
-    </>
+    </SlideOverPanel>
   );
 }

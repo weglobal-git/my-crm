@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState } from "react";
 import dynamic from "next/dynamic";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import { 
-  X, 
   Trophy, 
   XCircle, 
   Briefcase, 
@@ -61,7 +61,6 @@ export function DealActionsDrawer({
   onDealDeleted,
 }: DealActionsDrawerProps) {
   const { toast } = useDialog();
-  const drawerRef = useRef<HTMLDivElement>(null);
 
   const isSalesDeal = deal.type === "SALES_DEAL";
 
@@ -103,34 +102,6 @@ export function DealActionsDrawer({
       setConfirmDeleteChecked(false);
     }
   }
-
-  // Click outside and Escape key handling
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleClickOutside = (e: MouseEvent) => {
-      if (isSubmittingClose || isConverting || isDeleting) return;
-      const targetEl = e.target as HTMLElement | null;
-      // Do not dismiss drawer when selecting an option inside a portaled FlatSelect listbox
-      if (targetEl?.closest('[role="listbox"]')) return;
-      if (drawerRef.current && !drawerRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isSubmittingClose && !isConverting && !isDeleting) {
-        onClose();
-      }
-    };
-
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isOpen, isSubmittingClose, isConverting, isDeleting, onClose]);
 
   // Validation for Won
   const hasValue = deal.value !== null && deal.value !== undefined && Number(deal.value) > 0;
@@ -329,68 +300,50 @@ export function DealActionsDrawer({
   const hasAnyActions = hasAiSection || hasDealActions;
   const showTabBar = hasDealActions && hasAiSection;
 
+  const isBusy = isSubmittingClose || isConverting || isDeleting;
+
   return (
-    <>
-      {/* Backdrop */}
-      <div 
-        className={`fixed inset-0 bg-black/50 backdrop-blur-sm z-[120] transition-opacity duration-300 ${
-          isOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-        }`} 
-        onClick={() => {
-          if (!isSubmittingClose && !isConverting && !isDeleting) {
-            onClose();
-          }
-        }}
-      />
-
-      {/* Floating Card Drawer */}
-      <div className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[450px] md:max-w-[calc(100vw-32px)] z-[121] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${
-        isOpen ? "opacity-100 translate-y-0 md:translate-x-0 scale-100" : "opacity-0 translate-y-4 md:translate-x-8 scale-[0.97] pointer-events-none"
-      }`}>
-        <div 
-          ref={drawerRef} 
-          className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden"
-        >
-          {/* Header */}
-          <div className="flex items-center justify-between p-5 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-full bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
-                <SlidersHorizontal className="w-4 h-4 text-slate-300" />
-              </div>
-              <div className="flex flex-col min-w-0">
-                <h2 className="text-base font-bold text-slate-100 truncate">
-                  Card Actions
-                </h2>
-                <p className="text-xs text-slate-400 truncate">
-                  {deal.topic}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isSubmittingClose || isConverting || isDeleting}
-              className="p-2 hover:bg-[#3A3B3C] rounded-full transition-colors text-slate-400 hover:text-slate-200 shrink-0 cursor-pointer"
-              aria-label="Close card actions"
-            >
-              <X className="w-5 h-5" />
-            </button>
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={() => {
+        if (!isBusy) onClose();
+      }}
+      size="compact"
+      layer="subDrawer"
+      noBodyPadding
+      closeOnBackdropClick={!isBusy}
+      closeOnEscape={!isBusy}
+      ariaLabel="Card Actions"
+      title={
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-8 h-8 rounded-full bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
+            <SlidersHorizontal className="w-4 h-4 text-slate-300" />
           </div>
-
-          {/* Standard SubBar Tabs */}
-          {showTabBar && (
-            <EditDealSubBar
-              tabs={[
-                { id: "deal", label: "Deal Actions" },
-                { id: "ai", label: "AI Playbook" },
-              ]}
-              activeTab={activeTab}
-              onTabChange={(id) => setActiveTab(id as "deal" | "ai")}
-            />
-          )}
-
-          {/* Scrollable Body */}
-          <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-5 sm:p-6 space-y-6">
+          <div className="flex flex-col min-w-0">
+            <span className="text-base font-bold text-slate-100 truncate">
+              Card Actions
+            </span>
+            <span className="text-xs text-slate-400 font-normal truncate">
+              {deal.topic}
+            </span>
+          </div>
+        </div>
+      }
+      subBar={
+        showTabBar ? (
+          <EditDealSubBar
+            tabs={[
+              { id: "deal", label: "Deal Actions" },
+              { id: "ai", label: "AI Playbook" },
+            ]}
+            activeTab={activeTab}
+            onTabChange={(id) => setActiveTab(id as "deal" | "ai")}
+          />
+        ) : undefined
+      }
+    >
+      {/* Scrollable Body */}
+      <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-5 sm:p-6 space-y-6">
             {!hasAnyActions ? (
               <div className="py-12 text-center text-xs text-slate-500">
                 No actions available for your current permission role.
@@ -446,7 +399,7 @@ export function DealActionsDrawer({
 
                         {/* Mode WON Details */}
                     {closeMode === "WON" && (
-                      <div className="bg-[#1E1F20] border border-[#3A3B3C] rounded-xl p-4 space-y-4 animate-in fade-in duration-150">
+                      <div className="bg-[#1E1F20] border border-[#3A3B3C] rounded-xl p-4 space-y-4">
                         {isSalesDeal ? (
                           <>
                             {/* Validation Status Banner */}
@@ -510,7 +463,7 @@ export function DealActionsDrawer({
 
                     {/* Mode LOST Details */}
                     {closeMode === "LOST" && (
-                      <div className="bg-[#1E1F20] border border-[#3A3B3C] rounded-xl p-4 space-y-4 animate-in fade-in duration-150">
+                      <div className="bg-[#1E1F20] border border-[#3A3B3C] rounded-xl p-4 space-y-4">
                         <div>
                           <label className="block text-[11px] font-medium text-slate-400 mb-1.5">
                             Reason for losing this deal <span className="text-rose-400">*</span>
@@ -687,9 +640,7 @@ export function DealActionsDrawer({
                 )}
               </>
             )}
-          </div>
-        </div>
       </div>
-    </>
+    </SlideOverPanel>
   );
 }

@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { createPortal } from "react-dom";
 import { QuoteStatus } from "@prisma/client";
+import { ModalShell } from "@/components/ui/overlays";
 import {
   Check,
   CopyPlus,
@@ -280,12 +280,18 @@ export function QuotationPreviewModal({
     URL.revokeObjectURL(url);
   };
 
-  if (typeof document === "undefined") return null;
-
-  return createPortal(
-    <div
-      id="quotation-preview-overlay"
-      className="fixed inset-0 z-[210] flex items-center justify-center bg-black/80 p-3 sm:p-6 overflow-y-auto"
+  return (
+    <ModalShell
+      isOpen={true}
+      onClose={onClose}
+      size="default"
+      layer="modal"
+      hideHeader
+      noBodyPadding
+      printable
+      overlayId="quotation-preview-overlay"
+      surfaceClassName="h-[94vh]"
+      ariaLabel="Quotation Preview"
     >
       <style
         dangerouslySetInnerHTML={{
@@ -382,7 +388,7 @@ export function QuotationPreviewModal({
 
       <div
         id="quotation-preview-card"
-        className="w-full max-w-5xl h-[94vh] bg-[#252728] border border-[#4E4F50] rounded-2xl flex flex-col overflow-hidden my-auto"
+        className="flex-1 min-h-0 flex flex-col overflow-hidden"
       >
         {/* Top Action Bar (Hidden in Print) */}
         <div className="px-4 py-3 bg-[#1E1F21] border-b border-[#3A3B3C] flex flex-col gap-2 shrink-0 print-hidden">
@@ -565,7 +571,6 @@ export function QuotationPreviewModal({
           <QuotationFormalDocument data={formalData} editable={false} />
         </div>
       </div>
-    </div>,
-    document.body
+    </ModalShell>
   );
 }

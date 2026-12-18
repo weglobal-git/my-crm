@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { Bell, X, Check, X as XIcon, Loader2, AlertCircle, RefreshCw, CalendarDays, Mail } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Bell, Check, X as XIcon, Loader2, AlertCircle, RefreshCw, CalendarDays, Mail } from "lucide-react";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import Link from "next/link";
 import type { NotificationItem } from "@/lib/actions/notification";
 
@@ -27,7 +28,6 @@ export function NotificationDrawer({
   onDismiss,
 }: NotificationDrawerProps) {
 
-  const drawerRef = useRef<HTMLDivElement>(null);
   const [respondingId, setRespondingId] = useState<string | null>(null);
   const [respondingAction, setRespondingAction] = useState<"accept" | "reject" | null>(null);
 
@@ -57,31 +57,6 @@ export function NotificationDrawer({
     return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
   };
 
-  // Close on Escape or click outside
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleClickOutside = (e: MouseEvent) => {
-      if (respondingId) return;
-      if (drawerRef.current && !drawerRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !respondingId) {
-        onClose();
-      }
-    };
-
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isOpen, onClose, respondingId]);
-
   const handleAction = async (id: string, accept: boolean) => {
     if (!onRespond) return;
     setRespondingId(id);
@@ -105,57 +80,32 @@ export function NotificationDrawer({
   };
 
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        className={`fixed inset-0 bg-black/40 backdrop-blur-sm z-[100] transition-opacity duration-300 ${
-          isOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-        }`}
-        onClick={() => {
-          if (!respondingId) onClose();
-        }}
-      />
-
-      {/* Floating Drawer Card */}
-      <div
-        className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[450px] md:max-w-[calc(100vw-32px)] z-[101] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${
-          isOpen
-            ? "opacity-100 translate-y-0 md:translate-x-0 scale-100"
-            : "opacity-0 translate-y-4 md:translate-x-8 scale-[0.97] pointer-events-none"
-        }`}
-      >
-        <div
-          ref={drawerRef}
-          className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden"
-        >
-          {/* Header */}
-          <div className="flex items-center justify-between px-5 py-4 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
-            <div className="flex items-center gap-2.5">
-              <Bell className="w-4 h-4 text-[#C7F33C] shrink-0" />
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-semibold text-slate-100">
-                  Notifications
-                </h2>
-                {notifications.length > 0 && (
-                  <span className="text-xs font-medium text-slate-400">
-                    {notifications.length} new
-                  </span>
-                )}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={Boolean(respondingId)}
-              className="p-2 hover:bg-[#3A3B3C] rounded-full transition-colors text-slate-400 hover:text-slate-200 cursor-pointer disabled:opacity-50"
-              aria-label="Close notifications"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-
-          {/* Scrollable Notifications Body */}
-          <div className="flex-1 overflow-y-auto custom-scrollbar px-3">
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={() => {
+        if (!respondingId) onClose();
+      }}
+      size="compact"
+      noBodyPadding
+      closeOnBackdropClick={!respondingId}
+      closeOnEscape={!respondingId}
+      ariaLabel="Notifications"
+      title={
+        <div className="flex items-center gap-2.5">
+          <Bell className="w-4 h-4 text-[#C7F33C] shrink-0" />
+          <span className="text-base font-semibold text-slate-100">
+            Notifications
+          </span>
+          {notifications.length > 0 && (
+            <span className="text-xs font-medium text-slate-400">
+              {notifications.length} new
+            </span>
+          )}
+        </div>
+      }
+    >
+      {/* Scrollable Notifications Body */}
+      <div className="flex-1 overflow-y-auto custom-scrollbar px-3">
             {error && (
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-2.5 text-xs text-amber-300">
                 <div className="flex items-center gap-2 min-w-0">
@@ -368,9 +318,7 @@ export function NotificationDrawer({
                 );
               })
             )}
-          </div>
-        </div>
       </div>
-    </>
+    </SlideOverPanel>
   );
 }

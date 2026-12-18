@@ -143,7 +143,7 @@ function SortableTaxonomyItem({
       ref={setNodeRef}
       style={style}
       className={`flex items-center justify-between py-2 gap-2 transition-colors ${
-        isDragging ? "bg-[#252728] shadow-lg rounded-xl ring-1 ring-[#C7F33C]/50 px-2" : ""
+        isDragging ? "bg-[#252728] rounded-xl ring-1 ring-[#C7F33C]/50 px-2" : ""
       } ${isDefault ? "bg-[#C7F33C]/5 rounded-xl px-1.5" : ""}`}
     >
       {/* Drag Handle + Arrow Buttons */}
@@ -234,7 +234,7 @@ function SortableTaxonomyItem({
             onClick={onToggleDefault}
             className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
               isDefault
-                ? "text-[#C7F33C] bg-[#C7F33C]/15 border border-[#C7F33C]/30 hover:bg-[#C7F33C]/25 shadow-xs"
+                ? "text-[#C7F33C] bg-[#C7F33C]/15 border border-[#C7F33C]/30 hover:bg-[#C7F33C]/25"
                 : "text-slate-500 hover:text-slate-300 hover:bg-[#252728]"
             }`}
             title={
@@ -740,7 +740,7 @@ export function ManageTaxonomyPanel({
       tabs={TABS}
       activeTab={activeTab}
       onTabChange={setActiveTab}
-      widthClass="w-[600px]"
+      size="default"
     >
       {isLoading && activeTab !== "standard-cost" ? (
         <div className="flex items-center justify-center h-64">

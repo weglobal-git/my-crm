@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useMemo, useEffect, useRef } from "react";
+import React, { useState, useMemo } from "react";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import {
   X,
   SlidersHorizontal,
@@ -707,93 +708,31 @@ export function AccountFiltersDrawer({
   onClose,
   ...contentProps
 }: AccountFiltersDrawerProps) {
-  const drawerRef = useRef<HTMLDivElement>(null);
-  const [hasOpened, setHasOpened] = useState(isOpen);
-
-  if (isOpen && !hasOpened) {
-    setHasOpened(true);
-  }
-
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleClickOutside = (e: MouseEvent) => {
-      if (drawerRef.current && !drawerRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isOpen, onClose]);
-
-  if (!hasOpened && !isOpen) {
-    return null;
-  }
-
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        className={`fixed inset-0 bg-black/40 backdrop-blur-sm z-[100] transition-opacity duration-300 ${
-          isOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-        }`}
-        onClick={onClose}
-      />
-
-      {/* Floating Drawer Card (matches PipelineFiltersDrawer style) */}
-      <div
-        className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[450px] md:max-w-[calc(100vw-32px)] z-[101] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${
-          isOpen
-            ? "opacity-100 translate-y-0 md:translate-x-0 scale-100"
-            : "opacity-0 translate-y-4 md:translate-x-8 scale-[0.97] pointer-events-none"
-        }`}
-      >
-        <div
-          ref={drawerRef}
-          className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden"
-        >
-          {/* Header */}
-          <div className="flex items-center justify-between p-5 sm:p-6 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-full bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
-                <SlidersHorizontal className="w-4 h-4 text-[#C7F33C]" />
-              </div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-xl font-bold text-slate-100">Manage & Filters</h2>
-                {contentProps.activeFilterCount > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-[#262F16] text-[#B8E62C] border border-[#4D631B] text-[11px] font-bold">
-                    {contentProps.activeFilterCount} Active
-                  </span>
-                )}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-2 hover:bg-[#3A3B3C] rounded-full transition-colors text-slate-400 hover:text-slate-200 cursor-pointer"
-              aria-label="Close filters"
-            >
-              <X className="w-5 h-5" />
-            </button>
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={onClose}
+      size="compact"
+      ariaLabel="Manage and Filters"
+      title={
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-full bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
+            <SlidersHorizontal className="w-4 h-4 text-[#C7F33C]" />
           </div>
-
-          {/* Scrollable Filters Body */}
-          <div className="flex-1 overflow-y-auto hide-scrollbar p-6">
-            <AccountFilterContent {...contentProps} onClose={onClose} />
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-base font-bold text-slate-100 truncate">
+              Manage &amp; Filters
+            </span>
+            {contentProps.activeFilterCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-[#262F16] text-[#B8E62C] border border-[#4D631B] text-[11px] font-bold shrink-0">
+                {contentProps.activeFilterCount} Active
+              </span>
+            )}
           </div>
         </div>
-      </div>
-    </>
+      }
+    >
+      <AccountFilterContent {...contentProps} onClose={onClose} />
+    </SlideOverPanel>
   );
 }

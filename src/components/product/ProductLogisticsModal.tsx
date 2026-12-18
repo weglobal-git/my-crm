@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useMemo, useEffect, useRef } from "react";
+import { ModalShell } from "@/components/ui/overlays";
 import {
   ProductListItemDTO,
   ProductOverviewDTO,
@@ -458,20 +459,6 @@ export function ProductLogisticsModal({
 }: ProductLogisticsModalProps) {
   // Sidebar tab state: "controls" vs "settings"
   const [sidebarTab, setSidebarTab] = useState<"controls" | "settings">("controls");
-
-  // Handle Escape key to close modal
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [isOpen, onClose]);
 
   // Custom Container Specs State (editable in Settings tab, defaults to CONTAINER_SPECS)
   const [customContainerSpecs, setCustomContainerSpecs] = useState<Record<string, ContainerTypeSpec>>(() => ({
@@ -941,21 +928,21 @@ export function ProductLogisticsModal({
 
 
 
-  if (!isOpen) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-[200] bg-black/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 select-none animate-in fade-in duration-200"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
-      }}
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      size="workspace"
+      layer="modal"
+      hideHeader
+      noBodyPadding
+      printable
+      surfaceClassName="bg-[#1C1D1E] select-none"
+      ariaLabel="Container Loading Logistics Simulator"
     >
-      {/* Modal Container: Full-height sleek layout (matching Image 2 architecture) */}
       <div
         id="logistics-calculator-modal-card"
-        className="relative w-full max-w-6xl xl:max-w-7xl h-[94vh] bg-[#1C1D1E] border border-[#3E4042] rounded-2xl flex flex-col overflow-hidden my-auto shadow-2xl"
+        className="relative flex-1 min-h-0 flex flex-col overflow-hidden"
       >
         {/* Main Body (2-Column Layout: Left Controls Sidebar + Right Massive Simulation Canvas) */}
         <div className="flex-1 min-h-0 flex flex-row overflow-hidden">
@@ -972,7 +959,7 @@ export function ProductLogisticsModal({
                       onClick={() => setSidebarTab("controls")}
                       className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                         sidebarTab === "controls"
-                          ? "bg-[#282A2E] text-white shadow-xs border border-[#3A3D42]"
+                          ? "bg-[#282A2E] text-white border border-[#3A3D42]"
                           : "text-slate-400 hover:text-white"
                       }`}
                     >
@@ -987,7 +974,7 @@ export function ProductLogisticsModal({
                       }}
                       className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                         sidebarTab === "settings"
-                          ? "bg-[#282A2E] text-white shadow-xs border border-[#3A3D42]"
+                          ? "bg-[#282A2E] text-white border border-[#3A3D42]"
                           : "text-slate-400 hover:text-white"
                       }`}
                     >
@@ -1016,7 +1003,7 @@ export function ProductLogisticsModal({
                       <button
                         type="button"
                         onClick={handleCalculateBestFit}
-                        className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#C7F33C] via-[#B8F024] to-[#A3E635] hover:brightness-105 active:scale-[0.99] text-black font-bold text-xs flex items-center justify-between gap-2 shadow-md shadow-[#C7F33C]/10 border border-[#C7F33C]/40 transition-all cursor-pointer group"
+                        className="w-full py-2.5 px-3 rounded-xl bg-[#C7F33C] hover:bg-[#b0d635] text-black font-bold text-xs flex items-center justify-between gap-2 border border-[#C7F33C] transition-colors cursor-pointer group"
                         title="จัดเรียงลังสินค้าให้ได้จำนวนมากที่สุดเต็มตู้คอนเทนเนอร์ภายใต้ข้อกำหนด Max GW และ Max CBM (Best Fit Optimization)"
                       >
                         <div className="flex items-center gap-2">
@@ -1676,7 +1663,7 @@ export function ProductLogisticsModal({
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="py-2 px-4 rounded-xl bg-slate-100 hover:bg-white text-black text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-xs"
+                className="py-2 px-4 rounded-xl bg-slate-100 hover:bg-white text-black text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                 title="Print Container Loading Blueprint"
               >
                 <Printer className="w-3.5 h-3.5 text-black" />
@@ -1750,7 +1737,6 @@ export function ProductLogisticsModal({
                   <svg
                     viewBox="0 0 960 480"
                     className="w-full h-auto select-none"
-                    style={{ filter: "drop-shadow(0 6px 20px rgba(0,0,0,0.7))" }}
                   >
                     <defs>
                       <pattern id="modal-grid" width="20" height="20" patternUnits="userSpaceOnUse">
@@ -2831,7 +2817,6 @@ export function ProductLogisticsModal({
                   <svg
                     viewBox="0 0 960 480"
                     className="w-full h-auto select-none"
-                    style={{ filter: "drop-shadow(0 6px 20px rgba(0,0,0,0.7))" }}
                   >
                     <defs>
                       <pattern id="modal-grid-front" width="20" height="20" patternUnits="userSpaceOnUse">
@@ -3567,7 +3552,6 @@ export function ProductLogisticsModal({
                   <svg
                     viewBox="0 0 960 480"
                     className="w-full h-auto select-none"
-                    style={{ filter: "drop-shadow(0 6px 20px rgba(0,0,0,0.7))" }}
                   >
                     <defs>
                       <pattern id="modal-grid-top" width="20" height="20" patternUnits="userSpaceOnUse">
@@ -4127,7 +4111,6 @@ export function ProductLogisticsModal({
                   <svg
                     viewBox="0 0 960 480"
                     className="w-full h-auto select-none"
-                    style={{ filter: "drop-shadow(0 6px 20px rgba(0,0,0,0.7))" }}
                   >
                     <defs>
                       <pattern id="modal-grid-side" width="20" height="20" patternUnits="userSpaceOnUse">
@@ -4821,6 +4804,6 @@ export function ProductLogisticsModal({
         </main>
         </div>
       </div>
-    </div>
+    </ModalShell>
   );
 }

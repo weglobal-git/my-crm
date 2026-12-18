@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo } from "react";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import {
   X,
   Search,
@@ -57,7 +58,6 @@ export function StartProductionFlowDrawer({
   const [collapsedDepts, setCollapsedDepts] = useState<Record<string, boolean>>(
     {}
   );
-  const drawerRef = useRef<HTMLDivElement>(null);
 
   const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
   if (isOpen !== prevIsOpen) {
@@ -74,25 +74,6 @@ export function StartProductionFlowDrawer({
     fetchCrmUsersDirectory,
     { revalidateOnFocus: false, dedupingInterval: 120_000 }
   );
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (isSubmitting) return;
-      if (drawerRef.current && !drawerRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isSubmitting) onClose();
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isOpen, isSubmitting, onClose]);
 
   const existingSet = useMemo(
     () => new Set(existingTeamMemberIds),
@@ -285,55 +266,36 @@ export function StartProductionFlowDrawer({
   };
 
   return (
-    <>
-      <div
-        className={`fixed inset-0 bg-black/40 backdrop-blur-sm z-[120] transition-opacity duration-300 ${
-          isOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-        }`}
-        onClick={() => (isSubmitting ? null : onClose())}
-      />
-
-      <div
-        className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[450px] md:max-w-[calc(100vw-32px)] z-[121] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${
-          isOpen
-            ? "opacity-100 translate-y-0 md:translate-x-0 scale-100"
-            : "opacity-0 translate-y-4 md:translate-x-8 scale-[0.97] pointer-events-none"
-        }`}
-      >
-        <div
-          ref={drawerRef}
-          className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden"
-        >
-          {/* Header */}
-          <div className="flex items-center justify-between p-5 sm:p-6 border-b border-[#1C1C1D] shrink-0">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
-                <GitBranch className="w-4 h-4 text-[#C7F33C]" />
-              </div>
-              <div className="flex flex-col min-w-0">
-                <h2 className="text-base font-bold text-slate-100 truncate">
-                  {isRestart
-                    ? "Start New Production Flow"
-                    : "Start Production Flow"}
-                </h2>
-                <p className="text-xs text-slate-400 truncate">
-                  {dealTopic
-                    ? `Assign ≥ 1 Factory & ≥ 1 Warehouse member for "${dealTopic}"`
-                    : "Select at least 1 Factory and 1 Warehouse member to proceed."}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isSubmitting}
-              className="p-2 hover:bg-[#3A3B3C] rounded-full transition-colors text-slate-400 hover:text-slate-200 shrink-0 cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={() => {
+        if (!isSubmitting) onClose();
+      }}
+      size="compact"
+      layer="subDrawer"
+      noBodyPadding
+      closeOnBackdropClick={!isSubmitting}
+      closeOnEscape={!isSubmitting}
+      ariaLabel={isRestart ? "Start New Production Flow" : "Start Production Flow"}
+      title={
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
+            <GitBranch className="w-4 h-4 text-[#C7F33C]" />
           </div>
-
-          {/* Search & Requirement Status Strip */}
+          <div className="flex flex-col min-w-0">
+            <span className="text-base font-bold text-slate-100 truncate">
+              {isRestart ? "Start New Production Flow" : "Start Production Flow"}
+            </span>
+            <span className="text-xs text-slate-400 font-normal truncate">
+              {dealTopic
+                ? `Assign ≥ 1 Factory & ≥ 1 Warehouse member for "${dealTopic}"`
+                : "Select at least 1 Factory and 1 Warehouse member to proceed."}
+            </span>
+          </div>
+        </div>
+      }
+    >
+      {/* Search & Requirement Status Strip */}
           <div className="p-3 border-b border-[#3A3B3C] bg-[#252728] shrink-0 space-y-2.5">
             <div className="relative flex items-center">
               <Search className="w-4 h-4 absolute left-3 text-slate-400 pointer-events-none" />
@@ -455,8 +417,6 @@ export function StartProductionFlowDrawer({
               </button>
             </div>
           </div>
-        </div>
-      </div>
-    </>
+    </SlideOverPanel>
   );
 }

@@ -11,9 +11,9 @@ import {
   ExternalLink,
   Image as ImageIcon,
   Briefcase,
-  X,
   Cloud,
 } from "lucide-react";
+import { LightboxShell } from "@/components/ui/overlays";
 import { formatBytes, getOptimizedCloudinaryUrl } from "@/lib/utils";
 import { getAccountSharedMedia } from "@/lib/actions/contact";
 import { fetchDealSharedMediaGet } from "@/lib/pipeline-drawer-fetchers";
@@ -519,27 +519,13 @@ export function SharedMediaTab({
         )}
       </div>
 
-      {/* Built-in Lightbox Overlay for Image Preview */}
-      {lightboxUrl && (
-        <div
-          className="fixed inset-0 bg-black/90 z-[200] flex items-center justify-center p-4 animate-in fade-in duration-150"
-          onClick={() => setLightboxUrl(null)}
-        >
-          <button
-            type="button"
-            className="absolute top-6 right-6 p-2 rounded-full bg-[#1C1C1D]/80 text-white hover:bg-[#C7F33C] hover:text-black transition-colors cursor-pointer"
-            onClick={() => setLightboxUrl(null)}
-          >
-            <X className="w-6 h-6" />
-          </button>
-          <img
-            src={lightboxUrl}
-            className="max-w-full max-h-full object-contain rounded-xl border border-[#3A3B3C]"
-            onClick={(e) => e.stopPropagation()}
-            alt="Preview"
-          />
-        </div>
-      )}
+      {/* Canonical Lightbox Overlay for Image Preview */}
+      <LightboxShell
+        isOpen={Boolean(lightboxUrl)}
+        items={lightboxUrl ? [{ url: lightboxUrl, name: "Shared Media Preview" }] : []}
+        currentIndex={0}
+        onClose={() => setLightboxUrl(null)}
+      />
     </div>
   );
 }

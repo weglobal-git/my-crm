@@ -30,9 +30,9 @@ const IGNORE_DIRS = new Set([
 // All 55 existing non-test files >= 1,000 lines locked at current ceilings.
 // Lower a file's ceiling in the same commit whenever you extract a module out of it.
 export const GOD_FILE_LINE_CEILINGS = {
-  "src/components/product/ProductLogisticsModal.tsx": 4827,
-  "src/components/product/ProductOverviewReportModal.tsx": 4469,
-  "src/components/product/ProductCatalogPrintModal.tsx": 4181,
+  "src/components/product/ProductLogisticsModal.tsx": 4810,
+  "src/components/product/ProductOverviewReportModal.tsx": 4456,
+  "src/components/product/ProductCatalogPrintModal.tsx": 4180,
   "src/lib/actions/contact.ts": 2461,
   "scripts/export-agent-job.ts": 3209,
   "src/lib/actions/progress-flow.ts": 2817,
@@ -50,7 +50,7 @@ export const GOD_FILE_LINE_CEILINGS = {
   "src/components/pipeline/KanbanBoard.tsx": 1743,
   "src/lib/data/countries.ts": 1726,
   "src/lib/dashboard/leaderboard-data.ts": 1699,
-  "src/components/pipeline/EditDealPanel.tsx": 1675,
+  "src/components/pipeline/EditDealPanel.tsx": 1623,
   "src/lib/actions/opportunity.ts": 1674,
   "src/components/pipeline/DealProgressLinearPostpone.tsx": 1669,
   "src/lib/plan/core/gov-sync.ts": 1643,
@@ -61,21 +61,21 @@ export const GOD_FILE_LINE_CEILINGS = {
   "src/lib/plan/gmail-client.ts": 1546,
   "src/components/plan/CountryDetailDrawer.tsx": 1458,
   "src/components/product/ManageTaxonomyPanel.tsx": 1396,
-  "src/components/product/ProductCommercialReportModal.tsx": 1369,
+  "src/components/product/ProductCommercialReportModal.tsx": 1358,
   "src/components/contact/ContactView.tsx": 1344,
   "src/components/pipeline/ActivityFeedTab.tsx": 1298,
   "src/lib/pipeline-update-quality.ts": 1282,
-  "src/components/plan/ExportLocationMap.tsx": 1273,
+  "src/components/plan/ExportLocationMap.tsx": 1254,
   "src/components/product/ProductView.tsx": 1264,
   "src/lib/quotation/quotation-ai-parser.ts": 1258,
-  "src/components/pipeline/KanbanCard.tsx": 1256,
+  "src/components/pipeline/KanbanCard.tsx": 1242,
   "src/lib/plan/country-enrichment-runner.ts": 1253,
   "src/lib/plan/inbound-backfill-engine.ts": 1239,
   "src/components/calendar/CalendarView.tsx": 1220,
   "src/components/contact/AccountUnifiedTab.tsx": 1212,
   "src/lib/quotation/quotation-dto.ts": 1144,
   "src/components/plan/ExportPlanView.tsx": 1138,
-  "src/components/plan/ImporterDetailDrawer.tsx": 1131,
+  "src/components/plan/ImporterDetailDrawer.tsx": 1094,
   "src/lib/actions/calendar.ts": 1113,
   "src/lib/plan/core/api-cache-lease.ts": 1108,
   "src/lib/plan/inbound-lead-scanner.ts": 1076,
@@ -175,7 +175,7 @@ export const NEW_SRC_FILE_MAX_LINES = 600;
 export const NEW_PLAN_FILE_MAX_LINES = NEW_SRC_FILE_MAX_LINES;
 export const GRANDFATHERED_MID_FILE_MAX_LINES = 999;
 export const MAX_SRC_CONSOLE_LOG_RATCHET = 0;
-export const MAX_SRC_USE_EFFECT_RATCHET = 363;
+export const MAX_SRC_USE_EFFECT_RATCHET = 324;
 
 export const USE_EFFECT_HOTSPOT_CEILINGS = {
   "src/components/pipeline/KanbanBoard.tsx": 27,
@@ -334,6 +334,79 @@ export function checkUseEffectHotspot(relPath, useEffectCount) {
 const CANONICAL_OVERLAY_PREFIX = "src/components/ui/overlays/";
 const CANONICAL_OVERLAY_FILES = new Set(["src/components/ui/SlideOverPanel.tsx"]);
 
+export const WORKSPACE_MODAL_ALLOWLIST = new Set([
+  "src/components/product/ProductCatalogPrintModal.tsx",
+  "src/components/product/ProductLogisticsModal.tsx",
+  "src/components/product/ProductOverviewReportModal.tsx",
+  "src/components/plan/CountryDataMatrixModal.tsx",
+  "src/components/plan/InboundLeadReportModal.tsx",
+]);
+
+function extractJsxOpeningTags(content, tagName) {
+  const results = [];
+  const re = new RegExp(`<${tagName}\\b`, "g");
+  let m;
+  while ((m = re.exec(content)) !== null) {
+    let i = m.index + m[0].length;
+    let brace = 0;
+    let quote = null;
+    while (i < content.length) {
+      const ch = content[i];
+      if (quote) {
+        if (ch === "\\") {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+      } else {
+        if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+        else if (ch === "{") brace++;
+        else if (ch === "}") brace--;
+        else if (ch === ">" && brace === 0) break;
+      }
+      i++;
+    }
+    results.push(content.slice(m.index, i + 1));
+  }
+  return results;
+}
+
+export function checkNoNonStandardOverlaySize(relPath, content) {
+  if (
+    relPath.startsWith(CANONICAL_OVERLAY_PREFIX) ||
+    CANONICAL_OVERLAY_FILES.has(relPath)
+  ) {
+    return [];
+  }
+  const hits = [];
+
+  // 1. Disallow size="workspace" on ModalShell outside the 5 Report/Print/3D allowlisted modals
+  for (const tag of extractJsxOpeningTags(content, "ModalShell")) {
+    if (/\bsize\s*=\s*["']workspace["']/.test(tag) && !WORKSPACE_MODAL_ALLOWLIST.has(relPath)) {
+      hits.push(
+        `[NO_NONSTANDARD_OVERLAY_SIZE] ${relPath} — ModalShell size="workspace" (1400px) is strictly reserved for the 5 Report/Print/3D/Matrix modals. Use size="compact" (480px) or size="default" (960px).`
+      );
+    }
+    const surfMatch = tag.match(/\bsurfaceClassName\s*=\s*["']([^"']+)["']/);
+    if (surfMatch && /\b(?:max-w-|w-\[|md:w-)/.test(surfMatch[1])) {
+      hits.push(
+        `[NO_NONSTANDARD_OVERLAY_SIZE] ${relPath} — width override inside ModalShell surfaceClassName is forbidden ("${surfMatch[1]}"). Use canonical size="compact" | "default".`
+      );
+    }
+  }
+
+  // 2. Disallow legacy widthClass prop on SlideOverPanel
+  for (const tag of extractJsxOpeningTags(content, "SlideOverPanel")) {
+    if (/\bwidthClass\s*=/.test(tag)) {
+      hits.push(
+        `[NO_NONSTANDARD_OVERLAY_SIZE] ${relPath} — SlideOverPanel widthClass is removed. Use strictly size="compact" (480px) or size="default" (640px).`
+      );
+    }
+  }
+
+  return hits;
+}
+
 export function checkNoRawOverlayShell(relPath, content) {
   if (
     relPath.startsWith(CANONICAL_OVERLAY_PREFIX) ||
@@ -344,7 +417,7 @@ export function checkNoRawOverlayShell(relPath, content) {
   }
   const lines = content.split("\n");
   for (let i = 0; i < lines.length; i++) {
-    if (/\bfixed\s+inset-0\b|role=["']dialog["']/.test(lines[i])) {
+    if (/\bfixed\s+inset-0\b|(?<!\[)\brole=["']dialog["']/.test(lines[i])) {
       return [
         `[NO_RAW_OVERLAY_SHELL] ${relPath}:${i + 1} — raw overlay/dialog markup is forbidden. Import <SlideOverPanel>, <ModalShell>, or <LightboxShell> from "@/components/ui/overlays" (see src/components/ui/design-system.manifest.json).`,
       ];
@@ -451,6 +524,7 @@ export function runRepoGuards(rootDir = process.cwd(), options = {}) {
         r.startsWith("src/app/")
       ) {
         failures.push(...checkNoRawOverlayShell(r, content));
+        failures.push(...checkNoNonStandardOverlaySize(r, content));
         failures.push(...checkGlobalZeroShadows(r, content));
         failures.push(...checkNoDeadTailwindAnimate(r, content));
       }

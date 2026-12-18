@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { X, SlidersHorizontal, RotateCcw, Check, Clock, ChevronDown, Rows3, Rows2 } from "lucide-react";
+import { SlidersHorizontal, RotateCcw, Check, Clock, ChevronDown, Rows3, Rows2 } from "lucide-react";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import { PipelineStage } from "@prisma/client";
 import type { PipelineCardDensity } from "@/lib/pipeline-card-density-shared";
 import { CardTypeFilter, CardTypeFilterValue } from "@/components/pipeline/CardTypeFilter";
@@ -135,7 +136,7 @@ export function PipelineFilterContent({
             }}
             onMouseEnter={() => void preload("ltc-accounts-data", getLtcAccountsAction)}
             onFocus={() => void preload("ltc-accounts-data", getLtcAccountsAction)}
-            className="w-full py-2.5 px-3.5 rounded-xl bg-[#C7F33C]/10 hover:bg-[#C7F33C]/15 border border-[#C7F33C]/30 text-[#C7F33C] font-semibold text-xs flex items-center justify-between transition-all cursor-pointer shadow-sm group"
+            className="w-full py-2.5 px-3.5 rounded-xl bg-[#C7F33C]/10 hover:bg-[#C7F33C]/15 border border-[#C7F33C]/30 text-[#C7F33C] font-semibold text-xs flex items-center justify-between transition-all cursor-pointer group"
           >
             <div className="flex items-center gap-2">
               <Clock className="w-4 h-4 text-[#C7F33C] group-hover:rotate-12 transition-transform" />
@@ -157,7 +158,7 @@ export function PipelineFilterContent({
             onClick={() => onTabChange("workspace")}
             className={`py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
               tab === "workspace" 
-                ? "bg-[#3A3B3C] text-slate-100 shadow-sm" 
+                ? "bg-[#3A3B3C] text-slate-100" 
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
@@ -168,7 +169,7 @@ export function PipelineFilterContent({
             onClick={() => onTabChange("completed")}
             className={`py-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
               tab === "completed" 
-                ? "bg-[#3A3B3C] text-slate-100 shadow-sm" 
+                ? "bg-[#3A3B3C] text-slate-100" 
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
@@ -244,7 +245,7 @@ export function PipelineFilterContent({
             </button>
 
             {isDeptDropdownOpen && (
-              <div className="absolute left-0 right-0 top-full mt-1.5 bg-[#252728] border border-[#3A3B3C] rounded-xl p-1.5 z-50 shadow-2xl max-h-56 overflow-y-auto custom-scrollbar flex flex-col gap-0.5 animate-in fade-in slide-in-from-top-1 duration-150">
+              <div className="absolute left-0 right-0 top-full mt-1.5 bg-[#252728] border border-[#3A3B3C] rounded-xl p-1.5 z-50 max-h-56 overflow-y-auto custom-scrollbar flex flex-col gap-0.5">
                 {stageTitleDepartments.map((dept) => {
                   const isSelected = dept.id === activeStageTitleDepartmentId;
                   return (
@@ -313,7 +314,7 @@ export function PipelineFilterContent({
                 onClick={() => onOwnerFilterChange(isSelected ? "ALL" : owner.id)}
                 className={`flex items-center gap-2 p-2 rounded-xl border text-xs transition-all cursor-pointer text-left ${
                   isSelected
-                    ? "border-[#C7F33C] bg-[#C7F33C]/10 text-[#C7F33C] font-semibold shadow-sm ring-1 ring-[#C7F33C]"
+                    ? "border-[#C7F33C] bg-[#C7F33C]/10 text-[#C7F33C] font-semibold ring-1 ring-[#C7F33C]"
                     : "border-[#3A3B3C] bg-[#1E1F20] text-slate-300 hover:border-[#4E4F50] hover:text-white"
                 }`}
                 title={owner.name || "Owner"}
@@ -386,81 +387,31 @@ export function PipelineFiltersDrawer({
   onClose,
   ...contentProps
 }: PipelineFiltersDrawerProps) {
-  const drawerRef = useRef<HTMLDivElement>(null);
-
-  // Click outside and Escape key listeners
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleClickOutside = (e: MouseEvent) => {
-      if (drawerRef.current && !drawerRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
-
   return (
-    <>
-      {/* Backdrop */}
-      <div 
-        className={`fixed inset-0 bg-black/40 backdrop-blur-sm z-[100] transition-opacity duration-300 ${isOpen ? "opacity-100" : "opacity-0 pointer-events-none"}`} 
-        onClick={onClose}
-      />
-      
-      {/* Floating Drawer Card */}
-      <div className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[450px] md:max-w-[calc(100vw-32px)] z-[101] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${isOpen ? "opacity-100 translate-y-0 md:translate-x-0 scale-100" : "opacity-0 translate-y-4 md:translate-x-8 scale-[0.97] pointer-events-none"}`}>
-        <div ref={drawerRef} className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden shadow-2xl">
-          {/* Header */}
-          <div className="flex items-center justify-between p-5 sm:p-6 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-full bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
-                <SlidersHorizontal className="w-4 h-4 text-[#C7F33C]" />
-              </div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-xl font-bold text-slate-100">
-                  Manage & Filters
-                </h2>
-                {contentProps.activeFilterCount > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-[#C7F33C] text-black text-[11px] font-bold">
-                    {contentProps.activeFilterCount} Active
-                  </span>
-                )}
-              </div>
-            </div>
-            <button 
-              type="button"
-              onClick={onClose}
-              className="p-2 hover:bg-[#3A3B3C] rounded-full transition-colors text-slate-400 hover:text-slate-200 cursor-pointer"
-              aria-label="Close filters"
-            >
-              <X className="w-5 h-5" />
-            </button>
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={onClose}
+      size="compact"
+      ariaLabel="Manage and Filters"
+      title={
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-full bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
+            <SlidersHorizontal className="w-4 h-4 text-[#C7F33C]" />
           </div>
-
-          {/* Scrollable Filters Body */}
-          <div className="flex-1 overflow-y-auto custom-scrollbar p-6">
-            <PipelineFilterContent 
-              {...contentProps} 
-              onClose={onClose} 
-            />
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-base font-bold text-slate-100 truncate">
+              Manage &amp; Filters
+            </span>
+            {contentProps.activeFilterCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-[#C7F33C] text-black text-[11px] font-bold shrink-0">
+                {contentProps.activeFilterCount} Active
+              </span>
+            )}
           </div>
         </div>
-      </div>
-    </>
+      }
+    >
+      <PipelineFilterContent {...contentProps} onClose={onClose} />
+    </SlideOverPanel>
   );
 }

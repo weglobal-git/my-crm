@@ -14,7 +14,15 @@
       "accentHover": "#b0d635",
       "textPrimary": "text-slate-100",
       "textSecondary": "text-slate-300",
-      "textMuted": "text-slate-400"
+      "textMuted": "text-slate-400",
+      "semanticPipelineCard": {
+        "source": "src/lib/pipeline/card-status-tokens.ts",
+        "redCard": { "surface": "#3A2326", "border": "#E05A5A", "text": "#F07171" },
+        "yellowCard": { "surface": "#352F21", "border": "#E5B84B", "text": "#F3D06B" },
+        "aiPlan": { "accent": "#A78BFA", "text": "#DDD6FE" },
+        "brandPositive": { "accent": "#C7F33C" },
+        "normal": { "surface": "#3A3B3C" }
+      }
     },
     "motion": {
       "standard": "airbnb-asymmetric-physics",
@@ -44,26 +52,28 @@
       "props": {
         "isOpen": "boolean (required)",
         "onClose": "() => void (required)",
-        "size": "\"sm\" (450px) | \"md\" (520px) | \"lg\" (600px) | \"xl\" (650px) | \"2xl\" (750px)",
+        "size": "\"compact\" (480px) | \"default\" (640px) — strictly 2 right-drawer sizes; side=\"left\" uses fixed 256px nav width",
         "layer": "\"drawer\" | \"subDrawer\" | \"modalOverlay\"",
         "side": "\"right\" | \"left\"",
         "title": "ReactNode",
         "subtitle": "ReactNode",
         "headerRight": "ReactNode",
         "subBar": "ReactNode (use SlideOverSubBar)",
+        "footer": "ReactNode",
         "tabs": "SlideOverTab[]",
         "noBodyPadding": "boolean",
+        "trapFocus": "boolean",
         "bottomDockId": "string"
       },
       "stayMountedRule": "Keep mounted via hasOpened flag once opened so exit animation completes cleanly before SlideOverPanel unmounts its portal."
     },
     "ModalShell": {
       "importFrom": "@/components/ui/overlays",
-      "useFor": "All center modals, confirm dialogs, and fullscreen modals",
+      "useFor": "All center modals, confirm dialogs, and allowlisted workspace modals",
       "props": {
         "isOpen": "boolean (required)",
         "onClose": "() => void (required)",
-        "size": "\"sm\" | \"md\" | \"lg\" | \"xl\" | \"fullscreen\"",
+        "size": "\"compact\" (480px) | \"default\" (960px) | \"workspace\" (1400px — strictly allowlisted to the 5 Report/Print/3D/Matrix modals)",
         "layer": "\"modal\" | \"nestedModal\" | \"confirm\"",
         "title": "ReactNode",
         "subtitle": "ReactNode",
@@ -71,8 +81,13 @@
         "headerRight": "ReactNode",
         "hideHeader": "boolean",
         "footer": "ReactNode",
+        "printable": "boolean",
         "noBodyPadding": "boolean"
       }
+    },
+    "MobileSheetShell": {
+      "importFrom": "@/components/ui/overlays",
+      "useFor": "Mobile-only picker/sheet overlays (date picker, month picker, select sheet, mobile info sheet)"
     },
     "LightboxShell": {
       "importFrom": "@/components/ui/overlays",
@@ -92,10 +107,15 @@
     "FlatSelect": {
       "importFrom": "@/components/ui/FormControls",
       "useFor": "All dropdown selects (native <select> is forbidden)"
+    },
+    "GeminiIcon": {
+      "importFrom": "@/components/ui/GeminiIcon",
+      "useFor": "All AI indicators; pass thinking={true} whenever AI is generating, rewriting, or analyzing (never use Loader2 for AI thinking states)."
     }
   },
   "enforcedBans": [
     "NO_RAW_OVERLAY_SHELL: Never write raw 'fixed inset-0' or 'role=\"dialog\"' outside src/components/ui/overlays/ or SlideOverPanel.tsx.",
+    "NO_NONSTANDARD_OVERLAY_SIZE: Drawers MUST use size=\"compact\" (480px) or size=\"default\" (640px) with zero widthClass overrides. Modals MUST use size=\"compact\" (480px) or size=\"default\" (960px); size=\"workspace\" (1400px) is strictly allowlisted to the 5 Report/Print/3D/Matrix modals.",
     "GLOBAL_ZERO_SHADOWS: Never use shadow-*, box-shadow, boxShadow, or drop-shadow in UI components.",
     "NO_DEAD_TAILWIND_ANIMATE: Never use animate-in, slide-in-from-*, or zoom-in-* (tailwindcss-animate is not installed).",
     "NO_NATIVE_SELECT: Use FlatSelect or specialized select primitives instead of native <select>."

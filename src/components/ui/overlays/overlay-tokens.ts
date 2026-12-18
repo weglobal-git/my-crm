@@ -24,51 +24,39 @@ export const OVERLAY_Z_INDEX: Record<
 
 export const OVERLAY_TOAST_Z_INDEX = "z-[260]";
 
-export type DrawerSize = "sm" | "md" | "lg" | "xl" | "2xl";
+/**
+ * Strictly 2 right-side Drawer widths across the entire CRM:
+ * - compact (480px): filters, pickers, quick actions, notifications, sub-drawers, dashboard breakdowns
+ * - default (640px): main detail workspaces (deals, accounts, products, tracking, AI queue)
+ */
+export type DrawerSize = "compact" | "default";
 
 export const DRAWER_WIDTH_BY_SIZE: Record<DrawerSize, string> = {
-  sm: "md:w-[450px]",
-  md: "md:w-[520px]",
-  lg: "md:w-[600px]",
-  xl: "md:w-[650px]",
-  "2xl": "md:w-[750px]",
+  compact: "md:w-[480px]",
+  default: "md:w-[640px]",
 };
 
-const LEGACY_DRAWER_WIDTH_MAP: Record<string, string> = {
-  "w-[450px]": "md:w-[450px]",
-  "w-[500px]": "md:w-[500px]",
-  "w-[520px]": "md:w-[520px]",
-  "w-[560px]": "md:w-[560px]",
-  "w-[600px]": "md:w-[600px]",
-  "w-[620px]": "md:w-[620px]",
-  "w-[650px]": "md:w-[650px]",
-  "w-[700px]": "md:w-[700px]",
-  "w-[720px]": "md:w-[720px]",
-  "w-[740px]": "md:w-[740px]",
-  "w-[750px]": "md:w-[750px]",
-  "w-[800px]": "md:w-[800px]",
-};
+/** Fixed width for left-side mobile/tablet navigation drawer only (side="left"). */
+export const DRAWER_LEFT_NAV_WIDTH = "md:w-64";
 
 export function resolveDrawerWidthClass(
-  size?: DrawerSize,
-  legacyWidthClass?: string
+  size: DrawerSize = "default",
+  side: "right" | "left" = "right"
 ): string {
-  if (size) return DRAWER_WIDTH_BY_SIZE[size];
-  if (legacyWidthClass) {
-    if (LEGACY_DRAWER_WIDTH_MAP[legacyWidthClass]) {
-      return LEGACY_DRAWER_WIDTH_MAP[legacyWidthClass];
-    }
-    if (legacyWidthClass.startsWith("md:")) return legacyWidthClass;
-  }
-  return DRAWER_WIDTH_BY_SIZE["2xl"];
+  if (side === "left") return DRAWER_LEFT_NAV_WIDTH;
+  return DRAWER_WIDTH_BY_SIZE[size];
 }
 
-export type ModalSize = "sm" | "md" | "lg" | "xl" | "fullscreen";
+/**
+ * Strictly 2 standard Modal widths + 1 allowlisted full-canvas workspace size:
+ * - compact (480px): confirm dialogs, short forms, rename/save prompts
+ * - default (960px): pickers, AI quick quote, AI memory, executive brief, commercial report, preview, expanded maps
+ * - workspace (1400px): ONLY for the 5 allowlisted Report / Print / 3D / Matrix screens (enforced by verify-repo-guards)
+ */
+export type ModalSize = "compact" | "default" | "workspace";
 
 export const MODAL_SIZE_CLASSES: Record<ModalSize, string> = {
-  sm: "max-w-md",
-  md: "max-w-2xl max-h-[88vh]",
-  lg: "max-w-4xl h-[84vh] max-h-[760px]",
-  xl: "max-w-5xl h-[92vh]",
-  fullscreen: "w-[96vw] max-w-[1440px] h-[94vh]",
+  compact: "max-w-[480px] max-h-[90vh]",
+  default: "max-w-[960px] max-h-[90vh]",
+  workspace: "w-[96vw] max-w-[1400px] h-[94vh]",
 };

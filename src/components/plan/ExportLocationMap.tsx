@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { ModalShell } from "@/components/ui/overlays";
 import {
   type GeoJSONSource,
   LngLatBounds,
@@ -1093,21 +1093,6 @@ function InternalMapCanvas({
 export function ExportLocationMap(props: ExportLocationMapProps) {
   const [isExpanded, setIsExpanded] = useState(false);
 
-  // Capture-phase Escape handler so Esc closes ONLY the fullscreen modal
-  useEffect(() => {
-    if (!isExpanded) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        setIsExpanded(false);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, { capture: true });
-    return () =>
-      window.removeEventListener("keydown", handleKeyDown, { capture: true });
-  }, [isExpanded]);
-
   const rawMultiPins = props.mode === "multi" ? props.pins : null;
   const rawMultiPorts = props.mode === "multi" ? props.ports ?? null : null;
   const rawSingleLat = props.mode === "single" ? props.pin.lat : null;
@@ -1213,60 +1198,56 @@ export function ExportLocationMap(props: ExportLocationMapProps) {
         </div>
       )}
 
-      {isExpanded &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[150] bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-3"
+      <ModalShell
+        isOpen={isExpanded}
+        onClose={() => setIsExpanded(false)}
+        size="default"
+        layer="modal"
+        hideHeader
+        noBodyPadding
+        surfaceClassName="h-[90vh]"
+        ariaLabel="Expanded Importer and Sea Port Map"
+      >
+        <div className="flex items-center justify-between px-4 py-2 border-b border-[#1C1C1D] bg-[#252728] shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h3 className="text-sm font-bold text-slate-100 truncate">
+              {props.countryName
+                ? `${props.countryName} — Importer & Sea Port Locations`
+                : "Importer & Sea Port Locations"}
+            </h3>
+            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#3A3B3C] border border-[#4E4F50] text-slate-200 tabular-nums shrink-0">
+              {typeof props.totalImportersCount === "number" &&
+              props.totalImportersCount > 0
+                ? `${validMultiPins.length} / ${props.totalImportersCount} mapped`
+                : `${validMultiPins.length} mapped`}
+            </span>
+          </div>
+          <button
+            type="button"
             onClick={() => setIsExpanded(false)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#3A3B3C] border border-[#4E4F50] text-xs font-semibold text-slate-200 hover:text-white hover:border-slate-400 transition-colors cursor-pointer shrink-0"
+            aria-label="Close expanded map"
           >
-            <div
-              className="w-[96vw] h-[94vh] bg-[#252728] border border-[#4E4F50] rounded-2xl overflow-hidden flex flex-col"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="flex items-center justify-between px-4 py-2 border-b border-[#1C1C1D] bg-[#252728] shrink-0">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <h3 className="text-sm font-bold text-slate-100 truncate">
-                    {props.countryName
-                      ? `${props.countryName} — Importer & Sea Port Locations`
-                      : "Importer & Sea Port Locations"}
-                  </h3>
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#3A3B3C] border border-[#4E4F50] text-slate-200 tabular-nums shrink-0">
-                    {typeof props.totalImportersCount === "number" &&
-                    props.totalImportersCount > 0
-                      ? `${validMultiPins.length} / ${props.totalImportersCount} mapped`
-                      : `${validMultiPins.length} mapped`}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsExpanded(false)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#3A3B3C] border border-[#4E4F50] text-xs font-semibold text-slate-200 hover:text-white hover:border-slate-400 transition-colors cursor-pointer shrink-0"
-                  aria-label="Close expanded map"
-                >
-                  <X className="w-3.5 h-3.5" />
-                  <span>Close</span>
-                </button>
-              </div>
-              <div className="flex-1 min-h-0">
-                <InternalMapCanvas
-                  mode="multi"
-                  pins={validMultiPins}
-                  ports={validMultiPorts}
-                  singlePin={null}
-                  nearestPort={null}
-                  hoveredId={props.hoveredId}
-                  selectedId={props.selectedId}
-                  totalImportersCount={props.totalImportersCount}
-                  isFullscreen={true}
-                  onSelectPin={handleFullscreenSelectPin}
-                  onHoverPin={props.onHoverPin}
-                />
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
+            <X className="w-3.5 h-3.5" />
+            <span>Close</span>
+          </button>
+        </div>
+        <div className="flex-1 min-h-0">
+          <InternalMapCanvas
+            mode="multi"
+            pins={validMultiPins}
+            ports={validMultiPorts}
+            singlePin={null}
+            nearestPort={null}
+            hoveredId={props.hoveredId}
+            selectedId={props.selectedId}
+            totalImportersCount={props.totalImportersCount}
+            isFullscreen={true}
+            onSelectPin={handleFullscreenSelectPin}
+            onHoverPin={props.onHoverPin}
+          />
+        </div>
+      </ModalShell>
     </>
   );
 }

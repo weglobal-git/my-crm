@@ -321,7 +321,7 @@ export function AddImporterModal({
     <SlideOverPanel
       isOpen={isOpen}
       onClose={handleCloseModal}
-      widthClass="w-[600px]"
+      size="default"
       zIndexLevel="modal-overlay"
       title={
         <div className="flex items-center gap-3 px-1">

@@ -92,7 +92,7 @@ import { renderCommentText } from "@/components/ui/HighlightText";
 export { renderCommentText };
 import { acquireChannelWhenConnected } from "@/lib/pusher-subscription-manager";
 import { PIPELINE_REALTIME_BRIDGE_EVENT } from "@/lib/pusher-connection-manager";
-import { useSwipeToClose } from "@/hooks/useSwipeToClose";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import {
   applyActivityEvent,
   activityFeedKey,
@@ -113,10 +113,6 @@ interface EditDealPanelProps {
 }
 
 export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, onDealClosed, onActiveTabChange }: EditDealPanelProps) {
-  const { dragOffset, isDragging, isDismissed, swipeHandlers } = useSwipeToClose({
-    onClose,
-    isOpen,
-  });
   const { mutate } = useSWRConfig();
   const [activitySearchQuery, setActivitySearchQuery] = useState("");
   const { visibleRightMenus, canSee, isAdmin: isPermAdmin } = usePermissions();
@@ -897,8 +893,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
 
 
 
-  const [mounted, setMounted] = useState(false);
-
   const [showTransferDrawer, setShowTransferDrawer] = useState(false);
   const [showMembersDrawer, setShowMembersDrawer] = useState(false);
   const [openedSubDrawers, setOpenedSubDrawers] = useState<{
@@ -918,25 +912,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     }
     return ids.size;
   }, [deal.ownerId, localTeamMembers]);
-
-  useEffect(() => {
-    const timeout = setTimeout(() => setMounted(true), 0);
-    return () => clearTimeout(timeout);
-  }, []);
-
-  const [internalIsOpen, setInternalIsOpen] = useState(false);
-
-  useEffect(() => {
-    if (isOpen) {
-      const t = requestAnimationFrame(() => {
-        requestAnimationFrame(() => setInternalIsOpen(true));
-      });
-      return () => cancelAnimationFrame(t);
-    } else {
-      const t = setTimeout(() => setInternalIsOpen(false), 0);
-      return () => clearTimeout(t);
-    }
-  }, [isOpen]);
 
   // Set body dataset attribute for global query/check
   useEffect(() => {
@@ -1086,50 +1061,23 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     deal.hasPendingAiPlan,
   ]);
 
-  if (!isOpen && !mounted) return null;
-
   return (
     <>
-      <div
-        className={`fixed inset-0 bg-black/40 backdrop-blur-sm z-[100] transition-opacity duration-300 ${internalIsOpen && !isDismissed ? "opacity-100" : "opacity-0 pointer-events-none"}`}
-        style={
-          isDismissed
-            ? {
-                opacity: 0,
-                transition: "opacity 0.2s ease-out",
-                pointerEvents: "none",
-              }
-            : dragOffset > 0
-            ? {
-                opacity: Math.max(0, 1 - dragOffset / 350),
-                transition: isDragging ? "none" : "opacity 0.2s ease-out",
-              }
-            : undefined
-        }
-        onClick={onClose}
-      />
-
-      <div
-        data-deal-panel-open={internalIsOpen && !isDismissed ? "true" : undefined}
-        {...swipeHandlers}
-        style={
-          isDismissed
-            ? {
-                transform: "translateX(100%)",
-                opacity: 0,
-                transition: "transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease-out",
-                pointerEvents: "none",
-              }
-            : dragOffset > 0
-            ? {
-                transform: `translateX(${dragOffset}px)`,
-                transition: isDragging ? "none" : "transform 0.2s ease-out",
-              }
-            : undefined
-        }
-        className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[600px] md:max-w-[calc(100vw-32px)] z-[101] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${internalIsOpen && !isDismissed ? "opacity-100 translate-y-0 md:translate-x-0 scale-100" : "opacity-0 translate-y-4 md:translate-y-0 md:translate-x-8 scale-[0.97] pointer-events-none"}`}
+      <SlideOverPanel
+        isOpen={isOpen}
+        onClose={onClose}
+        size="default"
+        layer="drawer"
+        hideHeader
+        noBodyPadding
+        closeOnEscape={false}
+        ariaLabel={topic || "Deal Details"}
       >
-        <div id="deal-panel-slide-host" className="relative flex flex-col w-full h-full rounded-none md:rounded-2xl overflow-hidden border-0 md:border border-[#3A3B3C]">
+        <div
+          id="deal-panel-slide-host"
+          data-deal-panel-open={isOpen ? "true" : undefined}
+          className="relative flex flex-col w-full h-full overflow-hidden bg-[#252728]"
+        >
           {/* Top Row: Tab Sidebar + Main Panel Content */}
           <div className="flex flex-col md:flex-row w-full flex-1 min-h-0 overflow-hidden">
             {/* Tab Sidebar (desktop only) */}
@@ -1502,7 +1450,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
             </div>
           )}
         </div>
-      </div>
+      </SlideOverPanel>
 
       {/* Slide-in Omnichannel AI Advisor (shared across Activity / Gmail / WhatsApp / LINE) */}
       {hasOpenedAdvisor && (

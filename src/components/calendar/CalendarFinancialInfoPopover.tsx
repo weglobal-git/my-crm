@@ -3,6 +3,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import useSWR, { useSWRConfig } from 'swr';
 import { createPortal } from 'react-dom';
+import { MobileSheetShell } from '@/components/ui/overlays';
 import { addDays } from 'date-fns';
 import { Archive, Save, X } from 'lucide-react';
 import { getCalendarFinancialInfoAction, updateCalendarSaleDealAction } from '@/lib/actions/calendar';
@@ -209,11 +210,11 @@ export function CalendarFinancialInfoPopover({ opportunityId, initialData, ancho
 
   const showFinancialFields = displayData?.canViewFinancials !== false;
   const isArchivedStatus = Boolean(displayData && ['WON', 'LOST', 'COMPLETED', 'CANCELLED'].includes(displayData.status));
+  const titleLabel = showFinancialFields ? 'Sale Deal' : 'Card Info';
 
-  return createPortal(<>
-    {presentation === 'sheet' && <button className="fixed inset-0 z-[349] bg-black/60" aria-label="Close Deal Details" onClick={onClose} />}
-    <div ref={panelRef} role="dialog" aria-modal="true" aria-label={showFinancialFields ? "Sale Deal" : "Card Info"} tabIndex={-1} style={presentation === 'popover' ? popoverStyle : undefined} onClick={(event) => event.stopPropagation()} className={`calendar-dialog fixed z-[350] max-h-[calc(100dvh-24px)] overflow-y-auto border border-[#4E4F50] bg-[#3A3B3C] p-4 ${presentation === 'sheet' ? 'inset-x-0 bottom-0 rounded-t-[2rem]' : 'animate-fade-in-up rounded-2xl'}`}>
-      <header className="mb-4 flex items-start justify-between gap-3 border-b border-[#4E4F50] pb-3"><div><h2 className="text-base font-semibold text-slate-100">{showFinancialFields ? 'Sale Deal' : 'Card Info'}</h2><p className="mt-0.5 text-xs text-slate-400">{displayData?.accountName || 'Account unavailable'} · {displayData?.topicName || 'Loading…'}</p></div><button type="button" onClick={onClose} className="flex h-8 w-8 items-center justify-center rounded-full text-slate-400 hover:bg-[#4E4F50] hover:text-white" aria-label="Close"><X className="h-4 w-4" /></button></header>
+  const cardInner = (
+    <>
+      <header className="mb-4 flex items-start justify-between gap-3 border-b border-[#4E4F50] pb-3"><div><h2 className="text-base font-semibold text-slate-100">{titleLabel}</h2><p className="mt-0.5 text-xs text-slate-400">{displayData?.accountName || 'Account unavailable'} · {displayData?.topicName || 'Loading…'}</p></div><button type="button" onClick={onClose} className="flex h-8 w-8 items-center justify-center rounded-full text-slate-400 hover:bg-[#4E4F50] hover:text-white cursor-pointer" aria-label="Close"><X className="h-4 w-4" /></button></header>
       {!displayData ? <div className="py-8 text-center text-sm text-slate-400">Loading…</div> : <div className="space-y-4">
         {!displayData.canEdit && (
           <div className="flex gap-2 rounded-xl border border-amber-700/40 bg-amber-950/30 p-3 text-xs text-amber-200">
@@ -238,8 +239,25 @@ export function CalendarFinancialInfoPopover({ opportunityId, initialData, ancho
           <div className="text-xs text-slate-400">Goods Loading<div className="mt-1"><CalendarDatePicker ariaLabel="Goods Loading" value={draft.goodsLoadingDate} onChange={(goodsLoadingDate) => setDraft((current) => ({ ...current, goodsLoadingDate }))} disabled={!displayData.canEdit} /></div></div>
           <label className="col-span-2 text-xs text-slate-400">Invoice Number<input className={fieldClass} value={draft.invoiceNumber} onChange={set('invoiceNumber')} disabled={!displayData.canEdit} /></label>
         </div>
-        {displayData.canEdit && showFinancialFields && <button type="button" onClick={save} disabled={isSaving} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#C7F33C] px-4 py-2.5 text-sm font-semibold text-black hover:bg-[#b0d635] disabled:opacity-60"><Save className="h-4 w-4" />{isSaving ? 'Saving…' : 'Save changes'}</button>}
+        {displayData.canEdit && showFinancialFields && <button type="button" onClick={save} disabled={isSaving} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#C7F33C] px-4 py-2.5 text-sm font-semibold text-black hover:bg-[#b0d635] disabled:opacity-60 cursor-pointer"><Save className="h-4 w-4" />{isSaving ? 'Saving…' : 'Save changes'}</button>}
       </div>}
-    </div>
-  </>, document.body);
+    </>
+  );
+
+  if (presentation === 'sheet') {
+    return (
+      <MobileSheetShell isOpen={true} onClose={onClose} placement="bottom" layer="modalOverlay" ariaLabel={titleLabel}>
+        <div ref={panelRef} data-calendar-portal="true" className="max-h-[calc(100dvh-24px)] overflow-y-auto border border-[#4E4F50] bg-[#3A3B3C] p-4 rounded-t-[2rem]">
+          {cardInner}
+        </div>
+      </MobileSheetShell>
+    );
+  }
+
+  return createPortal(
+    <div ref={panelRef} data-calendar-portal="true" aria-label={titleLabel} tabIndex={-1} style={popoverStyle} onClick={(event) => event.stopPropagation()} className="calendar-dialog crm-modal-enter fixed z-[350] max-h-[calc(100dvh-24px)] overflow-y-auto border border-[#4E4F50] bg-[#3A3B3C] p-4 rounded-2xl">
+      {cardInner}
+    </div>,
+    document.body
+  );
 }

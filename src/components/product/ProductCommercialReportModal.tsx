@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useEffect, useMemo } from "react";
-import { createPortal } from "react-dom";
+import { ModalShell } from "@/components/ui/overlays";
 import {
   X,
   Printer,
@@ -269,7 +269,6 @@ export function ProductCommercialReportModal({
   variantRates,
   initialVariantId,
 }: ProductCommercialReportModalProps) {
-  const [mounted, setMounted] = useState(false);
   const [lang, setLang] = useState<Lang>("th");
   const [selectedVariantId, setSelectedVariantId] = useState<string | "all">(
     initialVariantId || "all"
@@ -283,10 +282,6 @@ export function ProductCommercialReportModal({
     calculateEffectiveCost,
     getCostBreakdown,
   } = useCompanyCostOverhead();
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   const t = DICT[lang];
 
@@ -454,13 +449,8 @@ export function ProductCommercialReportModal({
     t.noTierApplied,
   ]);
 
-  if (!isOpen || !mounted) return null;
-
-  return createPortal(
-    <div
-      id="commercial-report-modal-overlay"
-      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto"
-    >
+  return (
+    <ModalShell isOpen={isOpen} onClose={onClose} size="default" layer="modal" hideHeader noBodyPadding printable overlayId="commercial-report-modal-overlay" ariaLabel="Commercial Report">
       {/* WYSIWYG A4 Print Stylesheet */}
       <style jsx global>{`
         @media print {
@@ -556,7 +546,7 @@ export function ProductCommercialReportModal({
 
       <div
         id="commercial-report-card"
-        className="relative w-full max-w-[960px] bg-[#252728] border border-[#4E4F50] rounded-2xl overflow-hidden flex flex-col my-auto max-h-[93vh]"
+        className="relative flex-1 min-h-0 flex flex-col overflow-hidden"
       >
         {/* Modal Toolbar (Hidden in Print) */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#1C1C1D] bg-[#3A3B3C] shrink-0 print-hidden">
@@ -1362,7 +1352,6 @@ export function ProductCommercialReportModal({
           </div>
         </div>
       </div>
-    </div>,
-    document.body
+    </ModalShell>
   );
 }

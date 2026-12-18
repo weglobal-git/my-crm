@@ -165,6 +165,76 @@
   }
 
   /* ========================================================================
+     Gemini Thinking Icon Animation (Orbital Gradient Arc + Rhythmic Sparkle)
+     Consumed by src/components/ui/GeminiIcon.tsx when thinking={true}
+     ======================================================================== */
+  @keyframes geminiStarThink {
+    0% {
+      transform: rotate(0deg) scale(0.6);
+    }
+    42% {
+      transform: rotate(180deg) scale(0.48);
+    }
+    56% {
+      transform: rotate(180deg) scale(0.64);
+    }
+    100% {
+      transform: rotate(360deg) scale(0.6);
+    }
+  }
+
+  @keyframes geminiHaloOrbit {
+    0% {
+      transform: rotate(0deg);
+    }
+    100% {
+      transform: rotate(360deg);
+    }
+  }
+
+  @keyframes geminiHaloDash {
+    0% {
+      stroke-dasharray: 6 64;
+      stroke-dashoffset: 0;
+    }
+    50% {
+      stroke-dasharray: 42 64;
+      stroke-dashoffset: -14;
+    }
+    100% {
+      stroke-dasharray: 6 64;
+      stroke-dashoffset: -64;
+    }
+  }
+
+  @keyframes geminiReducedPulse {
+    0%, 100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.45;
+    }
+  }
+
+  .gemini-star-think {
+    transform-box: view-box;
+    transform-origin: 12px 12px;
+    animation: geminiStarThink 2.2s cubic-bezier(0.45, 0.05, 0.2, 1) infinite;
+    will-change: transform;
+  }
+
+  .gemini-halo-orbit {
+    transform-box: view-box;
+    transform-origin: 12px 12px;
+    animation: geminiHaloOrbit 1.45s linear infinite;
+    will-change: transform;
+  }
+
+  .gemini-halo-dash {
+    animation: geminiHaloDash 1.75s ease-in-out infinite;
+  }
+
+  /* ========================================================================
      Canonical Overlay Motion System (Airbnb Asymmetric Physics · Flat CRM)
      Single source of truth consumed ONLY by src/components/ui/overlays/*
      - Enter: fast 75ms linear opacity + smooth 360-380ms decelerating slide
@@ -346,6 +416,17 @@
       animation-iteration-count: 1 !important;
       scroll-behavior: auto !important;
       transition-duration: 0.01ms !important;
+    }
+
+    .gemini-star-think {
+      transform: scale(0.6);
+      animation: geminiReducedPulse 1.6s ease-in-out infinite !important;
+    }
+
+    .gemini-halo-orbit,
+    .gemini-halo-dash {
+      animation: none !important;
+      stroke-dasharray: 42 64;
     }
   }
 

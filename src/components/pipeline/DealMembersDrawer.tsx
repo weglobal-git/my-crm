@@ -2,6 +2,7 @@
 
 import { useState, useMemo, useEffect, useRef } from "react";
 import Image from "next/image";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import {
   X,
   Search,
@@ -103,7 +104,6 @@ export function DealMembersDrawer({
   const [filterMode, setFilterMode] = useState<"all" | "team">("all");
   const [selectedNewIds, setSelectedNewIds] = useState<string[]>([]);
   const [collapsedDepts, setCollapsedDepts] = useState<Record<string, boolean>>({});
-  const drawerRef = useRef<HTMLDivElement>(null);
   const retriedEmptyOpenRef = useRef(false);
 
   const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
@@ -164,28 +164,6 @@ export function DealMembersDrawer({
       })),
     [safeRawUsers]
   );
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (isAddingMembers) return;
-      if (drawerRef.current && !drawerRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isAddingMembers) {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown, true);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown, true);
-    };
-  }, [isOpen, isAddingMembers, onClose]);
 
   const userById = useMemo(
     () => new Map(allUsers.map((u) => [u.id, u])),
@@ -364,68 +342,50 @@ export function DealMembersDrawer({
   const canTransfer = Boolean((isOwner || isAdmin) && onOpenTransfer);
 
   return (
-    <>
-      <div
-        className={`fixed inset-0 bg-black/40 backdrop-blur-sm z-[120] transition-opacity duration-300 ${
-          isOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-        }`}
-        onClick={() => (isAddingMembers ? null : onClose())}
-      />
-
-      <div
-        className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[450px] md:max-w-[calc(100vw-32px)] z-[121] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${
-          isOpen
-            ? "opacity-100 translate-y-0 md:translate-x-0 scale-100"
-            : "opacity-0 translate-y-4 md:translate-x-8 scale-[0.97] pointer-events-none"
-        }`}
-      >
-        <div
-          ref={drawerRef}
-          className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden"
-        >
-          {/* Header (Matches StartProductionFlowDrawer) */}
-          <div className="flex items-center justify-between p-5 sm:p-6 border-b border-[#1C1C1D] shrink-0">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
-                <Users className="w-4 h-4 text-[#C7F33C]" />
-              </div>
-              <div className="flex flex-col min-w-0">
-                <h2 className="text-base font-bold text-slate-100 truncate">
-                  Team Members
-                </h2>
-                <p className="text-xs text-slate-400 truncate">
-                  {totalTeamCount} {totalTeamCount === 1 ? "member" : "members"} on &quot;{dealTopic}&quot;
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {canTransfer && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenTransfer?.();
-                  }}
-                  disabled={isAddingMembers}
-                  title="Transfer deal ownership"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#3A3B3C] hover:bg-[#4E4F50] border border-[#4E4F50] text-[11px] font-semibold text-slate-200 transition-colors cursor-pointer"
-                >
-                  <ArrowRightLeft className="w-3.5 h-3.5 text-slate-300" />
-                  <span>Transfer</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onClose}
-                disabled={isAddingMembers}
-                aria-label="Close team members"
-                className="p-2 hover:bg-[#3A3B3C] rounded-full transition-colors text-slate-400 hover:text-slate-200 shrink-0 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={() => {
+        if (!isAddingMembers) onClose();
+      }}
+      size="compact"
+      layer="subDrawer"
+      noBodyPadding
+      closeOnBackdropClick={!isAddingMembers}
+      closeOnEscape={!isAddingMembers}
+      ariaLabel="Team Members"
+      title={
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
+            <Users className="w-4 h-4 text-[#C7F33C]" />
           </div>
+          <div className="flex flex-col min-w-0">
+            <span className="text-base font-bold text-slate-100 truncate">
+              Team Members
+            </span>
+            <span className="text-xs text-slate-400 font-normal truncate">
+              {totalTeamCount} {totalTeamCount === 1 ? "member" : "members"} on &quot;{dealTopic}&quot;
+            </span>
+          </div>
+        </div>
+      }
+      headerRight={
+        canTransfer ? (
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenTransfer?.();
+            }}
+            disabled={isAddingMembers}
+            title="Transfer deal ownership"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#3A3B3C] hover:bg-[#4E4F50] border border-[#4E4F50] text-[11px] font-semibold text-slate-200 transition-colors cursor-pointer mr-1"
+          >
+            <ArrowRightLeft className="w-3.5 h-3.5 text-slate-300" />
+            <span>Transfer</span>
+          </button>
+        ) : undefined
+      }
+    >
 
           {/* Search & Filter Strip */}
           <div className="p-3 border-b border-[#3A3B3C] bg-[#252728] shrink-0 space-y-2.5">
@@ -763,8 +723,6 @@ export function DealMembersDrawer({
               </button>
             )}
           </div>
-        </div>
-      </div>
-    </>
+    </SlideOverPanel>
   );
 }

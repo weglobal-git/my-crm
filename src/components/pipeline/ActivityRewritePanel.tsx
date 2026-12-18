@@ -190,7 +190,7 @@ export function ActivityRewritePanel({
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          <GeminiIcon className="w-4 h-4 text-[#8AB4F8] shrink-0" />
+          <GeminiIcon thinking={isRewriting} className="w-4 h-4 text-[#8AB4F8] shrink-0" />
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="text-[14px] font-medium text-[#E8EAED] shrink-0">
               Rewrite to Activity
@@ -259,11 +259,7 @@ export function ActivityRewritePanel({
                       : 'bg-[#5E97F6] hover:bg-[#74A7F8] text-[#1F2023]'
                   }`}
                 >
-                  {isRewriting ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <GeminiIcon className="w-3.5 h-3.5" />
-                  )}
+                  <GeminiIcon thinking={isRewriting} className="w-4 h-4 shrink-0" />
                   <span>{isRewriting ? 'Rewriting...' : rewrittenText ? 'Re-run Rewrite' : 'Rewrite'}</span>
                 </button>
               </div>
@@ -272,7 +268,7 @@ export function ActivityRewritePanel({
             {/* Step 2: Polished Result */}
             {isRewriting && !rewrittenText ? (
               <div className="rounded-2xl bg-[#28292C] px-4 py-5 flex items-center gap-3 text-[13px] text-[#9AA0A6]">
-                <Loader2 className="w-4 h-4 animate-spin text-[#8AB4F8] shrink-0" />
+                <GeminiIcon thinking className="w-5 h-5 text-[#8AB4F8] shrink-0" />
                 <span>Polishing into a clear CRM Activity update...</span>
               </div>
             ) : rewrittenText ? (

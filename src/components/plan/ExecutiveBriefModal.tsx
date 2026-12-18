@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { ModalShell } from "@/components/ui/overlays";
 import {
   AlertTriangle,
   Building2,
@@ -213,21 +214,6 @@ export function ExecutiveBriefModal({
     };
   }, [waterfall, comtrade, mocRow, provenImportersCount, scopedImporters.length]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
-
   // SVG Donut calculation for Thailand Share vs Top Competitor vs Rest
   const thPct = Math.min(100, Math.max(0, comtrade?.thailandSharePct || 0));
   const nonThTop = comtrade?.topCompetitors.find((c) => !c.isThailand);
@@ -273,14 +259,19 @@ export function ExecutiveBriefModal({
   });
 
   return (
-    <div
-      className="fixed inset-0 z-[150] bg-black/75 flex items-center justify-center p-3 sm:p-6 print:static print:inset-auto print:bg-white print:p-0 print:block"
-      onClick={onClose}
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      size="default"
+      layer="modal"
+      hideHeader
+      noBodyPadding
+      printable
+      ariaLabel="Executive Market Entry Brief"
     >
       <div
         id="plan-executive-brief-print"
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[960px] max-h-[92vh] bg-[#252728] border border-[#4E4F50] rounded-2xl flex flex-col overflow-hidden text-slate-100 print:max-w-none print:max-h-none print:rounded-none print:border-0 print:bg-white print:text-slate-900"
+        className="flex-1 min-h-0 flex flex-col overflow-hidden text-slate-100 print:bg-white print:text-slate-900"
       >
         {/* Top Action Bar (Hidden in Print) */}
         <div className="no-print px-5 py-3 bg-[#1E1F21] border-b border-[#3A3B3C] flex items-center justify-between gap-3 shrink-0">
@@ -781,6 +772,6 @@ export function ExecutiveBriefModal({
           </div>
         </div>
       </div>
-    </div>
+    </ModalShell>
   );
 }

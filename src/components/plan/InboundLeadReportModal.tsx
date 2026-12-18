@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
-import { createPortal } from "react-dom";
+import React, { useMemo, useState } from "react";
+import { ModalShell } from "@/components/ui/overlays";
 import useSWR from "swr";
 import {
   Activity,
@@ -179,19 +179,6 @@ export function InboundLeadReportModal({
     await mutateReport();
   };
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [isOpen, onClose]);
-
   const handleRunScanNow = async () => {
     setIsScanning(true);
     setStatusMessage(null);
@@ -287,24 +274,21 @@ export function InboundLeadReportModal({
     return logs.filter((l) => l.aiCategory === categoryFilter);
   }, [data?.logs, categoryFilter]);
 
-  if (!isOpen || typeof document === "undefined") return null;
-
   const s = data?.summary;
 
-  return createPortal(
-    <>
-      <div
-        className="fixed inset-0 bg-black/65 backdrop-blur-sm z-[130]"
-        onClick={onClose}
-      />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Inbound AI Lead Screening Report"
-        className="fixed inset-3 md:inset-6 z-[131] rounded-2xl bg-[#1C1C1D] border border-[#3A3B3C] flex flex-col overflow-hidden"
-      >
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[#3A3B3C] bg-[#252728] flex items-center justify-between gap-3 shrink-0">
+  return (
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      size="workspace"
+      layer="modal"
+      hideHeader
+      noBodyPadding
+      surfaceClassName="bg-[#1C1C1D]"
+      ariaLabel="Inbound AI Lead Screening Report"
+    >
+      {/* Header */}
+      <div className="px-5 py-3.5 border-b border-[#3A3B3C] bg-[#252728] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-[#C7F33C] shrink-0" />
@@ -734,8 +718,6 @@ export function InboundLeadReportModal({
             </div>
           )}
         </div>
-      </div>
-    </>,
-    document.body
+    </ModalShell>
   );
 }

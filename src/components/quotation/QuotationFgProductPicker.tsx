@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { ModalShell } from "@/components/ui/overlays";
 import {
   Check,
   ChevronRight,
@@ -111,7 +111,6 @@ export function QuotationFgProductPicker({
   );
   const inputRef = useRef<HTMLInputElement>(null);
   const focusedItemRef = useRef<HTMLDivElement>(null);
-  const pointerDownOnBackdropRef = useRef(false);
 
   const statusCounts = useMemo(() => {
     let on = 0;
@@ -157,15 +156,10 @@ export function QuotationFgProductPicker({
       }
     }, 30);
 
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
     return () => {
       clearTimeout(focusTimer);
-      document.removeEventListener("keydown", onKey);
     };
-  }, [isOpen, mode, initialProductId, products, onClose]);
+  }, [isOpen, mode, initialProductId, products]);
 
   const filtered = useMemo(() => {
     return filterAndRankBySmartSearch(
@@ -307,26 +301,22 @@ export function QuotationFgProductPicker({
     onClose();
   };
 
-  if (!isOpen || typeof document === "undefined") return null;
-
-  return createPortal(
-    <div
-      className="print-hidden fixed inset-0 z-[440] bg-black/75 flex items-center justify-center p-4"
-      onMouseDown={(e) => {
-        pointerDownOnBackdropRef.current = e.target === e.currentTarget;
-      }}
-      onClick={(e) => {
-        if (pointerDownOnBackdropRef.current && e.target === e.currentTarget) {
-          onClose();
-        }
-        pointerDownOnBackdropRef.current = false;
-      }}
+  return (
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      size="default"
+      layer="nestedModal"
+      hideHeader
+      noBodyPadding
+      surfaceClassName="h-[76vh] max-h-[660px] bg-[#202123] print-hidden"
+      ariaLabel={
+        isProductScope
+          ? "Add or Manage Catalog FG Products"
+          : "Select FG Product and Formulation"
+      }
     >
-      <div
-        className="w-full max-w-4xl h-[76vh] max-h-[660px] bg-[#202123] border border-[#3E4042] rounded-2xl overflow-hidden flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Minimal Modal Header */}
+      {/* Minimal Modal Header */}
         <div className="px-4 py-2.5 bg-[#1B1C1E] border-b border-[#343537] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-7 h-7 rounded-lg bg-[#2A2B2D] border border-[#3E4042] flex items-center justify-center text-[#C7F33C] shrink-0">
@@ -792,8 +782,6 @@ export function QuotationFgProductPicker({
             )}
           </div>
         </div>
-      </div>
-    </div>,
-    document.body
+    </ModalShell>
   );
 }

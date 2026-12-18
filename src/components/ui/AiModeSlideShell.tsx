@@ -452,7 +452,7 @@ export function AiModeSlideContainer({
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div className="flex items-center gap-2 min-w-0">
-            <GeminiIcon className="w-4 h-4 text-[#8AB4F8] shrink-0" />
+            <GeminiIcon thinking={isThinking} className="w-4 h-4 text-[#8AB4F8] shrink-0" />
             <span className="text-[14px] font-medium text-[#E8EAED] shrink-0">AI Mode</span>
             <span className="text-[12px] text-[#9AA0A6] truncate">· {title}</span>
           </div>
@@ -483,7 +483,7 @@ export function AiModeSlideContainer({
             {isThinking && (
               <div className="flex flex-col gap-2.5 py-1">
                 <div className="flex items-center gap-2 text-xs text-[#9AA0A6]">
-                  <GeminiIcon className="w-4 h-4 text-[#8AB4F8] animate-pulse" />
+                  <GeminiIcon thinking className="w-5 h-5 text-[#8AB4F8] shrink-0" />
                   <span>Thinking...</span>
                 </div>
                 <div className="flex flex-col gap-2 animate-pulse pl-6">

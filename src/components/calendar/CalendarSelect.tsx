@@ -3,6 +3,7 @@
 import { Check, ChevronDown, X } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { MobileSheetShell } from '@/components/ui/overlays';
 
 export interface CalendarSelectOption { value: string; label: string }
 export function CalendarSelect({ value, options, onChange, disabled = false, compact = false, ariaLabel }: { value: string; options: CalendarSelectOption[]; onChange: (value: string) => void; disabled?: boolean; compact?: boolean; ariaLabel: string }) {
@@ -27,15 +28,25 @@ export function CalendarSelect({ value, options, onChange, disabled = false, com
     place(); window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
   }, [open, options.length]);
-  useEffect(() => { if (!open) return; const close = (event: PointerEvent) => { const target = event.target as Node; if (!buttonRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false); }; const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); } }; document.addEventListener('pointerdown', close); document.addEventListener('keydown', onKey, true); return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', onKey, true); }; }, [open]);
+  useEffect(() => { if (!open || mobile) return; const close = (event: PointerEvent) => { const target = event.target as Node; if (!buttonRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false); }; const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); } }; document.addEventListener('pointerdown', close); document.addEventListener('keydown', onKey, true); return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', onKey, true); }; }, [open, mobile]);
 
-  const menu = open && typeof document !== 'undefined' ? createPortal(<>
-    {mobile && <button type="button" data-calendar-portal="true" className="fixed inset-0 z-[419] bg-black/55" aria-label={`Close ${ariaLabel}`} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); setOpen(false); }} />}
-    <div ref={menuRef} data-calendar-portal="true" role="listbox" aria-label={ariaLabel} style={mobile ? undefined : { left: position.left, top: position.top, width: position.width, maxHeight: position.maxHeight }} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()} className={`fixed z-[420] overflow-y-auto border border-[#4E4F50] bg-[#3A3B3C] p-1 ${mobile ? 'inset-x-3 bottom-20 max-h-[55dvh] rounded-2xl p-2' : 'rounded-xl'}`}>
-      {mobile && <div className="mb-1 flex items-center justify-between border-b border-[#4E4F50] px-2 py-2"><span className="text-sm font-semibold text-slate-100">{ariaLabel}</span><button type="button" onClick={() => setOpen(false)} className="flex h-8 w-8 items-center justify-center rounded-full text-slate-400 hover:bg-[#4E4F50]" aria-label="Close"><X className="h-4 w-4" /></button></div>}
-      {options.map((option) => <button key={option.value} type="button" role="option" aria-selected={option.value === value} onClick={() => { onChange(option.value); setOpen(false); }} className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-xs transition-colors ${option.value === value ? 'bg-[#C7F33C] text-black' : 'text-slate-200 hover:bg-[#4E4F50]'}`}><span className="truncate">{option.label}</span>{option.value === value && <Check className="h-3.5 w-3.5" />}</button>)}
-    </div>
-  </>, document.body) : null;
+  const optionItems = options.map((option) => (
+    <button key={option.value} type="button" role="option" aria-selected={option.value === value} onClick={() => { onChange(option.value); setOpen(false); }} className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-xs transition-colors ${option.value === value ? 'bg-[#C7F33C] text-black' : 'text-slate-200 hover:bg-[#4E4F50]'}`}><span className="truncate">{option.label}</span>{option.value === value && <Check className="h-3.5 w-3.5" />}</button>
+  ));
+
+  const menu = mobile ? (
+    <MobileSheetShell isOpen={open} onClose={() => setOpen(false)} placement="bottom" layer="modalOverlay" ariaLabel={ariaLabel}>
+      <div ref={menuRef} data-calendar-portal="true" role="listbox" aria-label={ariaLabel} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()} className="mx-3 mb-6 max-h-[55dvh] overflow-y-auto rounded-2xl border border-[#4E4F50] bg-[#3A3B3C] p-2">
+        <div className="mb-1 flex items-center justify-between border-b border-[#4E4F50] px-2 py-2"><span className="text-sm font-semibold text-slate-100">{ariaLabel}</span><button type="button" onClick={() => setOpen(false)} className="flex h-8 w-8 items-center justify-center rounded-full text-slate-400 hover:bg-[#4E4F50]" aria-label="Close"><X className="h-4 w-4" /></button></div>
+        {optionItems}
+      </div>
+    </MobileSheetShell>
+  ) : open && typeof document !== 'undefined' ? createPortal(
+    <div ref={menuRef} data-calendar-portal="true" role="listbox" aria-label={ariaLabel} style={{ left: position.left, top: position.top, width: position.width, maxHeight: position.maxHeight }} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()} className="fixed z-[420] overflow-y-auto rounded-xl border border-[#4E4F50] bg-[#3A3B3C] p-1">
+      {optionItems}
+    </div>,
+    document.body
+  ) : null;
 
   return <><button ref={buttonRef} type="button" disabled={disabled} aria-label={ariaLabel} aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen((current) => !current)} className={`flex w-full items-center justify-between gap-2 rounded-xl border border-[#4E4F50] bg-[#252728] text-left text-slate-100 transition-colors hover:bg-[#303233] focus-visible:border-[#C7F33C] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${compact ? 'px-2 py-1 text-[11px]' : 'px-3 py-2.5 text-sm'}`}><span className="truncate">{selected?.label}</span><ChevronDown className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} /></button>{menu}</>;
 }

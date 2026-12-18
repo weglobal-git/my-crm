@@ -169,7 +169,7 @@ export function DialogProvider({ children }: { children: ReactNode }) {
       <ModalShell
         isOpen={confirmState.isOpen}
         onClose={() => handleConfirmClose(false)}
-        size="sm"
+        size="compact"
         layer="confirm"
         hideHeader
         ariaLabel={confirmState.options?.title || "Confirm action"}

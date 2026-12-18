@@ -19,6 +19,7 @@ import { IconMap } from "@/lib/menu-registry";
 import { useSidebar } from "./SidebarContext";
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
+import { ModalShell, SlideOverPanel } from "@/components/ui/overlays";
 
 interface FlattenedMenuItem {
   key: string;
@@ -539,19 +540,17 @@ export function Sidebar() {
       {/* ============================================================ */}
       {/* 2. TABLET SLIDE-OUT DRAWER (768px - 1023px, or lg:hidden)   */}
       {/* ============================================================ */}
-      {isTabletSidebarOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
-          {/* Backdrop Overlay */}
-          <div
-            className="fixed inset-0 bg-black/60 backdrop-blur-sm transition-opacity"
-            onClick={() => setIsTabletSidebarOpen(false)}
-          />
-          {/* Slide-out Drawer */}
-          <aside className="fixed top-0 left-0 h-screen w-64 bg-[#252728] border-r border-[#1C1C1D] z-50 transition-transform flex flex-col">
-            {renderSidebarContent(true)}
-          </aside>
-        </div>
-      )}
+      <SlideOverPanel
+        isOpen={isTabletSidebarOpen}
+        onClose={() => setIsTabletSidebarOpen(false)}
+        side="left"
+        hideHeader
+        noBodyPadding
+        disableSwipe
+        ariaLabel="Navigation sidebar"
+      >
+        {renderSidebarContent(true)}
+      </SlideOverPanel>
 
       {/* ============================================================ */}
       {/* 3. FLOATING BOTTOM PILL & COLUMN NAVIGATION (< 1280px - xl:hidden) */}
@@ -584,7 +583,7 @@ export function Sidebar() {
         >
           {/* Left: Find button / Animated Search Input */}
           {isMobileSearchExpanded && pageSearchConfig ? (
-            <div className="flex items-center bg-[#252728] border border-[#C7F33C] rounded-full py-1 pl-2.5 pr-1.5 gap-1.5 w-44 sm:w-52 transition-all duration-300 ease-out animate-in fade-in zoom-in-95">
+            <div className="flex items-center bg-[#252728] border border-[#C7F33C] rounded-full py-1 pl-2.5 pr-1.5 gap-1.5 w-44 sm:w-52 transition-all duration-200 ease-out">
               <Search className="w-3.5 h-3.5 text-[#C7F33C] shrink-0" />
               <input
                 ref={mobileSearchInputRef}
@@ -724,172 +723,167 @@ export function Sidebar() {
       {/* ============================================================ */}
       {/* 4. MOBILE MENU DRAWER SHEET (< 768px - md:hidden)           */}
       {/* ============================================================ */}
-      {isMobileMenuOpen && (
-        <div className="md:hidden fixed inset-0 z-30 bg-[#252728] flex flex-col pb-24 px-4 overflow-y-auto">
-          {/* Workspace Title & Close (Sticky on top) */}
-          <div className="sticky top-0 z-10 bg-[#252728] flex items-center justify-between pt-4 pb-4 border-b border-[#1C1C1D] mb-4 shrink-0">
-            <div className="flex items-center gap-2">
-              <div className="w-7 h-7 rounded-md bg-gradient-to-tr from-purple-600 to-indigo-500 flex items-center justify-center text-white font-bold text-xs">
-                SB
-              </div>
-              <span className="font-semibold text-slate-100 text-base">
-                SB Interlab CRM
-              </span>
+      <SlideOverPanel
+        isOpen={isMobileMenuOpen}
+        onClose={() => setIsMobileMenuOpen(false)}
+        size="compact"
+        ariaLabel="Navigation Menu"
+        title={
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-md bg-gradient-to-tr from-purple-600 to-indigo-500 flex items-center justify-center text-white font-bold text-xs">
+              SB
             </div>
-            <button
-              onClick={() => setIsMobileMenuOpen(false)}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C]"
-            >
-              <XIcon className="w-5 h-5" />
-            </button>
+            <span className="font-semibold text-slate-100 text-base">
+              SB Interlab CRM
+            </span>
           </div>
+        }
+      >
+        <div className="flex flex-col space-y-1 pb-16">
+          {allSearchableItems.map((item) => {
+            const Icon = item.iconName ? IconMap[item.iconName] || LayoutDashboard : LayoutDashboard;
+            const isActive = pathname === item.href || (item.href !== "/" && pathname.startsWith(`${item.href}/`));
 
-          {/* Menu Items List */}
-          <div className="flex flex-col space-y-1">
-            {allSearchableItems.map((item) => {
-              const Icon = item.iconName ? IconMap[item.iconName] || LayoutDashboard : LayoutDashboard;
-              const isActive = pathname === item.href || (item.href !== "/" && pathname.startsWith(`${item.href}/`));
-
-              return (
-                <Link
-                  key={item.key}
-                  href={item.href}
-                  onMouseEnter={() => handleIntentPrefetch(item.href)}
-                  onMouseLeave={handleCancelPrefetch}
-                  onFocus={() => handleIntentPrefetch(item.href)}
-                  onBlur={handleCancelPrefetch}
-                  onClick={() => setIsMobileMenuOpen(false)}
-                  className={`
-                    flex items-center justify-between px-3.5 py-3 rounded-xl transition-colors
-                    ${isActive 
-                      ? "bg-[#3A3B3C] text-slate-100" 
-                      : "text-slate-300 hover:bg-[#3A3B3C]/50"}
-                  `}
-                >
-                  <div className="flex items-center gap-3">
-                    <Icon className={`w-5 h-5 ${isActive ? "text-[#C7F33C]" : "text-slate-400"}`} />
-                    <div className="flex flex-col">
-                      <span className="font-medium text-xs text-slate-100">{item.label}</span>
-                      {item.parentLabel && (
-                        <span className="text-xs text-slate-400">{item.parentLabel}</span>
-                      )}
-                    </div>
+            return (
+              <Link
+                key={item.key}
+                href={item.href}
+                onMouseEnter={() => handleIntentPrefetch(item.href)}
+                onMouseLeave={handleCancelPrefetch}
+                onFocus={() => handleIntentPrefetch(item.href)}
+                onBlur={handleCancelPrefetch}
+                onClick={() => setIsMobileMenuOpen(false)}
+                className={`
+                  flex items-center justify-between px-3.5 py-3 rounded-xl transition-colors
+                  ${isActive 
+                    ? "bg-[#3A3B3C] text-slate-100" 
+                    : "text-slate-300 hover:bg-[#3A3B3C]/50"}
+                `}
+              >
+                <div className="flex items-center gap-3">
+                  <Icon className={`w-5 h-5 ${isActive ? "text-[#C7F33C]" : "text-slate-400"}`} />
+                  <div className="flex flex-col">
+                    <span className="font-medium text-xs text-slate-100">{item.label}</span>
+                    {item.parentLabel && (
+                      <span className="text-xs text-slate-400">{item.parentLabel}</span>
+                    )}
                   </div>
-                  {isActive && (
-                    <span className="w-2 h-2 rounded-full bg-[#C7F33C]" />
-                  )}
-                </Link>
-              );
-            })}
-          </div>
+                </div>
+                {isActive && (
+                  <span className="w-2 h-2 rounded-full bg-[#C7F33C]" />
+                )}
+              </Link>
+            );
+          })}
         </div>
-      )}
+      </SlideOverPanel>
 
       {/* ============================================================ */}
       {/* 5. DEDICATED FIND SEARCH MODAL (All Viewports)              */}
       {/* ============================================================ */}
-      {isSearchModalOpen && (
-        <div className="fixed inset-0 z-50 bg-[#252728]/95 backdrop-blur-md flex flex-col items-center pt-8 px-4">
-          <div className="w-full max-w-md flex flex-col gap-4">
-            {/* Top Search Input */}
-            <div className="w-full flex items-center bg-[#3A3B3C] border border-[#4E4F50] focus-within:border-[#C7F33C] rounded-xl px-4 py-3 gap-3 transition-colors">
-              <Search className="w-4 h-4 text-slate-400 shrink-0" />
-              <input
-                ref={modalSearchInputRef}
-                autoFocus
-                type="text"
-                value={modalSearchQuery}
-                onChange={(e) => setModalSearchQuery(e.target.value)}
-                onKeyDown={handleModalKeyDown}
-                placeholder="Find"
-                className="flex-1 bg-transparent border-none outline-none text-xs text-slate-100 placeholder-slate-400"
-              />
-              <button
-                onClick={() => setIsSearchModalOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-[#4E4F50] transition-colors"
-                title="Close"
-                aria-label="Close"
-              >
-                <XIcon className="w-4 h-4" />
-              </button>
-            </div>
+      <ModalShell
+        isOpen={isSearchModalOpen}
+        onClose={() => setIsSearchModalOpen(false)}
+        size="compact"
+        layer="modal"
+        hideHeader
+        noBodyPadding
+        ariaLabel="Find menu"
+      >
+        <div className="p-4 flex flex-col gap-3">
+          {/* Top Search Input */}
+          <div className="w-full flex items-center bg-[#3A3B3C] border border-[#4E4F50] focus-within:border-[#C7F33C] rounded-xl px-4 py-3 gap-3 transition-colors">
+            <Search className="w-4 h-4 text-slate-400 shrink-0" />
+            <input
+              ref={modalSearchInputRef}
+              autoFocus
+              type="text"
+              value={modalSearchQuery}
+              onChange={(e) => setModalSearchQuery(e.target.value)}
+              onKeyDown={handleModalKeyDown}
+              placeholder="Find"
+              className="flex-1 bg-transparent border-none outline-none text-xs text-slate-100 placeholder-slate-400"
+            />
+            <button
+              type="button"
+              onClick={() => setIsSearchModalOpen(false)}
+              className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-[#4E4F50] transition-colors cursor-pointer"
+              title="Close"
+              aria-label="Close"
+            >
+              <XIcon className="w-4 h-4" />
+            </button>
+          </div>
 
-            {/* Results List */}
-            <div className="w-full bg-[#3A3B3C]/50 border border-[#1C1C1D] rounded-2xl p-2 max-h-[70vh] overflow-y-auto hide-scrollbar space-y-1">
-              {filteredSearchResults.length === 0 ? (
-                <div className="p-6 text-center text-xs text-slate-400">
-                  No menus found matching &ldquo;{modalSearchQuery}&rdquo;
-                </div>
-              ) : (
-                filteredSearchResults.map((item, idx) => {
-                  const Icon = item.iconName ? IconMap[item.iconName] || LayoutDashboard : LayoutDashboard;
-                  const isSelected = idx === searchSelectedIndex;
+          {/* Results List */}
+          <div className="w-full bg-[#1F2022] border border-[#3A3B3C] rounded-xl p-2 max-h-[60vh] overflow-y-auto hide-scrollbar space-y-1">
+            {filteredSearchResults.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-400">
+                No menus found matching &ldquo;{modalSearchQuery}&rdquo;
+              </div>
+            ) : (
+              filteredSearchResults.map((item, idx) => {
+                const Icon = item.iconName ? IconMap[item.iconName] || LayoutDashboard : LayoutDashboard;
+                const isSelected = idx === searchSelectedIndex;
 
-                  return (
-                    <button
-                      key={item.key}
-                      onClick={() => handleNavigate(item.href)}
-                      onMouseEnter={() => {
-                        setSearchSelectedIndex(idx);
-                        handleIntentPrefetch(item.href);
-                      }}
-                      onMouseLeave={handleCancelPrefetch}
-                      className={`
-                        w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors
-                        ${isSelected 
-                          ? "bg-[#3A3B3C] text-slate-100" 
-                          : "text-slate-300 hover:bg-[#3A3B3C]/40"}
-                      `}
-                    >
-                      <Icon className={`w-4 h-4 shrink-0 ${isSelected ? "text-[#C7F33C]" : "text-slate-400"}`} />
-                      <div className="flex flex-col min-w-0 flex-1">
-                        <span className="text-xs font-medium text-slate-100 truncate">
-                          {item.label}
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => handleNavigate(item.href)}
+                    onMouseEnter={() => {
+                      setSearchSelectedIndex(idx);
+                      handleIntentPrefetch(item.href);
+                    }}
+                    onMouseLeave={handleCancelPrefetch}
+                    className={`
+                      w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors cursor-pointer
+                      ${isSelected 
+                        ? "bg-[#3A3B3C] text-slate-100" 
+                        : "text-slate-300 hover:bg-[#3A3B3C]/40"}
+                    `}
+                  >
+                    <Icon className={`w-4 h-4 shrink-0 ${isSelected ? "text-[#C7F33C]" : "text-slate-400"}`} />
+                    <div className="flex flex-col min-w-0 flex-1">
+                      <span className="text-xs font-medium text-slate-100 truncate">
+                        {item.label}
+                      </span>
+                      {item.parentLabel && (
+                        <span className="text-xs text-slate-400 truncate">
+                          {item.parentLabel}
                         </span>
-                        {item.parentLabel && (
-                          <span className="text-xs text-slate-400 truncate">
-                            {item.parentLabel}
-                          </span>
-                        )}
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
-                    </button>
-                  );
-                })
-              )}
-            </div>
+                      )}
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                  </button>
+                );
+              })
+            )}
           </div>
         </div>
-      )}
+      </ModalShell>
 
       {/* ============================================================ */}
       {/* 6. STANDARDIZED MANAGE MODAL (< 768px - md:hidden)          */}
       {/* ============================================================ */}
-      {isManageModalOpen && pageManageContent && (
-        <div className="md:hidden fixed inset-0 z-30 bg-[#252728] flex flex-col pb-24 px-4 overflow-y-auto animate-in fade-in duration-150">
-          {/* Modal Header (Sticky on top) */}
-          <div className="sticky top-0 z-10 bg-[#252728] flex items-center justify-between pt-4 pb-4 border-b border-[#1C1C1D] mb-4 shrink-0">
-            <div className="flex items-center gap-2">
-              <SlidersHorizontal className="w-4 h-4 text-[#C7F33C]" />
-              <span className="font-semibold text-slate-100 text-base">
-                Manage & Filters
-              </span>
-            </div>
-            <button
-              onClick={() => setIsManageModalOpen(false)}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-[#4E4F50] transition-colors"
-              aria-label="Close Manage"
-            >
-              <XIcon className="w-5 h-5" />
-            </button>
+      <SlideOverPanel
+        isOpen={Boolean(isManageModalOpen && pageManageContent)}
+        onClose={() => setIsManageModalOpen(false)}
+        size="compact"
+        ariaLabel="Manage and Filters"
+        title={
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="w-4 h-4 text-[#C7F33C]" />
+            <span className="font-semibold text-slate-100 text-base">
+              Manage &amp; Filters
+            </span>
           </div>
-
-          {/* Content */}
-          <div className="flex flex-col gap-4 flex-1">
-            {pageManageContent}
-          </div>
+        }
+      >
+        <div className="flex flex-col gap-4 pb-16">
+          {pageManageContent}
         </div>
-      )}
+      </SlideOverPanel>
     </>
   );
 }

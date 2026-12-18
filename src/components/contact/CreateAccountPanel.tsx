@@ -478,7 +478,7 @@ export function CreateAccountPanel({
       onClose={handleClose}
       title="Add New Account"
       subtitle="Register account profile, primary contact, and addresses"
-      widthClass="w-[600px]"
+      size="default"
       noBodyPadding={true}
       headerRight={
         <button

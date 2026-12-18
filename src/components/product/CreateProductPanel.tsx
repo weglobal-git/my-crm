@@ -159,7 +159,7 @@ export function CreateProductPanel({
       onClose={onClose}
       title="Create Product"
       subtitle="Add a new main catalog product and carton specifications"
-      widthClass="w-[650px]"
+      size="default"
     >
       <form onSubmit={handleSubmit} className="flex flex-col gap-5 select-none pb-8">
         {/* Box 1: Product Basic Details */}

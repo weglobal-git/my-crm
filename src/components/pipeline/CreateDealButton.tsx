@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useMemo, useRef, useEffect } from "react";
+import { useState, useMemo } from "react";
 import { Plus, X, AlignLeft, Info, UserPlus } from "lucide-react";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import { OpportunityType, PipelineStage } from "@prisma/client";
 import { createOpportunity } from "@/lib/actions/opportunity";
 import { getCompanies } from "@/lib/actions/company";
@@ -42,28 +43,6 @@ export function CreateDealButton({ stages, companies, disabled = false }: Create
   const [companyId, setCompanyId] = useState("");
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
   const [isMemberDrawerOpen, setIsMemberDrawerOpen] = useState(false);
-  const modalRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleClickOutside = (event: MouseEvent) => {
-      if (isSubmitting || isMemberDrawerOpen) return;
-      if (modalRef.current && !modalRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !isSubmitting && !isMemberDrawerOpen) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isOpen, isSubmitting, isMemberDrawerOpen]);
 
   const { data: fetchedCompanies } = useSWR<CompanyOptionItem[]>(
     isOpen ? 'pipeline-companies' : null,
@@ -228,28 +207,24 @@ export function CreateDealButton({ stages, companies, disabled = false }: Create
         <Plus className={`w-4 h-4 stroke-[2.5] ${disabled ? "text-slate-500" : "text-black"}`} />
       </button>
 
-      {isOpen && <>
-      <div 
-        className={`fixed inset-0 bg-black/40 backdrop-blur-sm z-[100] transition-opacity duration-300 ${isOpen ? "opacity-100" : "opacity-0 pointer-events-none"}`} 
-        onClick={() => isSubmitting ? null : setIsOpen(false)}
-      />
-      
-      <div className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[450px] md:max-w-[calc(100vw-32px)] z-[101] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${isOpen ? "opacity-100 translate-y-0 md:translate-x-0 scale-100" : "opacity-0 translate-y-4 md:translate-x-8 scale-[0.97] pointer-events-none"}`}>
-        <div ref={modalRef} className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden">
-          <div className="flex items-center justify-between p-6 border-b border-[#1C1C1D] shrink-0">
-            <h2 className="text-xl font-bold text-slate-100 flex items-center gap-2">
-              <Plus className="w-5 h-5 text-[#C7F33C]" />
-              Create New Card
-            </h2>
-            <button 
-              onClick={() => setIsOpen(false)}
-              className="p-2 hover:bg-[#3A3B3C] rounded-full transition-colors text-slate-400 hover:text-slate-200"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-
-          <div className="flex-1 overflow-y-auto custom-scrollbar p-6">
+      <SlideOverPanel
+        isOpen={isOpen}
+        onClose={() => {
+          if (!isSubmitting) setIsOpen(false);
+        }}
+        size="compact"
+        noBodyPadding
+        closeOnBackdropClick={!isSubmitting}
+        closeOnEscape={!isSubmitting && !isMemberDrawerOpen}
+        ariaLabel="Create New Card"
+        title={
+          <span className="flex items-center gap-2 text-base font-bold text-slate-100">
+            <Plus className="w-5 h-5 text-[#C7F33C]" />
+            Create New Card
+          </span>
+        }
+      >
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-6">
             <div className="space-y-6">
               {/* Type Selection */}
               <div>
@@ -315,7 +290,7 @@ export function CreateDealButton({ stages, companies, disabled = false }: Create
               </div>
 
               {/* Account Linking */}
-              <div className="animate-in fade-in slide-in-from-top-2 duration-300">
+              <div>
                 <label className="block text-xs font-semibold text-slate-400 mb-2 uppercase tracking-wider pl-1">
                   Link Account {type === "SALES_DEAL" ? (
                     <span className="text-rose-500">*</span>
@@ -339,7 +314,7 @@ export function CreateDealButton({ stages, companies, disabled = false }: Create
               </div>
 
               {/* Team Members */}
-              <div className="animate-in fade-in slide-in-from-top-2 duration-300">
+              <div>
                 <label className="block text-xs font-semibold text-slate-400 mb-2 uppercase tracking-wider pl-1 flex items-center justify-between">
                   <span>Team Members</span>
                   {selectedMemberIds.length > 0 && (
@@ -396,7 +371,7 @@ export function CreateDealButton({ stages, companies, disabled = false }: Create
           <div className="p-6 border-t border-[#1C1C1D] shrink-0 bg-[#252728] flex justify-end gap-3">
             <button 
               onClick={() => setIsOpen(false)}
-              className="px-5 py-2.5 text-xs font-semibold text-slate-300 hover:text-white transition-colors hover:bg-[#3A3B3C] rounded-lg"
+              className="px-5 py-2.5 text-xs font-semibold text-slate-300 hover:text-white transition-colors hover:bg-[#3A3B3C] rounded-lg cursor-pointer"
               disabled={isSubmitting}
             >
               Cancel
@@ -404,7 +379,7 @@ export function CreateDealButton({ stages, companies, disabled = false }: Create
             <button 
               onClick={handleCreate}
               disabled={isSubmitting}
-              className="px-5 py-2.5 text-xs font-bold bg-[#C7F33C] text-black rounded-lg hover:bg-[#b0d932] transition-colors disabled:opacity-50 flex items-center gap-2"
+              className="px-5 py-2.5 text-xs font-bold bg-[#C7F33C] text-black rounded-lg hover:bg-[#b0d932] transition-colors disabled:opacity-50 flex items-center gap-2 cursor-pointer"
             >
               {isSubmitting ? "Creating..." : (
                 <>
@@ -414,8 +389,7 @@ export function CreateDealButton({ stages, companies, disabled = false }: Create
               )}
             </button>
           </div>
-        </div>
-      </div>
+      </SlideOverPanel>
 
       {/* Shared Member Select Drawer */}
       <MemberSelectDrawer
@@ -433,7 +407,6 @@ export function CreateDealButton({ stages, companies, disabled = false }: Create
           setIsMemberDrawerOpen(false);
         }}
       />
-      </>}
     </>
   );
 }

@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import useSWR from 'swr';
+import { ModalShell } from '@/components/ui/overlays';
 import {
   Check,
   Loader2,
@@ -322,7 +323,7 @@ export function DealAiMemoryContent({
         <div className="flex items-center justify-between px-4 py-3 border-b border-[#3A3B3C]">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-7 h-7 rounded-xl bg-[#1C1C1D] border border-[#4E4F50] flex items-center justify-center text-slate-200 shrink-0">
-              <GeminiIcon className="w-3.5 h-3.5 text-[#8AB4F8]" />
+              <GeminiIcon thinking={isConsolidating} className="w-4 h-4 text-[#8AB4F8]" />
             </div>
             <div className="min-w-0">
               <h3 className="text-xs font-semibold text-slate-100 truncate">
@@ -687,11 +688,15 @@ export function DealAiMemoryModal({
   isAdmin,
   canManageRules,
 }: DealAiMemoryModalProps) {
-  if (!isOpen) return null;
   return (
-    <div
-      className="fixed inset-0 z-[260] flex items-center justify-center bg-black/65 backdrop-blur-xs p-4"
-      onClick={onClose}
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      size="default"
+      layer="modal"
+      hideHeader
+      noBodyPadding
+      ariaLabel="AI Memory"
     >
       <DealAiMemoryContent
         companyId={companyId}
@@ -700,6 +705,6 @@ export function DealAiMemoryModal({
         canManageRules={canManageRules}
         onClose={onClose}
       />
-    </div>
+    </ModalShell>
   );
 }

@@ -13,6 +13,11 @@ import type {
   DealChannelThreadDTO,
 } from './types';
 import { buildDealIntelligenceContext } from './context';
+import {
+  extractCleanEmails,
+  normalizeSinglePhoneForStorage,
+  normalizeWhatsAppPhoneForCountry,
+} from '@/lib/contact/contact-data-normalization';
 
 function runBackgroundJob(task: () => Promise<void> | void) {
   try {
@@ -27,16 +32,14 @@ function runBackgroundJob(task: () => Promise<void> | void) {
 }
 
 /**
- * Normalizes a phone input into a clean E.164-like string (defaults Thai leading 0 to +66 for WhatsApp).
+ * Normalizes a phone input into E.164 (country-aware for WhatsApp so foreign `0...`
+ * numbers are never silently prefixed with Thailand `+66`).
  */
-function normalizePhoneInput(raw: string, forWhatsApp: boolean): string {
-  const cleaned = raw.trim().replace(/[\s()-]+/g, '');
-  if (!cleaned) return '';
-  if (cleaned.startsWith('+')) return cleaned;
-  if (forWhatsApp && cleaned.startsWith('0') && cleaned.length >= 9) {
-    return `+66${cleaned.slice(1)}`;
+function normalizePhoneInput(raw: string, forWhatsApp: boolean, country?: string | null): string {
+  if (forWhatsApp) {
+    return normalizeWhatsAppPhoneForCountry(raw, country);
   }
-  return cleaned;
+  return normalizeSinglePhoneForStorage(raw, country);
 }
 
 function serializeChannelThread(t: {
@@ -105,16 +108,13 @@ export async function getDealChannelBindingsForDeal(
     }),
   ]);
 
-  const emailSet = new Set<string>();
-  if (ctx?.deal.company) {
-    if (ctx.deal.company.email) emailSet.add(ctx.deal.company.email.trim());
-    for (const e of ctx.deal.company.emails ?? []) {
-      if (e.trim()) emailSet.add(e.trim());
-    }
-    for (const c of ctx.deal.company.contacts ?? []) {
-      if (c.email?.trim()) emailSet.add(c.email.trim());
-    }
-  }
+  const suggestedEmails = ctx?.deal.company
+    ? extractCleanEmails([
+        ctx.deal.company.email,
+        ...(ctx.deal.company.emails ?? []),
+        ...(ctx.deal.company.contacts?.flatMap((c) => [c.email, ...(c.emails ?? [])]) ?? []),
+      ]).slice(0, 6)
+    : [];
 
   const boundThreads = boundRows.map(serializeChannelThread);
   const availableLineGroups = lineGroupRows.map(serializeChannelThread);
@@ -126,7 +126,7 @@ export async function getDealChannelBindingsForDeal(
     boundThreads,
     availableLineGroups,
     suggestedPhones: ctx?.detectedPhones ?? [],
-    suggestedEmails: Array.from(emailSet).slice(0, 6),
+    suggestedEmails,
     hasInteractiveChatChannel,
   };
 }
@@ -147,7 +147,7 @@ export async function bindChannelToDealForActor(
 ): Promise<{ success: boolean; thread?: DealChannelThreadDTO; error?: string }> {
   const deal = await prisma.opportunity.findUnique({
     where: { id: input.dealId },
-    select: { id: true, companyId: true, topic: true },
+    select: { id: true, companyId: true, topic: true, company: { select: { country: true } } },
   });
   if (!deal) {
     return { success: false, error: 'Deal card not found.' };
@@ -190,11 +190,11 @@ export async function bindChannelToDealForActor(
       return updated;
     });
   } else if (input.platform === 'WHATSAPP_COEX') {
-    const phone = normalizePhoneInput(input.identifier || '', true);
-    if (!phone || phone.replace(/\D/g, '').length < 8) {
+    const phone = normalizePhoneInput(input.identifier || '', true, deal.company?.country);
+    if (!phone || !phone.startsWith('+') || phone.replace(/\D/g, '').length < 8) {
       return {
         success: false,
-        error: 'Please enter a valid customer WhatsApp number (e.g. +66... or +1...).',
+        error: 'Please enter a valid customer WhatsApp number with country code (e.g. +66..., +966..., or +1...).',
       };
     }
     const label = (input.displayName || '').trim() || phone;
@@ -234,8 +234,8 @@ export async function bindChannelToDealForActor(
       return upserted;
     });
   } else if (input.platform === 'EMAIL') {
-    const email = (input.identifier || '').trim().toLowerCase();
-    if (!email || !email.includes('@')) {
+    const [email] = extractCleanEmails([input.identifier], { fixHomoglyphs: true });
+    if (!email) {
       return { success: false, error: 'Please enter a valid email address.' };
     }
     const extId = `deal:${deal.id}:${email}`;
@@ -268,7 +268,7 @@ export async function bindChannelToDealForActor(
     });
   } else {
     const rawRef = (input.identifier || input.displayName || 'Offline call').trim();
-    const phoneNorm = normalizePhoneInput(input.identifier || '', false);
+    const phoneNorm = normalizePhoneInput(input.identifier || '', false, deal.company?.country);
     const slug = rawRef.toLowerCase().replace(/[^a-z0-9+]+/g, '-').slice(0, 60) || 'phone';
     const extId = `deal:${deal.id}:${slug}`;
     const label = (input.displayName || '').trim()

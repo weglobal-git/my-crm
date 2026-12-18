@@ -287,7 +287,7 @@ export function EditAccountPanel({
       activeTab={safeActiveTab}
       onTabChange={setActiveTab}
       onTabHover={handleTabHover}
-      widthClass="w-[600px]"
+      size="default"
       noBodyPadding={true}
       bottomDockId="account-panel-chat-dock"
     >

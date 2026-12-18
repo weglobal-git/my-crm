@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import { createPortal } from "react-dom";
 import { useSession } from "next-auth/react";
+import { ModalShell } from "@/components/ui/overlays";
 import { QuoteStatus } from "@prisma/client";
 import {
   X,
@@ -218,7 +218,7 @@ const ModernToggleRow = ({
         }`}
       >
         <span
-          className={`w-3.5 h-3.5 rounded-full bg-black shadow-xs transition-transform transform ${
+          className={`w-3.5 h-3.5 rounded-full bg-black transition-transform transform ${
             checked ? "translate-x-3.5 bg-black" : "translate-x-0 bg-slate-400"
           }`}
         />
@@ -1743,12 +1743,20 @@ export function ProductCatalogPrintModal({
     URL.revokeObjectURL(url);
   };
 
-  if (!isOpen || typeof document === "undefined") return null;
-
-  return createPortal(
-    <div
-      id="catalog-print-overlay"
-      className="fixed inset-0 z-[350] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-6 overflow-y-auto"
+  return (
+    <ModalShell
+      isOpen={isOpen}
+      onClose={requestClose}
+      size="workspace"
+      layer="modal"
+      hideHeader
+      noBodyPadding
+      printable
+      overlayId="catalog-print-overlay"
+      closeOnBackdropClick={false}
+      closeOnEscape={!showUnsavedCloseConfirm && !isSaveCatalogModalOpen}
+      surfaceClassName="bg-[#1C1D1E]"
+      ariaLabel="Product Catalog and Quotation Studio"
     >
       {/* High-Fidelity Print Stylesheet */}
       <style
@@ -1806,7 +1814,6 @@ export function ProductCatalogPrintModal({
             min-height: 0 !important;
             max-height: none !important;
             overflow: visible !important;
-            box-shadow: none !important;
             border: none !important;
             border-radius: 0 !important;
             background: white !important;
@@ -1851,10 +1858,6 @@ export function ProductCatalogPrintModal({
             padding-left: 10mm !important;
             padding-right: 10mm !important;
             border: none !important;
-            box-shadow: none !important;
-          }
-          #catalog-print-container * {
-            box-shadow: none !important;
           }
           .catalog-grid-pages {
             display: block !important;
@@ -1874,7 +1877,6 @@ export function ProductCatalogPrintModal({
             margin: 0 !important;
             border: none !important;
             border-radius: 0 !important;
-            box-shadow: none !important;
             padding: 2mm 0 !important;
             display: block !important;
             background: white !important;
@@ -1923,7 +1925,6 @@ export function ProductCatalogPrintModal({
             background: transparent !important;
             padding: 0 !important;
             outline: none !important;
-            box-shadow: none !important;
             font-weight: inherit !important;
             color: inherit !important;
           }
@@ -1962,7 +1963,6 @@ export function ProductCatalogPrintModal({
           .formal-quotation-sheet select {
             border: none !important;
             background: transparent !important;
-            box-shadow: none !important;
             outline: none !important;
             appearance: none !important;
             font-size: inherit !important;
@@ -1979,7 +1979,7 @@ export function ProductCatalogPrintModal({
       {/* Modal Container: Full-height sleek layout without top bar clutter */}
       <div
         id="catalog-print-card"
-        className="relative w-full max-w-6xl xl:max-w-7xl h-[94vh] bg-[#1C1D1E] border border-[#3E4042] rounded-2xl flex flex-col overflow-hidden my-auto shadow-2xl"
+        className="relative flex-1 min-h-0 flex flex-col overflow-hidden"
       >
         {/* Modal Main Body (2-Column Layout: Left Sidebar + Right Printable Document) */}
         <div className="print-flex-container flex-1 min-h-0 flex flex-row overflow-hidden">
@@ -2295,7 +2295,7 @@ export function ProductCatalogPrintModal({
                           onClick={() => setSortBy("type")}
                           className={`py-1.5 px-1 rounded-lg text-[10.5px] font-semibold text-center cursor-pointer transition-colors ${
                             sortBy === "type"
-                              ? "bg-[#C7F33C] text-black font-bold shadow-2xs"
+                              ? "bg-[#C7F33C] text-black font-bold"
                               : "text-slate-400 hover:text-white hover:bg-[#353638]"
                           }`}
                         >
@@ -2306,7 +2306,7 @@ export function ProductCatalogPrintModal({
                           onClick={() => setSortBy("brand")}
                           className={`py-1.5 px-1 rounded-lg text-[10.5px] font-semibold text-center cursor-pointer transition-colors ${
                             sortBy === "brand"
-                              ? "bg-[#C7F33C] text-black font-bold shadow-2xs"
+                              ? "bg-[#C7F33C] text-black font-bold"
                               : "text-slate-400 hover:text-white hover:bg-[#353638]"
                           }`}
                         >
@@ -2317,7 +2317,7 @@ export function ProductCatalogPrintModal({
                           onClick={() => setSortBy("default")}
                           className={`py-1.5 px-1 rounded-lg text-[10.5px] font-semibold text-center cursor-pointer transition-colors ${
                             sortBy === "default"
-                              ? "bg-[#C7F33C] text-black font-bold shadow-2xs"
+                              ? "bg-[#C7F33C] text-black font-bold"
                               : "text-slate-400 hover:text-white hover:bg-[#353638]"
                           }`}
                         >
@@ -2872,22 +2872,23 @@ export function ProductCatalogPrintModal({
             <button
               type="button"
               onClick={requestClose}
-              className="absolute top-4 right-4 z-40 p-2 bg-[#252627]/85 hover:bg-[#353638] text-slate-300 hover:text-white rounded-xl border border-[#3E4042] shadow-md backdrop-blur-md transition-all cursor-pointer print-hidden"
+              className="absolute top-4 right-4 z-40 p-2 bg-[#252627]/85 hover:bg-[#353638] text-slate-300 hover:text-white rounded-xl border border-[#3E4042] backdrop-blur-md transition-all cursor-pointer print-hidden"
               title="Close Catalog"
             >
               <X className="w-4 h-4" />
             </button>
 
             {/* Unsaved Quotation Changes Confirmation Modal */}
-            {showUnsavedCloseConfirm && (
-              <div
-                className="fixed inset-0 z-[460] bg-black/75 flex items-center justify-center p-4 print-hidden"
-                onClick={() => setShowUnsavedCloseConfirm(false)}
-              >
-                <div
-                  className="w-full max-w-md bg-[#252728] border border-[#4E4F50] rounded-2xl p-5 space-y-4"
-                  onClick={(e) => e.stopPropagation()}
-                >
+            <ModalShell
+              isOpen={showUnsavedCloseConfirm}
+              onClose={() => setShowUnsavedCloseConfirm(false)}
+              size="compact"
+              layer="confirm"
+              hideHeader
+              surfaceClassName="print-hidden"
+              ariaLabel="Unsaved Quotation Changes"
+            >
+              <div className="space-y-4">
                   <div className="flex items-start gap-3">
                     <span className="w-9 h-9 rounded-xl bg-amber-950/50 border border-amber-700/60 text-amber-400 flex items-center justify-center shrink-0">
                       <AlertTriangle className="w-4 h-4" />
@@ -2953,9 +2954,8 @@ export function ProductCatalogPrintModal({
                       <span>Save Draft &amp; Close</span>
                     </button>
                   </div>
-                </div>
               </div>
-            )}
+            </ModalShell>
 
             {/* Scrollable Printable Document Container */}
             <div
@@ -4174,7 +4174,6 @@ export function ProductCatalogPrintModal({
         </div>
       </div>
     </div>
-  </div>,
-  document.body
+  </ModalShell>
   );
 }

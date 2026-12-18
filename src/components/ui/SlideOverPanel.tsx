@@ -25,14 +25,13 @@ export interface SlideOverPanelProps {
   subtitle?: React.ReactNode;
   headerRight?: React.ReactNode;
   subBar?: React.ReactNode;
+  footer?: React.ReactNode;
   tabs?: SlideOverTab[];
   activeTab?: string;
   onTabChange?: (tabKey: string) => void;
   onTabHover?: (tabKey: string) => void;
-  /** Canonical width token (preferred over raw widthClass). */
+  /** Strictly 2 canonical right-drawer sizes: "compact" (480px) | "default" (640px). */
   size?: DrawerSize;
-  /** Legacy width string kept for backwards compatibility with existing callers. */
-  widthClass?: string;
   /** Canonical z-index layer (preferred over legacy zIndexLevel). */
   layer?: "drawer" | "subDrawer" | "modalOverlay";
   /** Legacy z-index selector kept for backwards compatibility. */
@@ -42,14 +41,17 @@ export interface SlideOverPanelProps {
   noBodyPadding?: boolean;
   bottomDockId?: string;
   ariaLabel?: string;
+  ariaLabelledBy?: string;
   closeOnBackdropClick?: boolean;
   closeOnEscape?: boolean;
+  trapFocus?: boolean;
   disableSwipe?: boolean;
   children: React.ReactNode;
 }
 
 /**
  * Canonical Slide-Over Drawer primitive (Flat Dark CRM · Airbnb Asymmetric Motion):
+ * - Strictly 2 right-side widths: compact (480px) & default (640px); left nav uses fixed 256px
  * - Floating rounded card on desktop (md:inset-y-4 md:right-4 md:rounded-2xl), fullscreen on mobile
  * - Airbnb fade+slide in/out (enter 360ms / exit 160ms, zero scale) + blur(8px) backdrop
  * - Portal to document.body, role="dialog", LIFO Escape stack, ref-counted body scroll lock
@@ -62,12 +64,12 @@ export function SlideOverPanel({
   subtitle,
   headerRight,
   subBar,
+  footer,
   tabs,
   activeTab,
   onTabChange,
   onTabHover,
-  size,
-  widthClass = "w-[750px]",
+  size = "default",
   layer,
   zIndexLevel = "default",
   side = "right",
@@ -75,8 +77,10 @@ export function SlideOverPanel({
   noBodyPadding = false,
   bottomDockId,
   ariaLabel,
+  ariaLabelledBy,
   closeOnBackdropClick = true,
   closeOnEscape = true,
+  trapFocus = false,
   disableSwipe = false,
   children,
 }: SlideOverPanelProps) {
@@ -88,7 +92,7 @@ export function SlideOverPanel({
     containerRef: panelRef,
     closeOnEscape,
     lockBodyScroll: true,
-    trapFocus: false,
+    trapFocus,
   });
 
   const { dragOffset, isDragging, isDismissed, swipeHandlers } = useSwipeToClose({
@@ -101,7 +105,7 @@ export function SlideOverPanel({
   const resolvedLayer =
     layer ?? (zIndexLevel === "modal-overlay" ? "modalOverlay" : "drawer");
   const z = OVERLAY_Z_INDEX[resolvedLayer];
-  const responsiveWidth = resolveDrawerWidthClass(size, widthClass);
+  const responsiveWidth = resolveDrawerWidthClass(size, side);
 
   const isSwiping = !disableSwipe && side === "right" && (isDismissed || dragOffset > 0);
   const positionClass =
@@ -152,6 +156,7 @@ export function SlideOverPanel({
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
         tabIndex={-1}
         {...(disableSwipe || side !== "right" ? {} : swipeHandlers)}
         style={
@@ -172,7 +177,7 @@ export function SlideOverPanel({
         }
         className={`${positionClass} ${z.panel} flex outline-none ${motionClass}`}
       >
-        <div className="flex flex-col h-full w-full rounded-none md:rounded-2xl overflow-hidden border-0 md:border border-[#3A3B3C] bg-[#252728]">
+        <div className="relative flex flex-col h-full w-full rounded-none md:rounded-2xl overflow-hidden border-0 md:border border-[#3A3B3C] bg-[#252728]">
           <div className="flex flex-col md:flex-row flex-1 min-h-0 w-full overflow-hidden">
             {tabs && tabs.length > 0 && (
               <div className="hidden md:flex w-16 bg-[#252728] border-r border-[#1C1C1D] flex-col items-center py-4 gap-3 shrink-0 z-10">
@@ -253,6 +258,12 @@ export function SlideOverPanel({
               >
                 {children}
               </div>
+
+              {footer && (
+                <div className="px-4 py-3 border-t border-[#1C1C1D] shrink-0">
+                  {footer}
+                </div>
+              )}
             </div>
           </div>
 

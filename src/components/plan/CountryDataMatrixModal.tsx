@@ -1,7 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
-import { createPortal } from "react-dom";
+import React, { useMemo, useState } from "react";
 import {
   ExternalLink,
   Loader2,
@@ -10,6 +9,7 @@ import {
   Table2,
   X,
 } from "lucide-react";
+import { ModalShell } from "@/components/ui/overlays";
 import type { ExportPlanSnapshot } from "@/lib/plan/plan-snapshot";
 import {
   buildCountryMasterMatrixRows,
@@ -59,19 +59,6 @@ export function CountryDataMatrixModal({
   const [scope, setScope] = useState<ScopeMode>("TOP30");
   const [decisionFilter, setDecisionFilter] = useState<DecisionFilter>("ALL");
   const [search, setSearch] = useState("");
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [isOpen, onClose]);
 
   const allRows = useMemo(
     () => buildCountryMasterMatrixRows(countries, period.month),
@@ -137,24 +124,21 @@ export function CountryDataMatrixModal({
     });
   }, [scopedRows, decisionFilter, search]);
 
-  if (!isOpen || typeof document === "undefined") return null;
-
   const periodLabel = formatMocPeriodLabel(period.year, period.month);
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/75 backdrop-blur-[2px] p-3 md:p-5"
-      onClick={onClose}
+  return (
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      size="workspace"
+      layer="modal"
+      hideHeader
+      noBodyPadding
+      surfaceClassName="bg-[#1C1C1D]"
+      ariaLabel="Country Data Master Matrix"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Country Data Master Matrix"
-        onClick={(e) => e.stopPropagation()}
-        className="w-[96vw] max-w-[1440px] h-[90vh] bg-[#1C1C1D] border border-[#3A3B3C] rounded-2xl flex flex-col overflow-hidden"
-      >
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[#3A3B3C] bg-[#212223] flex flex-wrap items-center justify-between gap-3 shrink-0">
+      {/* Header */}
+      <div className="px-5 py-3.5 border-b border-[#3A3B3C] bg-[#212223] flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex flex-wrap items-center gap-2.5 min-w-0">
             <Table2 className="w-4 h-4 text-[#C7F33C] shrink-0" />
             <h2 className="text-sm font-semibold text-white">
@@ -449,8 +433,6 @@ export function CountryDataMatrixModal({
             {MATRIX_UI_COPY.footerCountriesUnit}
           </span>
         </div>
-      </div>
-    </div>,
-    document.body
+    </ModalShell>
   );
 }

@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import useSWR, { preload } from "swr";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import { fetchPipelineAiQueueGet } from "@/lib/pipeline-drawer-fetchers";
+import { PIPELINE_CARD_COLORS } from "@/lib/pipeline/card-status-tokens";
 import type { PipelineAiQueueResponseDTO } from "@/lib/pipeline/ai-queue/ai-queue-core";
 
 const loadPipelineAiQueueDrawer = () =>
@@ -54,9 +55,9 @@ export function PipelineAiQueueTrigger({
         onFocus={handlePrefetch}
         className={`h-8 px-3 rounded-full text-xs font-semibold flex items-center gap-1.5 border transition-colors cursor-pointer select-none tabular-nums shrink-0 ${
           criticalCount > 0
-            ? "bg-rose-500/12 border-rose-500/45 text-rose-300 hover:bg-rose-500/20"
+            ? PIPELINE_CARD_COLORS.ai.queueTriggerCritical
             : actionCount > 0
-            ? "bg-[#C7F33C]/12 border-[#C7F33C]/35 text-[#C7F33C] hover:bg-[#C7F33C]/20"
+            ? PIPELINE_CARD_COLORS.ai.queueTriggerAction
             : "bg-[#252728] border-[#3A3B3C] text-slate-300 hover:text-slate-100 hover:bg-[#3A3B3C]"
         } ${className}`}
         title={`AI Action Queue: ${actionCount} action(s) needed across ${data?.totalTracked ?? 0} AI-tracked deals`}
@@ -64,9 +65,9 @@ export function PipelineAiQueueTrigger({
         <GeminiIcon
           className={`w-3.5 h-3.5 shrink-0 ${
             criticalCount > 0
-              ? "text-rose-300"
+              ? "text-[#FCA5A5]"
               : actionCount > 0
-              ? "text-[#C7F33C]"
+              ? "text-[#A78BFA]"
               : "text-slate-400"
           }`}
         />
@@ -75,8 +76,8 @@ export function PipelineAiQueueTrigger({
           <span
             className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${
               criticalCount > 0
-                ? "bg-rose-500 text-white"
-                : "bg-[#C7F33C] text-black"
+                ? PIPELINE_CARD_COLORS.ai.queueBadgeCritical
+                : PIPELINE_CARD_COLORS.ai.queueBadgeAction
             }`}
           >
             {actionCount > 99 ? "99+" : actionCount}

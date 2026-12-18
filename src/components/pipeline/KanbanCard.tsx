@@ -12,6 +12,12 @@ import { updateOpportunityHotNote } from "@/lib/actions/opportunity";
 import { fetchDealActivityLogs } from "@/lib/pipeline-drawer-fetchers";
 import { prefetchCachedDealOverview } from "@/lib/ai-agent/overview-client-cache";
 import { formatBangkokDueDateShort } from "@/lib/business-days";
+import {
+  getCompactCardClasses,
+  getStandardCardSurfaceClass,
+  PIPELINE_CARD_COLORS,
+  resolvePipelineCardVisualState,
+} from "@/lib/pipeline/card-status-tokens";
 
 function formatShortDueDate(dateVal: Date | string): string {
   return formatBangkokDueDateShort(dateVal, { includeYear: false, padDay: true });
@@ -238,7 +244,6 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
     : (deal.owner.name || deal.owner.email || "Unknown Contact");
   const targetOwnerId = deal.ownerId || deal.owner?.id;
   const hasPendingAiPlan = Boolean(deal.hasPendingAiPlan);
-  const hasAiRisk = deal.aiRiskLevel === 'WARNING' || deal.aiRiskLevel === 'CRITICAL';
   const aiEnabled = Boolean(deal.aiEnabled);
   const boardGmailAlertCompanyIds = useContext(BoardGmailAlertsContext);
   const canShowChannelAlerts = canView('activity');
@@ -310,26 +315,13 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
     }
   }, []);
 
+  const visualState = resolvePipelineCardVisualState({ isRed: highlight, isYellow, hasPendingAiPlan });
+
   if (isCompact) {
     const compactAccountLabel = isInternal
       ? (rawCompanyName || "Internal")
       : (rawCompanyName || "No Customer");
-
-    const statusBarClass = hasPendingAiPlan
-      ? "bg-rose-500"
-      : highlight
-      ? "bg-[#C7F33C]"
-      : isYellow
-      ? "bg-[#FACC15]"
-      : "bg-transparent";
-
-    const rowBgClass = hasPendingAiPlan
-      ? "bg-rose-500/[0.07] hover:bg-rose-500/[0.13]"
-      : highlight
-      ? "bg-[#C7F33C]/[0.05] hover:bg-[#C7F33C]/[0.10]"
-      : isYellow
-      ? "bg-[#FACC15]/[0.03] hover:bg-[#3A3B3C]/45"
-      : "bg-transparent hover:bg-[#3A3B3C]/45";
+    const { statusBarClass, rowBgClass } = getCompactCardClasses(visualState);
 
     return (
       <div
@@ -338,7 +330,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
         style={{ outline: 'none' }}
         className={`
           flex items-center gap-2.5 pl-1.5 pr-2 py-2.5 border-b border-[#3A3B3C]/80 relative group/card transition-colors duration-150 outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 select-none
-          ${hasPendingAiPlan ? "ring-1 ring-inset ring-rose-500/60" : ""}
+          ${hasPendingAiPlan ? PIPELINE_CARD_COLORS.ai.compactRing : ""}
           ${rowBgClass}
           ${isDragging ? "opacity-30" : "cursor-pointer"}
         `}
@@ -373,7 +365,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
           }
           className={`w-7 h-7 rounded-full overflow-hidden flex items-center justify-center shrink-0 cursor-pointer transition-all ${
             isAiVirtualOwner
-              ? 'bg-rose-500/15 text-rose-400 ring-1 ring-rose-500/60'
+              ? PIPELINE_CARD_COLORS.ai.virtualAvatarCompact
               : isOwnerFiltered
               ? 'ring-2 ring-[#C7F33C] ring-offset-1 ring-offset-[#252728]'
               : 'ring-1 ring-white/10 hover:ring-white/30'
@@ -401,10 +393,10 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
           <div className="flex items-center justify-between gap-1.5 min-w-0">
             <div
               className={`text-[13px] leading-snug truncate flex-1 min-w-0 ${
-                hasPendingAiPlan
-                  ? 'text-rose-200 font-semibold'
-                  : highlight
+                highlight
                   ? 'text-slate-100 font-medium'
+                  : hasPendingAiPlan
+                  ? 'text-[#EDE9FE] font-semibold'
                   : 'text-slate-200 font-normal'
               }`}
               title={deal.topic}
@@ -478,9 +470,9 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                     onOpenPanel?.('activity');
                   }}
                   title="มีแผนงาน AI รอตรวจอนุมัติ"
-                  className="text-[10px] font-semibold text-rose-400 hover:text-rose-300 flex items-center gap-1 cursor-pointer"
+                  className={PIPELINE_CARD_COLORS.ai.planBadgeCompact}
                 >
-                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
+                  <span className={PIPELINE_CARD_COLORS.ai.planDot} />
                   <span>AI</span>
                 </button>
               )}
@@ -489,11 +481,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                 <span
                   aria-label="AI Overview active"
                   title="AI Overview active (manage inside card header)"
-                  className={`w-5 h-5 rounded flex items-center justify-center shrink-0 pointer-events-none ${
-                    hasPendingAiPlan || hasAiRisk
-                      ? 'text-rose-400'
-                      : 'text-violet-400'
-                  }`}
+                  className={`w-5 h-5 rounded flex items-center justify-center shrink-0 pointer-events-none ${PIPELINE_CARD_COLORS.ai.iconCompactDefault}`}
                 >
                   <GeminiIcon className="w-3 h-3" />
                 </span>
@@ -608,6 +596,8 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
     );
   }
 
+  const standardSurfaceClass = getStandardCardSurfaceClass(visualState);
+
   return (
     <div
       id={`deal-card-${deal.id}`}
@@ -615,8 +605,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
       style={{ outline: 'none' }}
       className={`
         flex flex-col gap-2 p-2.5 md:p-2 rounded-2xl md:rounded-[24px] relative overflow-visible group/card h-[220px] transition-all duration-150 outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 select-none hover:z-30
-        ${highlight ? "bg-[#C7F33C]" : "bg-[#3A3B3C]"}
-        ${hasPendingAiPlan ? "border-2 border-rose-500" : !highlight && isYellow ? "border-2 border-[#FACC15]" : ""}
+        ${standardSurfaceClass}
         ${isDragging ? "opacity-30" : "cursor-pointer"}
       `}
       onClick={() => onOpenPanel?.('')}
@@ -635,7 +624,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
         }`}
       >
         <div 
-          className="relative flex items-center shadow-md rounded-full"
+          className="relative flex items-center rounded-full"
           onPointerDown={(e) => e.stopPropagation()}
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
@@ -692,18 +681,18 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                   ? `${contactName} (⌘+Click or Esc to clear filter)`
                   : `${contactName} (⌘+Click to filter by owner)`
               }
-              className={`w-12 h-12 rounded-full overflow-hidden flex items-center justify-center shrink-0 border-2 cursor-pointer hover:border-black/50 hover:border-solid transition-all relative ${
+              className={`w-12 h-12 rounded-full overflow-hidden flex items-center justify-center shrink-0 border-2 cursor-pointer hover:border-white/40 hover:border-solid transition-all relative ${
                 isAiVirtualOwner
-                  ? 'bg-rose-500/15 text-rose-400 border-rose-500/70'
+                  ? PIPELINE_CARD_COLORS.ai.virtualAvatarStandard
                   : isOwnerFiltered
                   ? 'ring-2 ring-white ring-offset-2 ring-offset-[#1C1C1D] border-white'
-                  : hasPendingAiPlan
-                  ? 'border-rose-500'
                   : highlight
-                  ? 'border-[#C7F33C]'
+                  ? PIPELINE_CARD_COLORS.red.standardAvatarBorder
                   : isYellow
-                  ? 'border-[#FACC15]'
-                  : 'border-[#3A3B3C]'
+                  ? PIPELINE_CARD_COLORS.yellow.standardAvatarBorder
+                  : hasPendingAiPlan
+                  ? PIPELINE_CARD_COLORS.ai.standardAvatarBorder
+                  : PIPELINE_CARD_COLORS.normal.standardAvatarBorder
               }`}
             >
               {isAiVirtualOwner ? (
@@ -720,7 +709,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
             </div>
             {deal.teamMembers && deal.teamMembers.length > 0 && (
               <div 
-                className={`absolute -bottom-1 -right-1 w-6 h-6 rounded-full border-2 flex items-center justify-center text-[12px] font-bold z-20 cursor-pointer ${highlight ? 'bg-black text-[#C7F33C] border-[#C7F33C]' : 'bg-slate-300 text-black border-[#3A3B3C]'}`}
+                className={`absolute -bottom-1 -right-1 w-6 h-6 rounded-full border-2 flex items-center justify-center text-[12px] font-bold z-20 cursor-pointer ${highlight ? PIPELINE_CARD_COLORS.red.standardTeamBadge : PIPELINE_CARD_COLORS.normal.standardTeamBadge}`}
                 title={`${deal.teamMembers.length} team members`}
                 onClick={(e) => { 
                   e.stopPropagation(); 
@@ -731,22 +720,18 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               </div>
             )}
             
-            <div className={`absolute -bottom-1 -left-1 w-6 h-6 rounded-full flex items-center justify-center z-20 ${highlight ? 'border-[#a7cc31]' : 'border-[#3A3B3C]'}`}>
+            <div className="absolute -bottom-1 -left-1 w-6 h-6 rounded-full flex items-center justify-center z-20">
               <DealTypeIcon type={deal.type} size="sm" highlight={highlight} isOrange={false} />
             </div>
           </div>
           <div className="flex flex-col flex-1 min-w-0 pr-1 pl-1">
             <div className="flex items-center gap-1.5 mb-1">
-              <div className={`font-semibold text-[13px] leading-tight truncate ${highlight ? 'text-slate-900' : 'text-slate-100'}`} title={deal.topic}>{deal.topic}</div>
+              <div className={`font-semibold text-[13px] leading-tight truncate ${highlight ? PIPELINE_CARD_COLORS.red.standardTitle : PIPELINE_CARD_COLORS.normal.standardTitle}`} title={deal.topic}>{deal.topic}</div>
             </div>
-            <div className={`flex items-center gap-1.5 text-xs truncate ${highlight ? 'text-slate-700' : 'text-slate-400'}`}>
+            <div className={`flex items-center gap-1.5 text-xs truncate ${highlight ? PIPELINE_CARD_COLORS.red.standardSubText : PIPELINE_CARD_COLORS.normal.standardSubText}`}>
               <span className="truncate">{contactName}</span>
               {canViewInformation && deal.type === 'SALES_DEAL' && deal.value != null && deal.value > 0 && (
-                <span className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0 tabular-nums ${
-                  highlight 
-                    ? 'bg-black/15 text-slate-900 border border-black/10' 
-                    : 'bg-[#252728] text-[#C7F33C] border border-[#C7F33C]'
-                }`}>
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold shrink-0 tabular-nums bg-[#252728] text-[#C7F33C] border border-[#C7F33C]/65">
                   {formatDealCurrency(deal.value, deal.currency)}
                 </span>
               )}
@@ -767,7 +752,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
           if (!latestLog) {
             return (
               <div className="flex flex-col justify-center gap-1 mt-1">
-                <p className={`text-xs font-medium italic ${highlight ? 'text-slate-600' : 'text-slate-500'}`}>No activity yet</p>
+                <p className={`text-xs font-medium italic ${highlight ? PIPELINE_CARD_COLORS.red.standardEmptyText : PIPELINE_CARD_COLORS.normal.standardEmptyText}`}>No activity yet</p>
               </div>
             );
           }
@@ -780,18 +765,18 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
             <div className="flex flex-col gap-2 mt-1 flex-1 overflow-hidden">
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-start gap-2 px-2">
-                  <div className={`w-5 h-5 rounded-full overflow-hidden shrink-0 flex items-center justify-center ${highlight ? 'bg-white/40' : 'bg-[#4E4F50]'}`}>
+                  <div className={`w-5 h-5 rounded-full overflow-hidden shrink-0 flex items-center justify-center ${highlight ? 'bg-[#533035]' : 'bg-[#4E4F50]'}`}>
                     {latestLog.user?.image ? (
                       <img src={getOptimizedCloudinaryUrl(latestLog.user.image, 100)} alt={latestLog.user.name || ''} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                     ) : (
-                      <span className={`text-[9px] font-medium ${highlight ? 'text-slate-700' : 'text-slate-300'}`}>
+                      <span className={`text-[9px] font-medium ${highlight ? 'text-rose-100' : 'text-slate-300'}`}>
                         {latestLog.user?.name?.charAt(0).toUpperCase() || 'U'}
                       </span>
                     )}
                   </div>
                   <div className="flex-1 min-w-0 flex flex-col gap-1 overflow-hidden">
                     {cleanText && (
-                      <div className={`text-xs font-medium whitespace-pre-wrap break-words ${images.length > 0 ? 'line-clamp-2' : 'line-clamp-4'} leading-tight mt-0.5 ${highlight ? 'text-slate-800' : 'text-slate-300'}`}>
+                      <div className={`text-xs font-medium whitespace-pre-wrap break-words ${images.length > 0 ? 'line-clamp-2' : 'line-clamp-4'} leading-tight mt-0.5 ${highlight ? PIPELINE_CARD_COLORS.red.standardBodyText : PIPELINE_CARD_COLORS.normal.standardBodyText}`}>
                         {cleanText}
                       </div>
                     )}
@@ -868,7 +853,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
             }}
             className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center justify-center cursor-pointer transition-colors max-w-[130px] shrink-0
               ${isCompanyFiltered ? "ring-2 ring-white ring-offset-2 ring-offset-[#1C1C1D] border-white font-bold" : ""}
-              ${highlight ? "border-transparent bg-black/20 font-mono tracking-wide hover:bg-black/40 text-slate-700" : "bg-[#4E4F50] text-slate-100 hover:bg-slate-500"}
+              ${highlight ? PIPELINE_CARD_COLORS.red.standardCompanyChip : PIPELINE_CARD_COLORS.normal.standardCompanyChip}
             `}
             title={
               rawCompanyName
@@ -899,7 +884,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               title="Customer replied on Gmail — click to respond"
               aria-label="Unread Gmail reply"
               className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
-                highlight ? 'bg-black/15 hover:bg-black/25' : 'bg-[#252728] hover:bg-[#4E4F50]'
+                highlight ? PIPELINE_CARD_COLORS.red.standardIconButton : PIPELINE_CARD_COLORS.normal.standardIconButton
               }`}
             >
               <img
@@ -920,7 +905,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               title="Unanswered WhatsApp message — click to reply"
               aria-label="Unread WhatsApp message"
               className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
-                highlight ? 'bg-black/15 hover:bg-black/25' : 'bg-[#252728] hover:bg-[#4E4F50]'
+                highlight ? PIPELINE_CARD_COLORS.red.standardIconButton : PIPELINE_CARD_COLORS.normal.standardIconButton
               }`}
             >
               <img
@@ -941,7 +926,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               title="New LINE group message — click to view"
               aria-label="Unread LINE message"
               className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
-                highlight ? 'bg-black/15 hover:bg-black/25' : 'bg-[#252728] hover:bg-[#4E4F50]'
+                highlight ? PIPELINE_CARD_COLORS.red.standardIconButton : PIPELINE_CARD_COLORS.normal.standardIconButton
               }`}
             >
               <img
@@ -959,10 +944,10 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                 e.stopPropagation();
                 onOpenPanel?.('activity');
               }}
-              className="px-2 py-1 rounded-full bg-rose-500/15 border border-rose-500/60 text-rose-300 font-semibold text-[11px] tracking-wide flex items-center gap-1 cursor-pointer hover:bg-rose-500/25 shrink-0 transition-all duration-150"
+              className={PIPELINE_CARD_COLORS.ai.planBadgeStandard}
               title="มีแผนงาน AI รอตรวจอนุมัติในแท็บ Activity"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
+              <span className={PIPELINE_CARD_COLORS.ai.planDot} />
               <span>AI Plan</span>
             </button>
           )}
@@ -971,13 +956,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
             <span
               aria-label="AI Overview active"
               title="AI Overview active (manage inside card header)"
-              className={`w-7 h-7 rounded-full flex items-center justify-center pointer-events-none ${
-                highlight
-                  ? 'bg-black/25 text-slate-950 border border-black/20'
-                  : hasPendingAiPlan || hasAiRisk
-                  ? 'bg-rose-500/20 text-rose-300 border border-rose-500/50'
-                  : 'bg-violet-500/20 text-violet-300 border border-violet-400/50'
-              }`}
+              className={`w-7 h-7 rounded-full flex items-center justify-center pointer-events-none ${PIPELINE_CARD_COLORS.ai.iconBadgeStandard}`}
             >
               <GeminiIcon className="w-3.5 h-3.5" />
             </span>
@@ -998,11 +977,9 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                 : 'opacity-0 group-hover/card:opacity-100 pointer-events-none group-hover/card:pointer-events-auto'
             } ${
               isPinned
-                ? highlight
-                  ? 'bg-black/25 text-amber-500 shadow-sm'
-                  : 'bg-amber-400/20 text-amber-400 border border-amber-400/50 shadow-sm'
+                ? 'bg-amber-400/20 text-amber-400 border border-amber-400/50'
                 : highlight
-                ? 'bg-black/15 text-slate-700 hover:bg-black/25 hover:text-slate-900'
+                ? 'bg-[#252728]/80 text-rose-200/75 hover:bg-[#533035] hover:text-amber-300'
                 : 'bg-[#252728] text-slate-400 hover:bg-[#4E4F50] hover:text-amber-400'
             }`}
           >
@@ -1024,10 +1001,10 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               }
               className={`h-7 px-2.5 rounded-full flex items-center gap-1 text-xs font-medium tracking-wide transition-colors cursor-pointer ${
                 highlight
-                  ? 'bg-black/15 text-slate-900 hover:bg-black/25'
+                  ? PIPELINE_CARD_COLORS.red.standardDuePill
                   : isDueToday
-                  ? 'bg-[#FACC15]/20 text-[#FDE047] border border-[#FACC15]/60 hover:bg-[#FACC15]/30 font-semibold'
-                  : 'bg-[#252728] text-[#C7F33C] hover:bg-[#4E4F50]'
+                  ? PIPELINE_CARD_COLORS.yellow.standardDuePill
+                  : PIPELINE_CARD_COLORS.normal.standardDuePill
               }`}
             >
               <BellRing className="w-3.5 h-3.5 shrink-0" />
@@ -1045,7 +1022,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                   ? 'Post-Holiday Yellow Card: Update today (turns Red at 08:00 next working day)'
                   : 'Yellow Card: Clear today — turns Red at 08:00 next working day'
               }
-              className="h-7 px-2.5 rounded-full flex items-center gap-1 text-xs font-semibold tracking-wide transition-colors bg-[#FACC15]/20 text-[#FDE047] border border-[#FACC15]/60 hover:bg-[#FACC15]/30 cursor-pointer"
+              className={`h-7 px-2.5 rounded-full flex items-center gap-1 text-xs tracking-wide transition-colors cursor-pointer ${PIPELINE_CARD_COLORS.yellow.standardDuePill}`}
             >
               {isPostHolidayCheckIn ? (
                 <BellRing className="w-3.5 h-3.5 shrink-0" />

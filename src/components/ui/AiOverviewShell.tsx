@@ -8,7 +8,6 @@ import {
   Building2,
   FileText,
   Landmark,
-  Loader2,
   Package,
   RefreshCw,
 } from "lucide-react";
@@ -300,9 +299,10 @@ export function AiOverviewShell({
       >
         <div className="flex items-center gap-2 min-w-0" title={headerTitleTooltip}>
           <GeminiIcon
+            thinking={Boolean(isLoading || isRefreshing)}
             className={`w-4 h-4 text-[#8AB4F8] shrink-0 transition-transform duration-[260ms] ${
-              isLoading && !content
-                ? "animate-pulse"
+              isLoading || isRefreshing
+                ? "scale-105 opacity-100"
                 : isHidden
                   ? "scale-90 opacity-85"
                   : "scale-100 opacity-100"
@@ -315,9 +315,6 @@ export function AiOverviewShell({
             <span className="px-2 py-0.5 rounded-full bg-[#303134] text-[10.5px] font-medium text-[#BDC1C6] shrink-0">
               {scopeBadge}
             </span>
-          )}
-          {isLoading && !content && (
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#8AB4F8] shrink-0" />
           )}
         </div>
 

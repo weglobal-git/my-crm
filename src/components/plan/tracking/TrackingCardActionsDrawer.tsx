@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React from "react";
 import Link from "next/link";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import {
   Archive,
   ExternalLink,
@@ -60,61 +61,24 @@ export const TrackingCardActionsDrawer = React.memo(
     onPromoteToPipeline,
     onRemoveFromTracking,
   }: TrackingCardActionsDrawerProps) {
-    const drawerRef = useRef<HTMLDivElement>(null);
-
-    useEffect(() => {
-      if (!isOpen) return;
-
-      const handleClickOutside = (e: MouseEvent) => {
-        if (isPromoting) return;
-        if (drawerRef.current && !drawerRef.current.contains(e.target as Node)) {
-          onClose();
-        }
-      };
-
-      const handleKeyDown = (e: KeyboardEvent) => {
-        if (e.key === "Escape" && !isPromoting) {
-          e.stopPropagation();
-          onClose();
-        }
-      };
-
-      document.addEventListener("mousedown", handleClickOutside);
-      document.addEventListener("keydown", handleKeyDown);
-      return () => {
-        document.removeEventListener("mousedown", handleClickOutside);
-        document.removeEventListener("keydown", handleKeyDown);
-      };
-    }, [isOpen, isPromoting, onClose]);
-
     const dateInputValue = card.nextFollowUpAt
       ? card.nextFollowUpAt.slice(0, 10)
       : "";
 
     return (
-      <>
-        {/* Backdrop */}
-        <div
-          className={`fixed inset-0 bg-black/50 backdrop-blur-sm z-[120] transition-opacity duration-300 ${
-            isOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-          }`}
-          onClick={() => {
-            if (!isPromoting) onClose();
-          }}
-        />
-
-        {/* Floating Card Modal (exact DealActionsDrawer geometry) */}
-        <div
-          className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[450px] md:max-w-[calc(100vw-32px)] z-[121] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${
-            isOpen
-              ? "opacity-100 translate-y-0 md:translate-x-0 scale-100"
-              : "opacity-0 translate-y-4 md:translate-x-8 scale-[0.97] pointer-events-none"
-          }`}
-        >
-          <div
-            ref={drawerRef}
-            className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden"
-          >
+      <SlideOverPanel
+        isOpen={isOpen}
+        onClose={() => {
+          if (!isPromoting) onClose();
+        }}
+        size="compact"
+        layer="subDrawer"
+        hideHeader
+        noBodyPadding
+        closeOnBackdropClick={!isPromoting}
+        closeOnEscape={!isPromoting}
+        ariaLabel="Card Actions"
+      >
             {/* Header */}
             <div className="flex items-center justify-between px-5 py-4 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
               <div className="flex items-center gap-3 min-w-0">
@@ -297,9 +261,7 @@ export const TrackingCardActionsDrawer = React.memo(
                 </div>
               </div>
             </div>
-          </div>
-        </div>
-      </>
+      </SlideOverPanel>
     );
   }
 );

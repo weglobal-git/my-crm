@@ -22,6 +22,7 @@ import {
   actionOk,
   type ActionResult,
   isUnfilteredAccountStatusQuery,
+  normalizeContactabilityForSave,
   sanitizeContactContactabilityInput,
 } from "@/lib/contact/action-result";
 import {
@@ -658,10 +659,11 @@ export async function updateContactSafe(
     // Server-authoritative guard: never allow cross-department edits or masked '***'
     // placeholders to overwrite real contact emails or phone numbers.
     const input = sanitizeContactContactabilityInput(rawInput, !isSameDept);
-
-    if (input.name !== undefined && !input.name.trim()) {
-      return actionFail("Person name is required", "VALIDATION");
-    }
+    if (input.name !== undefined && !input.name.trim()) return actionFail("Person name is required", "VALIDATION");
+    const norm = normalizeContactabilityForSave({ ...input, country: input.companyCountry ?? current.company.country });
+    if (!norm.ok) return actionFail(norm.error, "VALIDATION");
+    if (norm.emails !== undefined) { input.email = norm.email; input.emails = norm.emails; }
+    if (norm.phones !== undefined) { input.phone = norm.phone; input.phones = norm.phones; }
 
     const logsToCreate: Prisma.ContactLogCreateManyInput[] = [];
 
@@ -717,55 +719,33 @@ export async function updateContactSafe(
     }
 
     if (input.emails !== undefined) {
-      const nextEmails = input.emails.map((e) => e.trim()).filter(Boolean);
-      const prevEmails = current.emails || (current.email ? [current.email] : []);
-      if (JSON.stringify(nextEmails) !== JSON.stringify(prevEmails)) {
+      const prevEmails = current.emails.length > 0 ? current.emails : (current.email ? [current.email] : []);
+      if (JSON.stringify(input.emails) !== JSON.stringify(prevEmails)) {
         logsToCreate.push({
           contactId,
           userId: actor.id,
           action: "UPDATE",
           fieldName: "Email",
           oldValue: prevEmails.join(", ") || "-",
-          newValue: nextEmails.join(", ") || "-",
-          summary: `Changed email from "${prevEmails.join(", ") || "-"}" to "${nextEmails.join(", ") || "-"}"`,
+          newValue: input.emails.join(", ") || "-",
+          summary: `Changed email from "${prevEmails.join(", ") || "-"}" to "${input.emails.join(", ") || "-"}"`,
         });
       }
-    } else if (input.email !== undefined && (input.email || "") !== (current.email || "")) {
-      logsToCreate.push({
-        contactId,
-        userId: actor.id,
-        action: "UPDATE",
-        fieldName: "Email",
-        oldValue: current.email || "-",
-        newValue: input.email || "-",
-        summary: `Changed email from "${current.email || "-"}" to "${input.email || "-"}"`,
-      });
     }
 
     if (input.phones !== undefined) {
-      const nextPhones = input.phones.map((p) => p.trim()).filter(Boolean);
-      const prevPhones = current.phones || (current.phone ? [current.phone] : []);
-      if (JSON.stringify(nextPhones) !== JSON.stringify(prevPhones)) {
+      const prevPhones = current.phones.length > 0 ? current.phones : (current.phone ? [current.phone] : []);
+      if (JSON.stringify(input.phones) !== JSON.stringify(prevPhones)) {
         logsToCreate.push({
           contactId,
           userId: actor.id,
           action: "UPDATE",
           fieldName: "Phone",
           oldValue: prevPhones.join(", ") || "-",
-          newValue: nextPhones.join(", ") || "-",
-          summary: `Changed phone from "${prevPhones.join(", ") || "-"}" to "${nextPhones.join(", ") || "-"}"`,
+          newValue: input.phones.join(", ") || "-",
+          summary: `Changed phone from "${prevPhones.join(", ") || "-"}" to "${input.phones.join(", ") || "-"}"`,
         });
       }
-    } else if (input.phone !== undefined && (input.phone || "") !== (current.phone || "")) {
-      logsToCreate.push({
-        contactId,
-        userId: actor.id,
-        action: "UPDATE",
-        fieldName: "Phone",
-        oldValue: current.phone || "-",
-        newValue: input.phone || "-",
-        summary: `Changed phone from "${current.phone || "-"}" to "${input.phone || "-"}"`,
-      });
     }
 
     if (input.type !== undefined && input.type !== current.type) {
@@ -1038,19 +1018,16 @@ export async function createContactSafe(
       }
       if (!company) return null;
 
-      const emailsArray = input.emails && input.emails.length > 0
-        ? input.emails.filter(Boolean).map((e) => e.trim())
-        : (input.email ? [input.email.trim()] : []);
-
-      const phonesArray = input.phones && input.phones.length > 0
-        ? input.phones.filter(Boolean).map((p) => p.trim())
-        : (input.phone ? [input.phone.trim()] : []);
+      const normCreate = normalizeContactabilityForSave({ ...input, country: input.companyCountry });
+      if (!normCreate.ok) throw new Error(normCreate.error);
+      const emailsArray = normCreate.emails ?? [];
+      const phonesArray = normCreate.phones ?? [];
 
       const contact = await tx.contact.create({
         data: {
           name: input.name.trim(),
-          email: input.email ? input.email.trim() : (emailsArray[0] || null),
-          phone: input.phone ? input.phone.trim() : (phonesArray[0] || null),
+          email: normCreate.email ?? null,
+          phone: normCreate.phone ?? null,
           role: input.role ? input.role.trim() : null,
           contactDepartment: input.contactDepartment ? input.contactDepartment.trim() : null,
           emails: emailsArray,
@@ -1381,26 +1358,22 @@ export async function saveCompanyAccount(
       changes.push(`Changed name from "${company.name}" to "${trimmedName}"`);
     }
 
-    const newEmails = details.emails !== undefined ? details.emails.map((e) => e.trim()).filter(Boolean) : undefined;
-    const newPhones = details.phones !== undefined ? details.phones.map((p) => p.trim()).filter(Boolean) : undefined;
-    const primaryEmail = newEmails !== undefined ? (newEmails[0] || null) : (details.email !== undefined ? details.email?.trim() || null : company.email);
-    const primaryPhone = newPhones !== undefined ? (newPhones[0] || null) : (details.phone !== undefined ? details.phone?.trim() || null : company.phone);
-    const finalEmails = newEmails !== undefined ? newEmails : (primaryEmail ? [primaryEmail] : company.emails || []);
-    const finalPhones = newPhones !== undefined ? newPhones : (primaryPhone ? [primaryPhone] : company.phones || []);
-
-    if (newEmails !== undefined && JSON.stringify(newEmails) !== JSON.stringify(company.emails)) {
-      changes.push(`Updated company emails (${newEmails.length})`);
-    }
-    if (newPhones !== undefined && JSON.stringify(newPhones) !== JSON.stringify(company.phones)) {
-      changes.push(`Updated company phones (${newPhones.length})`);
-    }
-
     const normalizedCountry =
       details.country !== undefined
-        ? details.country && details.country.trim()
-          ? normalizeCountryName(details.country)
-          : null
+        ? (details.country?.trim() ? normalizeCountryName(details.country) : null)
         : company.country;
+    const normCompany = normalizeContactabilityForSave({ ...details, country: normalizedCountry });
+    if (!normCompany.ok) return actionFail(normCompany.error, "VALIDATION");
+    const primaryEmail = normCompany.emails !== undefined ? (normCompany.email ?? null) : company.email;
+    const primaryPhone = normCompany.phones !== undefined ? (normCompany.phone ?? null) : company.phone;
+    const finalEmails = normCompany.emails !== undefined ? normCompany.emails : company.emails || [];
+    const finalPhones = normCompany.phones !== undefined ? normCompany.phones : company.phones || [];
+    if (normCompany.emails !== undefined && JSON.stringify(finalEmails) !== JSON.stringify(company.emails)) {
+      changes.push(`Updated company emails (${finalEmails.length})`);
+    }
+    if (normCompany.phones !== undefined && JSON.stringify(finalPhones) !== JSON.stringify(company.phones)) {
+      changes.push(`Updated company phones (${finalPhones.length})`);
+    }
     if (details.country !== undefined && (normalizedCountry || "") !== (company.country || "")) {
       changes.push(`Updated country to ${normalizedCountry || "None"}`);
     }

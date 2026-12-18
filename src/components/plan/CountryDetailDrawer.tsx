@@ -1045,7 +1045,7 @@ export function CountryDetailDrawer({
     <SlideOverPanel
       isOpen={Boolean(country)}
       onClose={onClose}
-      widthClass="w-[650px]"
+      size="default"
       tabs={COUNTRY_TABS}
       activeTab={activeTab}
       onTabChange={handleTabChange}

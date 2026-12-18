@@ -41,15 +41,13 @@ export function useCalendarPanelTransition(isOpen: boolean) {
 }
 
 export function calendarPanelBackdropClass(isVisible: boolean) {
-  return `calendar-dialog-backdrop bg-black/40 backdrop-blur-sm transition-opacity duration-300 ${
-    isVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
+  return `calendar-dialog-backdrop bg-black/50 crm-overlay-backdrop ${
+    isVisible ? 'crm-overlay-backdrop-enter' : 'crm-overlay-backdrop-exit'
   }`;
 }
 
 export function calendarPanelMotionClass(isVisible: boolean) {
-  return `calendar-dialog transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${
-    isVisible
-      ? 'translate-y-0 scale-100 opacity-100 md:translate-x-0'
-      : 'pointer-events-none translate-y-4 scale-[0.97] opacity-0 md:translate-x-8 md:translate-y-0'
+  return `calendar-dialog ${
+    isVisible ? 'crm-drawer-right-enter' : 'crm-drawer-right-exit'
   }`;
 }

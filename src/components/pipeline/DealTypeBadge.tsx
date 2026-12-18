@@ -37,7 +37,7 @@ export function DealTypeIcon({
   if (isOrange) {
     return (
       <div
-        className={`${sizeClasses} rounded-full flex items-center justify-center transition-all bg-[#F59E0B] text-slate-950 border border-[#d97706] shadow-sm ${className}`}
+        className={`${sizeClasses} rounded-full flex items-center justify-center transition-all bg-[#F59E0B] text-slate-950 border border-[#d97706] ${className}`}
         title={isSales ? "Sales Deal" : "Internal Task"}
       >
         {isSales ? (
@@ -52,11 +52,7 @@ export function DealTypeIcon({
   if (isSales) {
     return (
       <div
-        className={`${sizeClasses} rounded-full flex items-center justify-center transition-all ${
-          highlight
-            ? "bg-[#C7F33C] text-slate-900 border border-[#a7cc31] shadow-sm"
-            : "bg-[#C7F33C] text-black border border-[#a7cc31]/40 shadow-sm"
-        } ${className}`}
+        className={`${sizeClasses} rounded-full flex items-center justify-center transition-all bg-[#C7F33C] text-black border border-[#a7cc31]/40 ${className}`}
         title="Sales Deal"
       >
         <CircleDollarSign className={iconSizes} />
@@ -69,8 +65,8 @@ export function DealTypeIcon({
     <div
       className={`${sizeClasses} rounded-full flex items-center justify-center transition-all ${
         highlight
-          ? "bg-[#C7F33C] text-slate-900 border border-[#C7F33C] shadow-sm"
-          : "bg-slate-700 text-slate-200 border border-slate-600 shadow-sm"
+          ? "bg-[#533035] text-rose-100 border border-[#E05A5A]/50"
+          : "bg-slate-700 text-slate-200 border border-slate-600"
       } ${className}`}
       title="Internal Task"
     >

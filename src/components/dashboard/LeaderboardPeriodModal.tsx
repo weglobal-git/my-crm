@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { X, SlidersHorizontal, RotateCcw } from "lucide-react";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import { getBangkokMonth, getBangkokYear } from "@/lib/dashboard/sales-overview";
 
 const MONTHS = [
@@ -24,7 +25,6 @@ export function LeaderboardPeriodModal({
   year,
   onApply,
 }: LeaderboardPeriodModalProps) {
-  const modalRef = useRef<HTMLDivElement>(null);
   const currentYear = getBangkokYear();
   const currentMonth = getBangkokMonth();
 
@@ -47,23 +47,6 @@ export function LeaderboardPeriodModal({
     }
   }, [isOpen, year, month]);
 
-  // Escape key listener & body scroll lock
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    if (isOpen) {
-      document.body.style.overflow = "hidden";
-      window.addEventListener("keydown", handleKeyDown);
-    }
-    return () => {
-      document.body.style.overflow = "auto";
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
-
   const handleApply = () => {
     onApply(tempMonth, tempYear);
     onClose();
@@ -77,22 +60,17 @@ export function LeaderboardPeriodModal({
   const hasChanged = tempYear !== year || tempMonth !== month;
 
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        className="fixed inset-0 bg-black/40 backdrop-blur-xs z-[105] transition-opacity duration-300 opacity-100"
-        onClick={onClose}
-      />
-
-      {/* Floating Right Side Drawer (EditPanel matches LeaderboardDrawer size: 500px) */}
-      <div className="fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[500px] md:max-w-[calc(100vw-32px)] z-[106] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right opacity-100 translate-y-0 md:translate-x-0 scale-100">
-        <div
-          ref={modalRef}
-          className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden shadow-2xl"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {/* Header */}
-          <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={onClose}
+      size="compact"
+      layer="subDrawer"
+      hideHeader
+      noBodyPadding
+      ariaLabel="Period and Filters"
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-full bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
                 <SlidersHorizontal className="w-4 h-4 text-[#C7F33C]" />
@@ -136,7 +114,7 @@ export function LeaderboardPeriodModal({
                         onClick={() => setTempYear(yr)}
                         className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs transition-all cursor-pointer ${
                           isSelected
-                            ? "bg-[#C7F33C] text-black font-bold shadow-sm"
+                            ? "bg-[#C7F33C] text-black font-bold"
                             : "bg-[#1E1F20] border border-[#3A3B3C] text-slate-300 hover:border-[#4E4F50] hover:text-white font-medium"
                         }`}
                       >
@@ -180,7 +158,7 @@ export function LeaderboardPeriodModal({
                         onClick={() => setTempMonth(m)}
                         className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs transition-all cursor-pointer ${
                           isSelected
-                            ? "bg-[#C7F33C] text-black font-bold shadow-sm"
+                            ? "bg-[#C7F33C] text-black font-bold"
                             : "bg-[#1E1F20] border border-[#3A3B3C] text-slate-300 hover:border-[#4E4F50] hover:text-white font-medium"
                         }`}
                       >
@@ -227,13 +205,11 @@ export function LeaderboardPeriodModal({
             <button
               type="button"
               onClick={handleApply}
-              className="px-6 py-2 rounded-full bg-[#C7F33C] text-black font-semibold text-xs hover:bg-[#b0d635] transition-colors cursor-pointer shadow-sm"
+              className="px-6 py-2 rounded-full bg-[#C7F33C] text-black font-semibold text-xs hover:bg-[#b0d635] transition-colors cursor-pointer"
             >
               {hasChanged ? "Apply Period" : "Done"}
             </button>
           </div>
-        </div>
-      </div>
-    </>
+    </SlideOverPanel>
   );
 }

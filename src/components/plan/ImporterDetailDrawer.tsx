@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import dynamic from "next/dynamic";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import {
   Anchor,
   Check,
@@ -228,8 +229,6 @@ export function ImporterDetailDrawer({
   onPromptCopied,
   onDismiss,
 }: ImporterDetailDrawerProps) {
-  const [mounted, setMounted] = useState(false);
-  const [internalIsOpen, setInternalIsOpen] = useState(false);
   const [displayImporter, setDisplayImporter] = useState<ImporterDrawerRow | null>(importer);
   const [prevImporterId, setPrevImporterId] = useState<string | null>(importer?.id ?? null);
   const [showMap, setShowMap] = useState(false);
@@ -260,32 +259,6 @@ export function ImporterDetailDrawer({
     setLinkedAccountId(null);
   }
 
-  useEffect(() => {
-    if (isOpen) {
-      queueMicrotask(() => setMounted(true));
-      const timer = setTimeout(() => setInternalIsOpen(true), 10);
-      return () => clearTimeout(timer);
-    }
-    queueMicrotask(() => setInternalIsOpen(false));
-    const timer = setTimeout(() => setMounted(false), 300);
-    return () => clearTimeout(timer);
-  }, [isOpen]);
-
-  // Capture-phase Escape closes only ImporterDetailDrawer without dismissing CountryDetailDrawer underneath
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, { capture: true });
-    return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
-  }, [isOpen, onClose]);
-
-  if (!isOpen && !mounted) return null;
   const active = importer ?? displayImporter;
   if (!active) return null;
 
@@ -509,25 +482,17 @@ export function ImporterDetailDrawer({
   ].filter(Boolean) as Array<{ label: string; value: string; accent?: boolean }>;
 
   return (
-    <>
-      <div
-        className={`fixed inset-0 bg-black/50 backdrop-blur-sm z-[120] transition-opacity duration-300 ${
-          internalIsOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-        }`}
-        onClick={onClose}
-      />
-
-      {/* Minimal Floating 600px Drawer aligned to /pipeline standard */}
-      <div
-        className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[600px] md:max-w-[calc(100vw-32px)] z-[121] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${
-          internalIsOpen
-            ? "opacity-100 translate-y-0 md:translate-x-0 scale-100"
-            : "opacity-0 translate-y-4 md:translate-y-0 md:translate-x-8 scale-[0.97] pointer-events-none"
-        }`}
-      >
-        <div className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden">
-          {/* Compact Header */}
-          <div className="flex items-center justify-between px-5 py-3 border-b border-[#1C1C1D] shrink-0">
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={onClose}
+      size="default"
+      layer="subDrawer"
+      hideHeader
+      noBodyPadding
+      ariaLabel={active.companyName}
+    >
+      {/* Compact Header */}
+      <div className="flex items-center justify-between px-5 py-3 border-b border-[#1C1C1D] shrink-0">
             <div className="min-w-0 pr-3">
               <div className="flex items-center gap-2 min-w-0">
                 <h2
@@ -1123,8 +1088,6 @@ export function ImporterDetailDrawer({
               </section>
             )}
           </div>
-        </div>
-      </div>
-    </>
+    </SlideOverPanel>
   );
 }

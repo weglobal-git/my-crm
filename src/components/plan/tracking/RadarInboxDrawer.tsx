@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
-import { createPortal } from "react-dom";
 import useSWR from "swr";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import {
   BookOpen,
   ChevronRight,
@@ -77,7 +77,7 @@ export function RadarInboxDrawer({
   );
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || (!activeItemId && !isSearching)) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -87,14 +87,12 @@ export function RadarInboxDrawer({
         } else if (isSearching) {
           setIsSearching(false);
           setSearchQuery("");
-        } else {
-          onClose();
         }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [isOpen, activeItemId, isSearching, onClose]);
+  }, [isOpen, activeItemId, isSearching]);
 
   const filteredItems = useMemo(() => {
     const all = inboxData?.items ?? [];
@@ -135,8 +133,6 @@ export function RadarInboxDrawer({
   ) {
     setRenderedItem(activeItem);
   }
-
-  if (!isOpen || typeof document === "undefined") return null;
 
   const handleRefreshReplies = async () => {
     setIsRefreshing(true);
@@ -183,20 +179,18 @@ export function RadarInboxDrawer({
 
   const isDetailOpen = Boolean(railTab !== "playbook" && activeItem);
 
-  return createPortal(
-    <>
-      <div
-        className="fixed inset-0 bg-black/45 backdrop-blur-sm z-[100]"
-        onClick={onClose}
-      />
-
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Radar Inbound Inbox"
-        className="fixed inset-0 md:inset-y-4 md:right-4 md:left-auto w-full md:w-[600px] md:max-w-[calc(100vw-32px)] z-[101] flex"
-      >
-        <div className="flex flex-col md:flex-row w-full h-full rounded-none md:rounded-2xl overflow-hidden border-0 md:border border-[#3A3B3C] bg-[#252728]">
+  return (
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={onClose}
+      size="default"
+      layer="drawer"
+      hideHeader
+      noBodyPadding
+      closeOnEscape={!activeItemId && !isSearching}
+      ariaLabel="Radar Inbound Inbox"
+    >
+      <div className="flex flex-col md:flex-row w-full h-full overflow-hidden bg-[#252728]">
           {/* Left 64px Icon Rail */}
           <div className="hidden md:flex w-16 bg-[#252728] border-r border-[#1C1C1D] flex-col items-center py-3 gap-3 shrink-0">
             {railItems.map((tab) => {
@@ -515,9 +509,7 @@ export function RadarInboxDrawer({
               })}
             </div>
           </div>
-        </div>
       </div>
-    </>,
-    document.body
+    </SlideOverPanel>
   );
 }

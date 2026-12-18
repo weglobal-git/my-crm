@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState, useMemo } from "react";
+import { useState, useMemo } from "react";
 import useSWR, { mutate as globalMutate } from "swr";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import { 
   X, 
   Search, 
@@ -34,7 +35,6 @@ export function LtcDrawer({
   stages,
   onCountUpdate,
 }: LtcDrawerProps) {
-  const drawerRef = useRef<HTMLDivElement>(null);
   const { toast } = useDialog();
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
@@ -67,30 +67,6 @@ export function LtcDrawer({
 
   const isLoading = isSwrLoading && !ltcData;
 
-  // Click outside and Escape key listeners
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleClickOutside = (e: MouseEvent) => {
-      if (drawerRef.current && !drawerRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [isOpen, onClose]);
-
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => {
       const next = new Set(prev);
@@ -119,7 +95,7 @@ export function LtcDrawer({
         prepared
       )
     );
-  }, [ltcData?.accounts, searchQuery]);
+  }, [ltcData, searchQuery]);
 
   // Handle Unqualify Action
   const handleUnqualify = async (companyId: string) => {
@@ -218,50 +194,30 @@ export function LtcDrawer({
     }
   };
 
-  if (!isOpen) return null;
-
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        className="fixed inset-0 bg-black/40 backdrop-blur-sm z-[104] transition-opacity duration-300"
-        onClick={onClose}
-      />
-
-      {/* Floating Drawer Card */}
-      <div className="fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[500px] md:max-w-[calc(100vw-32px)] z-[105] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right">
-        <div
-          ref={drawerRef}
-          className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden shadow-2xl"
-        >
-          {/* Header */}
-          <div className="flex items-center justify-between px-5 py-4 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
-            <div className="flex items-center gap-2.5">
-              <div className="w-7 h-7 rounded-full bg-[#C7F33C]/10 border border-[#C7F33C]/30 flex items-center justify-center shrink-0">
-                <Clock className="w-3.5 h-3.5 text-[#C7F33C]" />
-              </div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-bold text-slate-100">
-                  Long-Time Contacts (LTC)
-                </h2>
-                {ltcData && (
-                  <span className="px-2 py-0.5 rounded-full bg-[#C7F33C]/15 text-[#C7F33C] border border-[#C7F33C]/30 text-[10px] font-bold font-mono tabular-nums">
-                    {ltcData.totalCount} Pending
-                  </span>
-                )}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 hover:bg-[#3A3B3C] rounded-full transition-colors text-slate-400 hover:text-slate-200 cursor-pointer"
-              aria-label="Close"
-            >
-              <X className="w-4 h-4" />
-            </button>
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={onClose}
+      size="compact"
+      noBodyPadding
+      ariaLabel="Long-Time Contacts (LTC)"
+      title={
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-7 h-7 rounded-full bg-[#C7F33C]/10 border border-[#C7F33C]/30 flex items-center justify-center shrink-0">
+            <Clock className="w-3.5 h-3.5 text-[#C7F33C]" />
           </div>
-
-          {/* Subheader: Clean Search & Minimal Refresh */}
+          <span className="text-base font-bold text-slate-100 truncate">
+            Long-Time Contacts (LTC)
+          </span>
+          {ltcData && (
+            <span className="px-2 py-0.5 rounded-full bg-[#C7F33C]/15 text-[#C7F33C] border border-[#C7F33C]/30 text-[10px] font-bold font-mono tabular-nums shrink-0">
+              {ltcData.totalCount} Pending
+            </span>
+          )}
+        </div>
+      }
+    >
+      {/* Subheader: Clean Search & Minimal Refresh */}
           <div className="p-3 border-b border-[#1C1C1D] bg-[#222426]/60 flex items-center gap-2">
             <div className="relative flex-1">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -362,8 +318,6 @@ export function LtcDrawer({
               </div>
             </div>
           </div>
-        </div>
-      </div>
-    </>
+    </SlideOverPanel>
   );
 }

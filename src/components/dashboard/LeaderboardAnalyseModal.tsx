@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import {
   ArrowLeft,
   Sparkles,
@@ -113,7 +114,6 @@ export function LeaderboardAnalyseModal({
   currentYear,
   departmentName,
 }: LeaderboardAnalyseModalProps) {
-  const drawerRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<AnalyseViewMode>("individual");
@@ -143,29 +143,21 @@ export function LeaderboardAnalyseModal({
   }, [isOpen, initialUserId, initialMode, canAnalyseAll, items]);
 
   useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (isUserMenuOpen) {
-          setIsUserMenuOpen(false);
-        } else {
-          onClose();
-        }
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, isUserMenuOpen, onClose]);
-
-  useEffect(() => {
     if (!isUserMenuOpen) return;
     const handleOutside = (e: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
         setIsUserMenuOpen(false);
       }
     };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsUserMenuOpen(false);
+    };
     document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
+    window.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleEscape);
+    };
   }, [isUserMenuOpen]);
 
   // Strict RBAC guard: GENERAL users can ONLY resolve their own `isCurrentUser` item
@@ -204,9 +196,8 @@ export function LeaderboardAnalyseModal({
     });
   }, [canAnalyseAll, items, month, year, currentMonth, currentYear, departmentName, hasSalesAccess]);
 
-  if (!isOpen) return null;
-  if (!canAnalyseAll && !activeItem) return null;
-  if (canAnalyseAll && items.length === 0) return null;
+  const canRender = canAnalyseAll ? items.length > 0 : Boolean(activeItem);
+  const effectiveOpen = isOpen && canRender;
 
   const effectiveMode: AnalyseViewMode = canAnalyseAll ? viewMode : "individual";
   const periodLabelTh =
@@ -231,21 +222,18 @@ export function LeaderboardAnalyseModal({
   };
 
   return (
-    <>
-      {/* Dark Overlay over parent drawer */}
-      <div
-        className="fixed inset-0 bg-black/70 backdrop-blur-xs z-[110] transition-opacity duration-200"
-        onClick={onClose}
-      />
-
-      {/* Right Side Diagnostic Drawer (Flat UI - zero shadows) */}
-      <div className="fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[500px] md:max-w-[calc(100vw-32px)] z-[111] flex">
-        <div
-          ref={drawerRef}
-          className="w-full bg-[#252728] border-0 md:border border-[#4E4F50] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden"
-        >
-          {/* Header with Back Navigation */}
-          <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
+    <SlideOverPanel
+      isOpen={effectiveOpen}
+      onClose={onClose}
+      size="compact"
+      layer="subDrawer"
+      hideHeader
+      noBodyPadding
+      closeOnEscape={!isUserMenuOpen}
+      ariaLabel="Score Analysis"
+    >
+      {/* Header with Back Navigation */}
+      <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
@@ -831,8 +819,6 @@ export function LeaderboardAnalyseModal({
               <span>Back</span>
             </button>
           </div>
-        </div>
-      </div>
-    </>
+    </SlideOverPanel>
   );
 }

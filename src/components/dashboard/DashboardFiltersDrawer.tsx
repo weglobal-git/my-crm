@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import {
   X,
   SlidersHorizontal,
@@ -61,7 +62,6 @@ export function DashboardFiltersDrawer({
   onPrint,
   allowedSections,
 }: DashboardFiltersDrawerProps) {
-  const drawerRef = useRef<HTMLDivElement>(null);
   const currentYear = getBangkokYear();
   const currentMonth = getBangkokMonth();
 
@@ -101,8 +101,9 @@ export function DashboardFiltersDrawer({
     }
   }, [isOpen, year, month, country, account]);
 
-  // Click outside to close dropdowns
+  // Click outside & Escape to close inner dropdowns
   useEffect(() => {
+    if (!isCountryOpen && !isAccountOpen) return;
     const handleDropdownClickOutside = (e: MouseEvent) => {
       if (
         countryDropdownRef.current &&
@@ -117,39 +118,19 @@ export function DashboardFiltersDrawer({
         setIsAccountOpen(false);
       }
     };
-    document.addEventListener("mousedown", handleDropdownClickOutside);
-    return () => document.removeEventListener("mousedown", handleDropdownClickOutside);
-  }, []);
-
-  // Click outside drawer and Escape listener
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleClickOutside = (e: MouseEvent) => {
-      if (drawerRef.current && !drawerRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
+    const handleDropdownEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (isCountryOpen) {
-          setIsCountryOpen(false);
-        } else if (isAccountOpen) {
-          setIsAccountOpen(false);
-        } else {
-          onClose();
-        }
+        setIsCountryOpen(false);
+        setIsAccountOpen(false);
       }
     };
-
-    document.addEventListener("mousedown", handleClickOutside);
-    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("mousedown", handleDropdownClickOutside);
+    window.addEventListener("keydown", handleDropdownEscape);
     return () => {
-      document.removeEventListener("mousedown", handleClickOutside);
-      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("mousedown", handleDropdownClickOutside);
+      window.removeEventListener("keydown", handleDropdownEscape);
     };
-  }, [isOpen, onClose, isCountryOpen, isAccountOpen]);
+  }, [isCountryOpen, isAccountOpen]);
 
   const availableYears = Array.from({ length: 11 }, (_, index) => currentYear - index);
   const hasChanged =
@@ -215,29 +196,17 @@ export function DashboardFiltersDrawer({
   const activeFiltersCount = (tempCountry ? 1 : 0) + (tempAccount ? 1 : 0);
 
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        className={`fixed inset-0 bg-black/40 backdrop-blur-sm z-[100] transition-opacity duration-300 ${
-          isOpen ? "opacity-100" : "opacity-0 pointer-events-none"
-        }`}
-        onClick={onClose}
-      />
-
-      {/* Floating Drawer Card matching PipelineFiltersDrawer */}
-      <div
-        className={`fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[500px] md:max-w-[calc(100vw-32px)] z-[101] flex transition-all duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] md:origin-right ${
-          isOpen
-            ? "opacity-100 translate-y-0 md:translate-x-0 scale-100"
-            : "opacity-0 translate-y-4 md:translate-x-8 scale-[0.97] pointer-events-none"
-        }`}
-      >
-        <div
-          ref={drawerRef}
-          className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden shadow-2xl"
-        >
-          {/* Header */}
-          <div className="flex items-center justify-between p-5 sm:p-6 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={onClose}
+      size="compact"
+      hideHeader
+      noBodyPadding
+      closeOnEscape={!isCountryOpen && !isAccountOpen}
+      ariaLabel="Period and Filters"
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between p-5 sm:p-6 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-full bg-[#3A3B3C] border border-[#4E4F50] flex items-center justify-center shrink-0">
                 <SlidersHorizontal className="w-4 h-4 text-[#C7F33C]" />
@@ -288,7 +257,7 @@ export function DashboardFiltersDrawer({
                           onClick={() => setTempYear(yr)}
                           className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-all cursor-pointer ${
                             isSelected
-                              ? "bg-[#C7F33C] text-black font-bold shadow-sm"
+                              ? "bg-[#C7F33C] text-black font-bold"
                               : "bg-[#1E1F20] border border-[#3A3B3C] text-slate-300 hover:border-[#4E4F50] hover:text-white font-medium"
                           }`}
                         >
@@ -332,7 +301,7 @@ export function DashboardFiltersDrawer({
                           onClick={() => setTempMonth(m)}
                           className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-all cursor-pointer ${
                             isSelected
-                              ? "bg-[#C7F33C] text-black font-bold shadow-sm"
+                              ? "bg-[#C7F33C] text-black font-bold"
                               : "bg-[#1E1F20] border border-[#3A3B3C] text-slate-300 hover:border-[#4E4F50] hover:text-white font-medium"
                           }`}
                         >
@@ -441,7 +410,7 @@ export function DashboardFiltersDrawer({
 
                   {/* Country Dropdown Popover */}
                   {isCountryOpen && (
-                    <div className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-[#252728] border border-[#4E4F50] rounded-xl shadow-2xl p-2 space-y-1.5 animate-in fade-in zoom-in-95 duration-150">
+                    <div className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-[#252728] border border-[#4E4F50] rounded-xl p-2 space-y-1.5">
                       <div className="relative">
                         <Search className="w-3 h-3 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
                         <input
@@ -557,7 +526,7 @@ export function DashboardFiltersDrawer({
 
                   {/* Account Dropdown Popover */}
                   {isAccountOpen && (
-                    <div className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-[#252728] border border-[#4E4F50] rounded-xl shadow-2xl p-2 space-y-1.5 animate-in fade-in zoom-in-95 duration-150">
+                    <div className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-[#252728] border border-[#4E4F50] rounded-xl p-2 space-y-1.5">
                       <div className="relative">
                         <Search className="w-3 h-3 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
                         <input
@@ -870,13 +839,11 @@ export function DashboardFiltersDrawer({
             <button
               type="button"
               onClick={handleApply}
-              className="px-5 py-2 rounded-full bg-[#C7F33C] text-black font-semibold text-xs hover:bg-[#b0d635] transition-colors cursor-pointer shadow-sm"
+              className="px-5 py-2 rounded-full bg-[#C7F33C] text-black font-semibold text-xs hover:bg-[#b0d635] transition-colors cursor-pointer"
             >
               {hasChanged ? "Apply Filters" : "Done"}
             </button>
           </div>
-        </div>
-      </div>
-    </>
+    </SlideOverPanel>
   );
 }

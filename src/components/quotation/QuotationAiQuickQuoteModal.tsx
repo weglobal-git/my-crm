@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import React, { useState } from "react";
 import { Brain, Sparkles, X } from "lucide-react";
+import { ModalShell } from "@/components/ui/overlays";
 import {
   AiCatalogProductSummary,
   AiQuickQuoteAppliedItem,
@@ -29,37 +29,19 @@ export function QuotationAiQuickQuoteModal({
 }: QuotationAiQuickQuoteModalProps) {
   const [activeTab, setActiveTab] = useState<"parse" | "memory">("parse");
   const [memoryCount, setMemoryCount] = useState(0);
-  const pointerDownOnBackdropRef = useRef(false);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [isOpen, onClose]);
-
-  if (!isOpen || typeof document === "undefined") return null;
-
-  return createPortal(
-    <div
-      className="print-hidden fixed inset-0 z-[450] bg-black/75 flex items-center justify-center p-4"
-      onMouseDown={(e) => {
-        pointerDownOnBackdropRef.current = e.target === e.currentTarget;
-      }}
-      onClick={(e) => {
-        if (pointerDownOnBackdropRef.current && e.target === e.currentTarget) {
-          onClose();
-        }
-        pointerDownOnBackdropRef.current = false;
-      }}
+  return (
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      size="default"
+      layer="nestedModal"
+      hideHeader
+      noBodyPadding
+      surfaceClassName="h-[84vh] max-h-[760px] bg-[#202123] print-hidden"
+      ariaLabel="AI Quick Quote"
     >
-      <div
-        className="w-full max-w-4xl h-[84vh] max-h-[760px] bg-[#202123] border border-[#3E4042] rounded-2xl overflow-hidden flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Top Modal Header */}
+      {/* Top Modal Header */}
         <div className="px-4 py-3 bg-[#1B1C1E] border-b border-[#343537] flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-8 h-8 rounded-xl bg-[#242D16] border border-[#688523] flex items-center justify-center text-[#C7F33C] shrink-0">
@@ -129,8 +111,6 @@ export function QuotationAiQuickQuoteModal({
           onCancel={onClose}
           onMemoryCountChange={setMemoryCount}
         />
-      </div>
-    </div>,
-    document.body
+    </ModalShell>
   );
 }

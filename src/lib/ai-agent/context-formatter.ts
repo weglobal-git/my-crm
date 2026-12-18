@@ -121,6 +121,8 @@ export interface DealIntelligenceContext {
         role: string | null;
         phone: string | null;
         email: string | null;
+        phones?: string[];
+        emails?: string[];
       }>;
     } | null;
     owner: {

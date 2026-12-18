@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { createPortal } from "react-dom";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import {
   Activity,
   Check,
@@ -100,20 +100,6 @@ export function RadarManageDrawer({
   const [isInboundReportOpen, setIsInboundReportOpen] = useState(false);
 
   const mocFileRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isMatrixOpen && !isInboundReportOpen) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, isMatrixOpen, isInboundReportOpen, onClose]);
-
-  if (!isOpen || typeof document === "undefined") return null;
 
   const handleSyncTop30Gov = async (
     target:
@@ -220,17 +206,17 @@ export function RadarManageDrawer({
     }
   };
 
-  return createPortal(
+  return (
     <>
-      <div
-        className="fixed inset-0 bg-black/50 backdrop-blur-[2px] z-[80] transition-opacity"
-        onClick={onClose}
-      />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Radar Manage and Settings"
-        className="fixed inset-y-0 right-0 md:inset-y-4 md:right-4 z-[90] w-full md:w-[450px] bg-[#252728] md:rounded-2xl border border-[#3A3B3C] flex flex-col overflow-hidden"
+      <SlideOverPanel
+        isOpen={isOpen}
+        onClose={onClose}
+        size="compact"
+        layer="drawer"
+        hideHeader
+        noBodyPadding
+        closeOnEscape={!isMatrixOpen && !isInboundReportOpen}
+        ariaLabel="Radar Manage and Settings"
       >
         {/* Header matching PipelineFiltersDrawer */}
         <div className="px-6 py-4 border-b border-[#3A3B3C] flex items-center justify-between shrink-0 bg-[#1C1C1D]">
@@ -579,7 +565,7 @@ export function RadarManageDrawer({
             Done
           </button>
         </div>
-      </div>
+      </SlideOverPanel>
       {hasOpenedMatrix && (
         <CountryDataMatrixModal
           isOpen={isMatrixOpen}
@@ -597,7 +583,6 @@ export function RadarManageDrawer({
           onBoardChanged={onDataUpdated}
         />
       )}
-    </>,
-    document.body
+    </>
   );
 }

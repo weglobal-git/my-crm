@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
+import { ModalShell } from "@/components/ui/overlays";
 import {
   DndContext,
   DragOverlay,
@@ -25,7 +26,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { updateMenuStructure, createMainMenu, updateMenuDetails, deleteMainMenu, updateMainMenuSortOrders } from "@/lib/actions/permission";
 import { IconMap } from "@/lib/menu-registry";
-import { GripVertical, GripHorizontal, Loader2, Plus, Edit2, Trash2, X, Settings } from "lucide-react";
+import { GripVertical, GripHorizontal, Loader2, Plus, Edit2, Trash2, Settings } from "lucide-react";
 import { useDialog } from "@/providers/DialogProvider";
 
 interface MenuItemType {
@@ -324,78 +325,94 @@ export function MenuStructureBuilder({ menus: initialMenus }: MenuStructureBuild
       </DndContext>
 
       {/* Edit Modal */}
-      {editModal.isOpen && (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#3A3B3C] rounded-[2rem] border border-[#4E4F50] p-8 w-full max-w-md shadow-sm">
-            <div className="flex justify-between items-center mb-6">
-              <h2 className="text-xl font-bold text-slate-100">{editModal.id ? "Edit Category" : "New Category"}</h2>
-              <button onClick={() => setEditModal({ isOpen: false, label: '', icon: 'Settings', description: '', isSubMenu: false })} className="p-2 text-slate-400 hover:text-white hover:bg-[#4E4F50] rounded-full transition-colors">
-                <X className="w-5 h-5" />
-              </button>
+      <ModalShell
+        isOpen={editModal.isOpen}
+        onClose={() =>
+          setEditModal({
+            isOpen: false,
+            label: "",
+            icon: "Settings",
+            description: "",
+            isSubMenu: false,
+          })
+        }
+        size="compact"
+        layer="modal"
+        title={editModal.id ? "Edit Category" : "New Category"}
+        ariaLabel={editModal.id ? "Edit Category" : "New Category"}
+        footer={
+          <div className="flex justify-end gap-3">
+            <button
+              type="button"
+              onClick={() =>
+                setEditModal({
+                  isOpen: false,
+                  label: "",
+                  icon: "Settings",
+                  description: "",
+                  isSubMenu: false,
+                })
+              }
+              className="px-5 py-2 rounded-full text-xs text-slate-300 font-semibold hover:bg-[#3A3B3C] transition-colors cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveMenu}
+              disabled={isSaving}
+              className="px-5 py-2 rounded-full bg-[#C7F33C] text-black text-xs font-bold hover:bg-[#b5dc35] transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              {isSaving ? "Saving..." : "Save Category"}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 mb-1.5">Label</label>
+            <input
+              type="text"
+              value={editModal.label}
+              onChange={(e) => setEditModal((prev) => ({ ...prev, label: e.target.value }))}
+              className="w-full bg-[#1F2023] text-slate-100 placeholder-slate-500 border border-[#4E4F50] rounded-xl px-4 py-3 outline-none focus:border-[#C7F33C] transition-colors"
+              placeholder="e.g. Sales & Operations"
+            />
+          </div>
+          {editModal.isSubMenu && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">Description</label>
+              <input
+                type="text"
+                value={editModal.description}
+                onChange={(e) => setEditModal((prev) => ({ ...prev, description: e.target.value }))}
+                className="w-full bg-[#1F2023] text-slate-100 placeholder-slate-500 border border-[#4E4F50] rounded-xl px-4 py-3 outline-none focus:border-[#C7F33C] transition-colors"
+                placeholder="e.g. Access and manage configurations."
+              />
             </div>
-            <div className="space-y-4 mb-8">
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">Label</label>
-                <input 
-                  type="text" 
-                  value={editModal.label} 
-                  onChange={(e) => setEditModal(prev => ({...prev, label: e.target.value}))}
-                  className="w-full bg-[#252728] text-slate-100 placeholder-slate-500 border border-[#4E4F50] rounded-xl px-4 py-3 outline-none focus:border-[#C7F33C] focus:ring-1 focus:ring-[#C7F33C] transition-all"
-                  placeholder="e.g. Sales & Operations"
-                />
-              </div>
-              {editModal.isSubMenu && (
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">Description</label>
-                  <input 
-                    type="text" 
-                    value={editModal.description} 
-                    onChange={(e) => setEditModal(prev => ({...prev, description: e.target.value}))}
-                    className="w-full bg-[#252728] text-slate-100 placeholder-slate-500 border border-[#4E4F50] rounded-xl px-4 py-3 outline-none focus:border-[#C7F33C] focus:ring-1 focus:ring-[#C7F33C] transition-all"
-                    placeholder="e.g. Access and manage configurations."
-                  />
-                </div>
-              )}
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">Icon</label>
-                <div className="grid grid-cols-6 gap-2 max-h-48 overflow-y-auto custom-scrollbar p-1">
-                  {Object.entries(IconMap).map(([iconName, IconComponent]) => (
-                    <button
-                      key={iconName}
-                      onClick={() => setTimeout(() => setEditModal(prev => ({...prev, icon: iconName})), 0)}
-                      title={iconName}
-                      className={`
-                        flex items-center justify-center p-2 rounded-xl border transition-all duration-200
-                        ${editModal.icon === iconName 
-                          ? "bg-[#C7F33C] border-[#C7F33C] text-black" 
-                          : "bg-[#252728] border-[#4E4F50] text-slate-400 hover:border-slate-300 hover:text-slate-100"
-                        }
-                      `}
-                    >
-                      <IconComponent className="w-5 h-5" />
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-            <div className="flex justify-end gap-3">
-              <button 
-                onClick={() => setEditModal({ isOpen: false, label: '', icon: 'Settings', description: '', isSubMenu: false })}
-                className="px-5 py-2.5 rounded-full text-slate-300 font-semibold hover:bg-[#4E4F50] transition-colors"
-              >
-                Cancel
-              </button>
-              <button 
-                onClick={handleSaveMenu}
-                disabled={isSaving}
-                className="px-5 py-2.5 rounded-full bg-[#C7F33C] text-black font-bold hover:bg-[#b5dc35] transition-colors disabled:opacity-50"
-              >
-                {isSaving ? "Saving..." : "Save Category"}
-              </button>
+          )}
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 mb-1.5">Icon</label>
+            <div className="grid grid-cols-6 gap-2 max-h-48 overflow-y-auto custom-scrollbar p-1">
+              {Object.entries(IconMap).map(([iconName, IconComponent]) => (
+                <button
+                  key={iconName}
+                  type="button"
+                  onClick={() => setEditModal((prev) => ({ ...prev, icon: iconName }))}
+                  title={iconName}
+                  className={`flex items-center justify-center p-2 rounded-xl border transition-colors cursor-pointer ${
+                    editModal.icon === iconName
+                      ? "bg-[#C7F33C] border-[#C7F33C] text-black"
+                      : "bg-[#1F2023] border-[#4E4F50] text-slate-400 hover:border-slate-300 hover:text-slate-100"
+                  }`}
+                >
+                  <IconComponent className="w-5 h-5" />
+                </button>
+              ))}
             </div>
           </div>
         </div>
-      )}
+      </ModalShell>
     </div>
   );
 }

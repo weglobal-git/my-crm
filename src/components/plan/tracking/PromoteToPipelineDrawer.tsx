@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import React, { useState } from "react";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import {
   AlignLeft,
   Building2,
@@ -61,7 +61,12 @@ export function PromoteToPipelineDrawer({
   const [memberMenuOpen, setMemberMenuOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [prevResetKey, setPrevResetKey] = useState<string>("");
-  const drawerRef = useRef<HTMLDivElement>(null);
+  const [cachedCard, setCachedCard] = useState<TrackingCardDto | null>(card);
+
+  if (card && card !== cachedCard) {
+    setCachedCard(card);
+  }
+  const activeCard = card ?? cachedCard;
 
   const resetKey = isOpen && card ? `${card.id}:${card.trackingGoal}` : "";
   if (resetKey && resetKey !== prevResetKey) {
@@ -85,20 +90,7 @@ export function PromoteToPipelineDrawer({
     setPrevResetKey("");
   }
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isSubmitting) {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [isOpen, isSubmitting, onClose]);
-
-  if (!isOpen || !card || typeof document === "undefined") return null;
+  if (!activeCard) return null;
 
   const selectedOwner = owners.find((o) => o.id === ownerId) ?? null;
 
@@ -125,22 +117,20 @@ export function PromoteToPipelineDrawer({
     }
   };
 
-  return createPortal(
-    <>
-      <div
-        className="fixed inset-0 bg-black/45 backdrop-blur-sm z-[120] transition-opacity"
-        onClick={() => (isSubmitting ? null : onClose())}
-      />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Promote to Pipeline"
-        className="fixed inset-0 md:inset-y-4 md:right-4 md:left-auto w-full md:w-[450px] md:max-w-[calc(100vw-32px)] z-[121] flex"
-      >
-        <div
-          ref={drawerRef}
-          className="w-full bg-[#252728] border-0 md:border border-[#3A3B3C] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden"
-        >
+  return (
+    <SlideOverPanel
+      isOpen={Boolean(isOpen && card)}
+      onClose={() => {
+        if (!isSubmitting) onClose();
+      }}
+      size="compact"
+      layer="subDrawer"
+      hideHeader
+      noBodyPadding
+      closeOnBackdropClick={!isSubmitting}
+      closeOnEscape={!isSubmitting}
+      ariaLabel="Promote to Pipeline"
+    >
           {/* Header matching /pipeline CreateDealButton */}
           <div className="flex items-center justify-between p-6 border-b border-[#1C1C1D] shrink-0">
             <h2 className="text-xl font-bold text-slate-100 flex items-center gap-2">
@@ -215,11 +205,11 @@ export function PromoteToPipelineDrawer({
                   <div className="flex items-center gap-2 min-w-0">
                     <Building2 className="w-4 h-4 text-[#C7F33C] shrink-0" />
                     <span className="text-xs font-semibold text-slate-100 truncate">
-                      {card.companyName} ({card.countryCode})
+                      {activeCard.companyName} ({activeCard.countryCode})
                     </span>
                   </div>
                   <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#242D16] text-[#C7F33C] shrink-0">
-                    {card.crmCompanyId ? "Linked" : "Auto-Create"}
+                    {activeCard.crmCompanyId ? "Linked" : "Auto-Create"}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -358,7 +348,7 @@ export function PromoteToPipelineDrawer({
               <span>
                 Carries over{" "}
                 <strong className="text-slate-200">
-                  AI Overview + {card.interactionCount} interaction(s)
+                  AI Overview + {activeCard.interactionCount} interaction(s)
                 </strong>{" "}
                 and syncs all company contacts into the active CRM Account.
               </span>
@@ -394,9 +384,6 @@ export function PromoteToPipelineDrawer({
               )}
             </button>
           </div>
-        </div>
-      </div>
-    </>,
-    document.body
+    </SlideOverPanel>
   );
 }

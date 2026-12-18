@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
+import { ModalShell } from "@/components/ui/overlays";
 import { Globe, MapPin, X } from "lucide-react";
 import { WORLD_MAP_FEATURES } from "@/lib/data/world-map-paths";
 import type { ExportCountryRadarRow } from "@/lib/plan/plan-snapshot";
@@ -149,20 +149,6 @@ export const TrackingWorldMap = React.memo(function TrackingWorldMap({
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isEditingGoal, setIsEditingGoal] = useState(false);
   const [isWorldExpanded, setIsWorldExpanded] = useState(false);
-
-  useEffect(() => {
-    if (!isWorldExpanded) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        setIsWorldExpanded(false);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, { capture: true });
-    return () =>
-      window.removeEventListener("keydown", handleKeyDown, { capture: true });
-  }, [isWorldExpanded]);
 
   const handleChangeOurSalesColor = useCallback((hex: string) => {
     setOurSalesColor(hex);
@@ -431,18 +417,17 @@ export const TrackingWorldMap = React.memo(function TrackingWorldMap({
         </div>
       )}
 
-      {/* Near-Fullscreen World Trade Map Modal (96vw x 94vh) */}
-      {isWorldExpanded &&
-        typeof document !== "undefined" &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[150] bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-3"
-            onClick={() => setIsWorldExpanded(false)}
-          >
-            <div
-              className="w-[96vw] h-[94vh] bg-[#252728] border border-[#4E4F50] rounded-2xl overflow-hidden flex flex-col"
-              onClick={(e) => e.stopPropagation()}
-            >
+      {/* Expanded World Trade Map Modal (Canonical default 960px x 90vh) */}
+      <ModalShell
+        isOpen={isWorldExpanded}
+        onClose={() => setIsWorldExpanded(false)}
+        size="default"
+        layer="modal"
+        hideHeader
+        noBodyPadding
+        surfaceClassName="h-[90vh]"
+        ariaLabel="Thailand Export World Map"
+      >
               <div className="flex items-center justify-between gap-3 px-4 py-2 border-b border-[#1C1C1D] bg-[#252728] shrink-0 flex-wrap">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <Globe className="w-4 h-4 text-[#C7F33C] shrink-0" />
@@ -563,10 +548,7 @@ export const TrackingWorldMap = React.memo(function TrackingWorldMap({
                   />
                 </div>
               </div>
-            </div>
-          </div>,
-          document.body
-        )}
+      </ModalShell>
     </section>
   );
 });

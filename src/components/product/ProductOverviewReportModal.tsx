@@ -6,9 +6,8 @@ import React, {
   useMemo,
   useRef,
   useCallback,
-  useSyncExternalStore,
 } from "react";
-import { createPortal } from "react-dom";
+import { ModalShell } from "@/components/ui/overlays";
 import { filterAndRankBySmartSearch } from "@/lib/smart-search";
 import {
   X,
@@ -47,7 +46,6 @@ import {
 import { CommercialRates } from "./ExportPricingSimulation";
 import { useCompanyCostOverhead } from "@/lib/product/use-company-cost-overhead";
 
-const emptySubscribe = () => () => {};
 
 interface ProductOverviewReportModalProps {
   isOpen: boolean;
@@ -721,11 +719,6 @@ export function ProductOverviewReportModal({
   selectedProducts,
   availableCategories = [],
 }: ProductOverviewReportModalProps) {
-  const mounted = useSyncExternalStore(
-    emptySubscribe,
-    () => true,
-    () => false
-  );
   const [lang, setLang] = useState<Lang>("th");
   const [minimizeMode, setMinimizeMode] = useState<MinimizeMode>("avg_cost");
   const [isMinimizeDropdownOpen, setIsMinimizeDropdownOpen] = useState(false);
@@ -2673,8 +2666,6 @@ export function ProductOverviewReportModal({
     );
   };
 
-  if (!isOpen || !mounted) return null;
-
   const hasCustomerCol = selectedCustomer !== null;
   const isProductRowMode = isMinimized || hasCustomerCol;
   const leftColsCount = hasCustomerCol ? 4 : 3;
@@ -2683,11 +2674,8 @@ export function ProductOverviewReportModal({
     : leftColsCount + 2;
   const pendingCount = pendingEntriesList.length + pendingBaseEntriesList.length;
 
-  return createPortal(
-    <div
-      id="overview-report-modal-overlay"
-      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto"
-    >
+  return (
+    <ModalShell isOpen={isOpen} onClose={onClose} size="workspace" layer="modal" hideHeader noBodyPadding printable overlayId="overview-report-modal-overlay" ariaLabel="Product Overview Report">
       {/* WYSIWYG A4 Print Stylesheet */}
       <style
         dangerouslySetInnerHTML={{
@@ -2797,7 +2785,7 @@ export function ProductOverviewReportModal({
 
       <div
         id="overview-report-card"
-        className="relative w-full max-w-[1440px] bg-[#252728] border border-[#4E4F50] rounded-2xl overflow-hidden flex flex-col my-auto h-[94vh] max-h-[94vh]"
+        className="relative flex-1 min-h-0 flex flex-col overflow-hidden"
       >
         {/* TOPBAR: Report Tools & Actions (Hidden in Print) */}
         <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-[#1C1C1D] bg-[#3A3B3C] shrink-0 print-hidden flex-wrap">
@@ -4462,7 +4450,6 @@ export function ProductOverviewReportModal({
           </div>
         </div>
       </div>
-    </div>,
-    document.body
+    </ModalShell>
   );
 }

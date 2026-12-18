@@ -203,7 +203,7 @@ export function PlanFiltersDrawer({
     <SlideOverPanel
       isOpen={isOpen}
       onClose={onClose}
-      widthClass="w-[600px]"
+      size="default"
       title={
         <div className="flex items-center gap-3 px-2">
           <div className="w-9 h-9 rounded-xl bg-[#1C1C1D] border border-[#3A3B3C] flex items-center justify-center shrink-0">

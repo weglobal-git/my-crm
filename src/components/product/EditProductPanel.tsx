@@ -1243,7 +1243,7 @@ export function EditProductPanel({
       zIndexLevel={zIndexLevel}
       title={
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-[#1C1C1D] border border-[#3A3B3C] overflow-hidden flex items-center justify-center shrink-0 shadow-sm">
+          <div className="w-10 h-10 rounded-xl bg-[#1C1C1D] border border-[#3A3B3C] overflow-hidden flex items-center justify-center shrink-0">
             {displayImage ? (
               <img
                 src={getOptimizedCloudinaryUrl(displayImage, 100)}
@@ -1302,7 +1302,7 @@ export function EditProductPanel({
               <button
                 type="button"
                 onClick={() => setLogisticsModalOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#252728] border border-[#3A3B3C] text-slate-300 hover:text-[#C7F33C] hover:border-[#C7F33C]/50 hover:bg-[#2F3031] text-xs font-semibold transition-all cursor-pointer shadow-xs"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#252728] border border-[#3A3B3C] text-slate-300 hover:text-[#C7F33C] hover:border-[#C7F33C]/50 hover:bg-[#2F3031] text-xs font-semibold transition-all cursor-pointer"
                 title="Container Loading Simulation"
               >
                 <Calculator className="w-3.5 h-3.5 text-[#C7F33C]" />
@@ -1314,7 +1314,7 @@ export function EditProductPanel({
                   setReportInitialVariantId(null);
                   setReportModalOpen(true);
                 }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#252728] border border-[#3A3B3C] text-slate-300 hover:text-[#C7F33C] hover:border-[#C7F33C]/50 hover:bg-[#2F3031] text-xs font-semibold transition-all cursor-pointer shadow-xs"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#252728] border border-[#3A3B3C] text-slate-300 hover:text-[#C7F33C] hover:border-[#C7F33C]/50 hover:bg-[#2F3031] text-xs font-semibold transition-all cursor-pointer"
                 title="Print Product Commercial Report & Pricing Calculations"
               >
                 <Printer className="w-3.5 h-3.5 text-[#C7F33C]" />
@@ -1347,7 +1347,7 @@ export function EditProductPanel({
       tabs={TABS}
       activeTab={activeTab}
       onTabChange={setActiveTab}
-      widthClass="w-[650px]"
+      size="default"
     >
       {isLoading && !overview && (!initialProduct || activeTab !== "details") ? (
         <div className="flex items-center justify-center h-64">
@@ -1357,7 +1357,7 @@ export function EditProductPanel({
         <div className="flex flex-col gap-6 pb-8">
           {/* Validation Save Error Banner */}
           {saveError && (
-            <div className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs flex items-start justify-between gap-3 animate-in fade-in duration-200">
+            <div className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs flex items-start justify-between gap-3">
               <div className="flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                 <span className="leading-relaxed font-medium">{saveError}</span>

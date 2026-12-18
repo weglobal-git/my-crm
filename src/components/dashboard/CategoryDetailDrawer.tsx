@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useState } from "react";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import {
   ArrowLeft,
   Calendar,
@@ -153,27 +154,23 @@ export function CategoryDetailDrawer({
   onClose,
   onOpenAnalyse,
 }: CategoryDetailDrawerProps) {
-  const drawerRef = useRef<HTMLDivElement>(null);
+  const [cached, setCached] = useState<{
+    item: LeaderboardItem;
+    mode: CategoryDetailMode;
+  } | null>(item && mode && item.breakdown ? { item, mode } : null);
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    if (item && mode) {
-      document.body.style.overflow = "hidden";
-      window.addEventListener("keydown", handleKeyDown);
-    }
-    return () => {
-      document.body.style.overflow = "auto";
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [item, mode, onClose]);
+  const isOpen = Boolean(item && mode && item.breakdown);
+  if (item && mode && item.breakdown && (cached?.item !== item || cached?.mode !== mode)) {
+    setCached({ item, mode });
+  }
 
-  if (!item || !mode || !item.breakdown) return null;
+  const activeItem = item && item.breakdown ? item : cached?.item ?? null;
+  const activeMode = mode ?? cached?.mode ?? null;
+  if (!activeItem || !activeMode || !activeItem.breakdown) return null;
 
-  const b = item.breakdown;
+  const b = activeItem.breakdown;
   const monthName = MONTH_NAMES_EN[period.month - 1] || "";
-  const isVelocity = mode === "velocity";
+  const isVelocity = activeMode === "velocity";
 
   // Shared portfolio mix
   const salesPct = b.salesWeightPct ?? 100;
@@ -225,85 +222,81 @@ export function CategoryDetailDrawer({
   const collabWonDeals = b.collaboratorWonDealsCount ?? 0;
   const collabAssistWinXp = b.collaboratorAssistWinXp ?? Math.min(ownedSales + ownedTasks === 0 ? 10 : 8, collabWonDeals * 2);
 
-  const details = item.categoryDetails;
+  const details = activeItem.categoryDetails;
 
   return (
-    <>
-      {/* Dark Overlay over parent LeaderboardDrawer (z-[101]) */}
-      <div
-        className="fixed inset-0 bg-black/70 backdrop-blur-xs z-[110] transition-opacity duration-200"
-        onClick={onClose}
-      />
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={onClose}
+      size="compact"
+      layer="subDrawer"
+      hideHeader
+      noBodyPadding
+      ariaLabel={isVelocity ? "Velocity and Teamwork Details" : "Portfolio Outcome Details"}
+    >
+      {/* Header with Back Navigation */}
+      <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#3A3B3C] border border-[#4E4F50] text-slate-200 hover:bg-[#C7F33C] hover:text-black hover:border-[#C7F33C] text-xs font-bold transition-colors cursor-pointer shrink-0"
+            title="Back to previous view"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back</span>
+          </button>
 
-      {/* Floating Right Side Drawer (Flat UI - zero shadows) */}
-      <div className="fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[500px] md:max-w-[calc(100vw-32px)] z-[111] flex transition-all duration-200 ease-out">
-        <div
-          ref={drawerRef}
-          className="w-full bg-[#252728] border-0 md:border border-[#4E4F50] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden"
-        >
-          {/* Header with Back Navigation */}
-          <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <button
-                type="button"
-                onClick={onClose}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#3A3B3C] border border-[#4E4F50] text-slate-200 hover:bg-[#C7F33C] hover:text-black hover:border-[#C7F33C] text-xs font-bold transition-colors cursor-pointer shrink-0"
-                title="Back to previous view"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back</span>
-              </button>
-
-              <div className="w-9 h-9 rounded-full bg-[#3A3B3C] border border-[#4E4F50] overflow-hidden flex items-center justify-center shrink-0">
-                {item.image ? (
-                  <img
-                    src={item.image}
-                    alt={item.name}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <span className="text-xs font-black text-slate-200">
-                    {item.name.slice(0, 2).toUpperCase()}
-                  </span>
-                )}
-              </div>
-
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <h2 className="text-sm sm:text-base font-bold text-slate-100 truncate">
-                    {item.name}
-                  </h2>
-                  {item.isCurrentUser && (
-                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#C7F33C] text-black shrink-0">
-                      You
-                    </span>
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-400 flex items-center gap-1 mt-0.5 truncate">
-                  <Calendar className="w-3 h-3 text-[#C7F33C] shrink-0" />
-                  <span className="truncate">
-                    {isVelocity ? "Velocity & Teamwork" : "Portfolio Outcome"} • {monthName}{" "}
-                    {period.year}
-                  </span>
-                </p>
-              </div>
-            </div>
-
-            {onOpenAnalyse && (
-              <button
-                type="button"
-                onClick={() => onOpenAnalyse(item)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#C7F33C]/15 border border-[#C7F33C]/40 text-[#C7F33C] hover:bg-[#C7F33C] hover:text-black text-[11px] font-bold transition-all cursor-pointer shrink-0"
-                title="Explain score calculation in Thai"
-              >
-                <Sparkles className="w-3 h-3" />
-                <span>Analyse</span>
-              </button>
+          <div className="w-9 h-9 rounded-full bg-[#3A3B3C] border border-[#4E4F50] overflow-hidden flex items-center justify-center shrink-0">
+            {activeItem.image ? (
+              <img
+                src={activeItem.image}
+                alt={activeItem.name}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <span className="text-xs font-black text-slate-200">
+                {activeItem.name.slice(0, 2).toUpperCase()}
+              </span>
             )}
           </div>
 
-          {/* Scrollable Body */}
-          <div className="flex-1 overflow-y-auto custom-scrollbar p-4 sm:p-5 space-y-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-sm sm:text-base font-bold text-slate-100 truncate">
+                {activeItem.name}
+              </h2>
+              {activeItem.isCurrentUser && (
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#C7F33C] text-black shrink-0">
+                  You
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-slate-400 flex items-center gap-1 mt-0.5 truncate">
+              <Calendar className="w-3 h-3 text-[#C7F33C] shrink-0" />
+              <span className="truncate">
+                {isVelocity ? "Velocity & Teamwork" : "Portfolio Outcome"} • {monthName}{" "}
+                {period.year}
+              </span>
+            </p>
+          </div>
+        </div>
+
+        {onOpenAnalyse && (
+          <button
+            type="button"
+            onClick={() => onOpenAnalyse(activeItem)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#C7F33C]/15 border border-[#C7F33C]/40 text-[#C7F33C] hover:bg-[#C7F33C] hover:text-black text-[11px] font-bold transition-all cursor-pointer shrink-0"
+            title="Explain score calculation in Thai"
+          >
+            <Sparkles className="w-3 h-3" />
+            <span>Analyse</span>
+          </button>
+        )}
+      </div>
+
+      {/* Scrollable Body */}
+      <div className="flex-1 overflow-y-auto custom-scrollbar p-4 sm:p-5 space-y-4">
             {isVelocity ? (
               <>
                 {/* VELOCITY HERO CARD (Max 25 XP) */}
@@ -776,10 +769,8 @@ export function CategoryDetailDrawer({
                 )}
               </>
             )}
-          </div>
-        </div>
       </div>
-    </>
+    </SlideOverPanel>
   );
 }
 

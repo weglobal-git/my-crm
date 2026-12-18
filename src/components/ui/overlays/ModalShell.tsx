@@ -25,14 +25,22 @@ export interface ModalShellProps {
   closeOnBackdropClick?: boolean;
   closeOnEscape?: boolean;
   trapFocus?: boolean;
+  /** Backdrop style: "dim" (default blur(8px) scrim) or "none" (non-blocking floating dialog e.g. drag-out calendar day list). */
+  backdrop?: "dim" | "none";
+  /** Enables @media print friendly expansion (hides backdrop & removes fixed clipping during window.print). */
+  printable?: boolean;
+  /** Optional DOM id on the top-level portaled modal wrapper (used by @media print selectors). */
+  overlayId?: string;
   ariaLabel?: string;
+  /** Optional non-width surface overrides (e.g. bg-[#1C1D1E] or h-[84vh]). Width classes are forbidden by Tier-2 guard. */
   surfaceClassName?: string;
   children: React.ReactNode;
 }
 
 /**
- * Canonical Center & Fullscreen Modal primitive:
- * - Airbnb asymmetric fade + slide up/down motion (enter 380ms / exit 160ms)
+ * Canonical Center & Workspace Modal primitive:
+ * - Strictly 2 standard widths: compact (480px) & default (960px), plus allowlisted workspace (1400px)
+ * - Airbnb asymmetric fade + slide up/down motion (enter 380ms / exit 160ms, zero scale)
  * - GPU-composited blur(8px) backdrop with opacity fade in/out
  * - Flat zero-shadow Dark CRM surface (#252728 + #3A3B3C border + rounded-2xl)
  * - Portal to document.body, LIFO Escape stack, ref-counted body scroll lock
@@ -40,7 +48,7 @@ export interface ModalShellProps {
 export function ModalShell({
   isOpen,
   onClose,
-  size = "md",
+  size = "default",
   layer = "modal",
   title,
   subtitle,
@@ -52,6 +60,9 @@ export function ModalShell({
   closeOnBackdropClick = true,
   closeOnEscape = true,
   trapFocus = true,
+  backdrop = "dim",
+  printable = false,
+  overlayId,
   ariaLabel,
   surfaceClassName = "",
   children,
@@ -62,8 +73,8 @@ export function ModalShell({
     onClose,
     containerRef: dialogRef,
     closeOnEscape,
-    lockBodyScroll: true,
-    trapFocus,
+    lockBodyScroll: backdrop === "dim",
+    trapFocus: backdrop === "dim" ? trapFocus : false,
   });
 
   if (!shouldRender || !isClient) return null;
@@ -71,18 +82,32 @@ export function ModalShell({
   const z = OVERLAY_Z_INDEX[layer];
   const sizeClass = MODAL_SIZE_CLASSES[size];
 
+  const printBackdrop = printable ? "print:hidden" : "";
+  const printWrapper = printable
+    ? "print:static print:inset-auto print:block print:p-0 print:pointer-events-auto print:bg-white"
+    : "";
+  const printSurface = printable
+    ? "print:max-w-none print:w-full print:h-auto print:max-h-none print:rounded-none print:border-0 print:bg-white print:overflow-visible print:animate-none"
+    : "";
+  const printBody = printable
+    ? "print:overflow-visible print:block print:p-0"
+    : "";
+
   return createPortal(
     <>
-      <div
-        className={`fixed inset-0 ${z.backdrop} bg-black/70 crm-overlay-backdrop ${
-          isVisible ? "crm-overlay-backdrop-enter" : "crm-overlay-backdrop-exit"
-        }`}
-        onClick={closeOnBackdropClick ? onClose : undefined}
-        aria-hidden="true"
-      />
+      {backdrop === "dim" && (
+        <div
+          className={`fixed inset-0 ${z.backdrop} bg-black/70 crm-overlay-backdrop ${
+            isVisible ? "crm-overlay-backdrop-enter" : "crm-overlay-backdrop-exit"
+          } ${printBackdrop}`}
+          onClick={closeOnBackdropClick ? onClose : undefined}
+          aria-hidden="true"
+        />
+      )}
 
       <div
-        className={`fixed inset-0 ${z.panel} flex items-center justify-center p-3 sm:p-4 pointer-events-none`}
+        id={overlayId}
+        className={`fixed inset-0 ${z.panel} flex items-center justify-center p-3 sm:p-4 pointer-events-none ${printWrapper}`}
       >
         <div
           ref={dialogRef}
@@ -92,11 +117,11 @@ export function ModalShell({
           tabIndex={-1}
           className={`pointer-events-auto relative w-full ${sizeClass} bg-[#252728] border border-[#3A3B3C] rounded-2xl overflow-hidden flex flex-col outline-none ${
             isVisible ? "crm-modal-enter" : "crm-modal-exit"
-          } ${surfaceClassName}`}
+          } ${surfaceClassName} ${printSurface}`}
           onClick={(e) => e.stopPropagation()}
         >
           {!hideHeader && (
-            <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[#1C1C1D] shrink-0">
+            <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[#1C1C1D] shrink-0 print:hidden">
               <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 {headerLeft}
                 <div className="flex flex-col min-w-0">
@@ -130,15 +155,15 @@ export function ModalShell({
           <div
             className={
               noBodyPadding
-                ? "flex-1 min-h-0 flex flex-col overflow-hidden"
-                : "flex-1 min-h-0 overflow-y-auto custom-scrollbar p-5"
+                ? `flex-1 min-h-0 flex flex-col overflow-hidden ${printBody}`
+                : `flex-1 min-h-0 overflow-y-auto custom-scrollbar p-5 ${printBody}`
             }
           >
             {children}
           </div>
 
           {footer && (
-            <div className="px-5 py-3.5 border-t border-[#1C1C1D] shrink-0">
+            <div className="px-5 py-3.5 border-t border-[#1C1C1D] shrink-0 print:hidden">
               {footer}
             </div>
           )}

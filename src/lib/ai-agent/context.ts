@@ -16,6 +16,11 @@ import {
 import type { DealIntelligenceContext, SilenceMetrics } from './context-formatter';
 import type { AiChannelPlatform, AiOverviewScope } from './types';
 import { fetchAccountGmailHistory } from '@/lib/gmail/account-gmail';
+import {
+  extractPhonesFromRawField,
+  isSpreadsheetErrorValue,
+  normalizeSinglePhoneForStorage,
+} from '@/lib/contact/contact-data-normalization';
 
 export {
   formatActivityIndexLine,
@@ -53,23 +58,43 @@ export function cleanActivityTextForAi(raw: string | null | undefined): string {
 
 /**
  * Extracts unique phone numbers (Thai landlines, Thai mobiles, or E.164 international numbers)
- * from activity logs and company/contact fields to auto-suggest Phone/WhatsApp bindings.
+ * from structured company/contact fields and free-text activity logs to auto-suggest WhatsApp bindings.
  */
-export function extractPhoneHintsFromTexts(texts: Array<string | null | undefined>): string[] {
+export function extractPhoneHintsFromTexts(
+  texts: Array<string | null | undefined>,
+  options?: { country?: string | null; structuredCount?: number }
+): string[] {
   const found = new Set<string>();
+  const seenDigits = new Set<string>();
   const phoneRegex = /(?:\+\d{1,3}[\s-]?)?(?:0\d{1,2}[\s-]?\d{3,4}[\s-]?\d{3,4}|\d{2,4}[\s-]?\d{3,4}[\s-]?\d{3,4})/g;
+  const structuredCount = options?.structuredCount ?? 0;
 
-  for (const raw of texts) {
+  const pushCandidate = (rawPhone: string, allowNoLeadingPlusOrZero: boolean) => {
+    const cleaned = normalizeSinglePhoneForStorage(rawPhone, options?.country).replace(/\s+/g, ' ').trim();
+    if (!cleaned || isSpreadsheetErrorValue(cleaned)) return;
+    const digitsOnly = cleaned.replace(/\D/g, '');
+    if (digitsOnly.length < 8 || digitsOnly.length > 15) return;
+    if (!allowNoLeadingPlusOrZero && !cleaned.startsWith('+') && !cleaned.startsWith('0')) return;
+    if (seenDigits.has(digitsOnly)) return;
+    seenDigits.add(digitsOnly);
+    found.add(cleaned);
+  };
+
+  for (let i = 0; i < texts.length; i++) {
+    const raw = texts[i];
     if (!raw) continue;
+    if (i < structuredCount) {
+      const extracted = extractPhonesFromRawField(raw, options?.country);
+      for (const p of extracted.phones) {
+        pushCandidate(p, true);
+        if (found.size >= 6) return Array.from(found);
+      }
+      continue;
+    }
     const matches = raw.match(phoneRegex);
     if (!matches) continue;
     for (const m of matches) {
-      const cleaned = m.trim().replace(/\s+/g, ' ');
-      const digitsOnly = cleaned.replace(/\D/g, '');
-      // Avoid matching dates/years/invoice numbers (require 9-15 digits and start with + or 0)
-      if (digitsOnly.length < 9 || digitsOnly.length > 15) continue;
-      if (!cleaned.startsWith('+') && !cleaned.startsWith('0')) continue;
-      found.add(cleaned);
+      pushCandidate(m, false);
       if (found.size >= 6) return Array.from(found);
     }
   }
@@ -213,7 +238,7 @@ export async function buildDealIntelligenceContext(
             contacts: {
               where: { isActive: true },
               take: 5,
-              select: { id: true, name: true, role: true, phone: true, email: true },
+              select: { id: true, name: true, role: true, phone: true, email: true, phones: true, emails: true },
             },
             aiProfile: {
               select: { profileJson: true, lastRefreshedAt: true },
@@ -657,14 +682,20 @@ export async function buildDealIntelligenceContext(
   );
   const isPhoneOrOfflineOnly = !hasInteractiveChatChannel;
 
-  const detectedPhones = extractPhoneHintsFromTexts([
+  const structuredPhoneTexts = [
     deal.company?.phone,
     ...(deal.company?.phones ?? []),
-    ...(deal.company?.contacts?.map((c) => c.phone) ?? []),
+    ...(deal.company?.contacts?.flatMap((c) => [c.phone, ...(c.phones ?? [])]) ?? []),
     ...boundChannels.map((c) => c.phoneE164),
-    ...activities.map((a) => a.content),
-    ...notes.map((n) => n.content),
-  ]);
+  ];
+  const detectedPhones = extractPhoneHintsFromTexts(
+    [
+      ...structuredPhoneTexts,
+      ...activities.map((a) => a.content),
+      ...notes.map((n) => n.content),
+    ],
+    { country: deal.company?.country, structuredCount: structuredPhoneTexts.length }
+  );
 
   return {
     deal,

@@ -1,3 +1,11 @@
+import {
+  extractCleanEmails,
+  extractPhonesFromRawField,
+  isSpreadsheetErrorValue,
+  stripZeroWidthAndTrim,
+  syncScalarAndArray,
+} from "./contact-data-normalization";
+
 export type ActionFailure = {
   ok: false;
   error: string;
@@ -152,6 +160,92 @@ export function sanitizeContactContactabilityInput<
   }
 
   return next;
+}
+
+/**
+ * Validates and normalizes email/phone inputs on Account & Contact saves:
+ * - Rejects spreadsheet formula errors (`#ERROR!`, `#REF!`, `#NAME?`, etc.)
+ * - Splits newline/comma-stuffed emails & phones cleanly
+ * - Normalizes obvious country-code / `00` / `(+86)` / Thai 9-digit prefixes
+ * - Keeps legacy scalar (`email`/`phone`) and modern array (`emails[]`/`phones[]`) strictly in sync.
+ */
+export function normalizeContactabilityForSave(params: {
+  email?: string | null;
+  emails?: string[];
+  phone?: string | null;
+  phones?: string[];
+  country?: string | null;
+}):
+  | {
+      ok: true;
+      email?: string | null;
+      emails?: string[];
+      phone?: string | null;
+      phones?: string[];
+    }
+  | { ok: false; error: string } {
+  const result: {
+    ok: true;
+    email?: string | null;
+    emails?: string[];
+    phone?: string | null;
+    phones?: string[];
+  } = { ok: true };
+
+  if (params.emails !== undefined || params.email !== undefined) {
+    const rawEmails =
+      params.emails !== undefined
+        ? params.emails
+        : params.email
+          ? [params.email]
+          : [];
+    for (const raw of rawEmails) {
+      if (isSpreadsheetErrorValue(raw)) {
+        return {
+          ok: false,
+          error: `Invalid email value "${stripZeroWidthAndTrim(raw)}". Please enter a valid email address.`,
+        };
+      }
+    }
+    const nonEmptyRaw = rawEmails.map((e) => stripZeroWidthAndTrim(e)).filter(Boolean);
+    const cleaned = extractCleanEmails(nonEmptyRaw, { fixHomoglyphs: true });
+    if (nonEmptyRaw.length > 0 && cleaned.length === 0) {
+      return {
+        ok: false,
+        error: `Invalid email format "${nonEmptyRaw[0]}". Please check the email address.`,
+      };
+    }
+    const synced = syncScalarAndArray(cleaned[0] ?? null, cleaned);
+    result.email = synced.primary;
+    result.emails = synced.list;
+  }
+
+  if (params.phones !== undefined || params.phone !== undefined) {
+    const rawPhones =
+      params.phones !== undefined
+        ? params.phones
+        : params.phone
+          ? [params.phone]
+          : [];
+    for (const raw of rawPhones) {
+      if (isSpreadsheetErrorValue(raw)) {
+        return {
+          ok: false,
+          error: `Invalid phone value "${stripZeroWidthAndTrim(raw)}" (spreadsheet formula error). Please enter the real phone number.`,
+        };
+      }
+    }
+    const extracted: string[] = [];
+    for (const raw of rawPhones) {
+      const res = extractPhonesFromRawField(raw, params.country);
+      extracted.push(...res.phones);
+    }
+    const synced = syncScalarAndArray(extracted[0] ?? null, extracted);
+    result.phone = synced.primary;
+    result.phones = synced.list;
+  }
+
+  return result;
 }
 
 /**

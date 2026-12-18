@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { MobileSheetShell } from "@/components/ui/overlays";
 
 const MONTHS_SHORT = [
   "Jan",
@@ -236,28 +237,9 @@ export function DateOrMonthPicker({
   const hasValue = Boolean(parsedDate || parsedMonth);
   const display = hasValue ? formatDateOrMonth(value) : placeholder;
 
-  const panel =
-    open && typeof document !== "undefined"
-      ? createPortal(
-          <>
-            {mobile && (
-              <button
-                type="button"
-                className="fixed inset-0 z-[419] bg-black/55"
-                aria-label={`Close ${ariaLabel}`}
-                onClick={() => setOpen(false)}
-              />
-            )}
-            <div
-              ref={panelRef}
-              role="dialog"
-              aria-label={ariaLabel}
-              style={mobile ? undefined : position}
-              className={`fixed z-[420] border border-[#4E4F50] bg-[#3A3B3C] p-3.5 ${
-                mobile ? "inset-x-3 bottom-20 rounded-2xl" : "rounded-2xl"
-              }`}
-            >
-              {/* Mode Switcher: ระบุวันที่ vs ระบุเดือน */}
+  const pickerContent = (
+    <>
+      {/* Mode Switcher: ระบุวันที่ vs ระบุเดือน */}
               {!monthOnly && (
                 <div className="mb-3 grid grid-cols-2 gap-1 rounded-xl bg-[#252728] p-1 border border-[#4E4F50]">
                   <button
@@ -471,11 +453,39 @@ export function DateOrMonthPicker({
                   )}
                 </div>
               </div>
-            </div>
-          </>,
-          document.body
-        )
-      : null;
+    </>
+  );
+
+  const panel = mobile ? (
+    <MobileSheetShell
+      isOpen={open}
+      onClose={() => setOpen(false)}
+      placement="bottom"
+      layer="modalOverlay"
+      ariaLabel={ariaLabel}
+    >
+      <div
+        ref={panelRef}
+        data-calendar-portal="true"
+        className="mx-3 mb-6 rounded-2xl border border-[#4E4F50] bg-[#3A3B3C] p-3.5"
+      >
+        {pickerContent}
+      </div>
+    </MobileSheetShell>
+  ) : open && typeof document !== "undefined" ? (
+    createPortal(
+      <div
+        ref={panelRef}
+        data-calendar-portal="true"
+        aria-label={ariaLabel}
+        style={position}
+        className="fixed z-[420] rounded-2xl border border-[#4E4F50] bg-[#3A3B3C] p-3.5"
+      >
+        {pickerContent}
+      </div>,
+      document.body
+    )
+  ) : null;
 
   return (
     <>

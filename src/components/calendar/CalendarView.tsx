@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import dynamic from 'next/dynamic';
 import useSWR, { unstable_serialize, useSWRConfig } from 'swr';
 import { WorkspaceLayout } from '@/components/layout/WorkspaceLayout';
+import { ModalShell } from '@/components/ui/overlays';
 import { CalendarToolbar } from './CalendarToolbar';
 import { CalendarMonthGrid } from './CalendarMonthGrid';
 import { CalendarMobileAgenda } from './CalendarMobileAgenda';
@@ -1200,20 +1201,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           onSelect={handleSearchSelect}
         />
       )}
-      {pendingMove && (
-        <div className="fixed inset-0 z-[220] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Confirm calendar move">
-          <button className="absolute inset-0 bg-black/70 backdrop-blur-sm" aria-label="Cancel move" onClick={() => setPendingMove(null)} />
-          <div className="relative w-full max-w-md rounded-2xl border border-[#3A3B3C] bg-[#252728] p-6">
-            <h2 className="text-base font-bold text-slate-100">Move repeating event</h2>
-            <p className="mt-1 text-xs text-slate-400">Choose whether this move applies once or to the complete series.</p>
-            <div className="mt-5 grid gap-3">
-              <button onClick={() => { const move = pendingMove; setPendingMove(null); void executeMove(move, 'THIS_OCCURRENCE'); }} className="rounded-xl border border-[#4E4F50] bg-[#3A3B3C] px-4 py-3 text-left text-sm font-semibold text-slate-100 hover:border-[#C7F33C]">This occurrence</button>
-              <button onClick={() => { const move = pendingMove; setPendingMove(null); void executeMove(move, 'ENTIRE_SERIES'); }} className="rounded-xl border border-[#4E4F50] bg-[#3A3B3C] px-4 py-3 text-left text-sm font-semibold text-slate-100 hover:border-[#C7F33C]">Entire series</button>
-              <button onClick={() => setPendingMove(null)} className="px-4 py-2 text-xs font-semibold text-slate-400">Cancel</button>
-            </div>
-          </div>
+      <ModalShell isOpen={Boolean(pendingMove)} onClose={() => setPendingMove(null)} size="compact" layer="confirm" hideHeader ariaLabel="Confirm calendar move">
+        <h2 className="text-base font-bold text-slate-100">Move repeating event</h2>
+        <p className="mt-1 text-xs text-slate-400">Choose whether this move applies once or to the complete series.</p>
+        <div className="mt-5 grid gap-3">
+          <button type="button" onClick={() => { if (!pendingMove) return; const move = pendingMove; setPendingMove(null); void executeMove(move, 'THIS_OCCURRENCE'); }} className="rounded-xl border border-[#4E4F50] bg-[#3A3B3C] px-4 py-3 text-left text-sm font-semibold text-slate-100 hover:border-[#C7F33C] cursor-pointer">This occurrence</button>
+          <button type="button" onClick={() => { if (!pendingMove) return; const move = pendingMove; setPendingMove(null); void executeMove(move, 'ENTIRE_SERIES'); }} className="rounded-xl border border-[#4E4F50] bg-[#3A3B3C] px-4 py-3 text-left text-sm font-semibold text-slate-100 hover:border-[#C7F33C] cursor-pointer">Entire series</button>
+          <button type="button" onClick={() => setPendingMove(null)} className="px-4 py-2 text-xs font-semibold text-slate-400 cursor-pointer">Cancel</button>
         </div>
-      )}
+      </ModalShell>
     </WorkspaceLayout>
   );
 };

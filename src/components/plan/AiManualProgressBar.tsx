@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, Clock, Laptop, Loader2, Sparkles, X } from "lucide-react";
+import { CheckCircle2, Clock, Laptop, Sparkles, X } from "lucide-react";
+import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import type { AiManualProgressDto } from "@/lib/plan/core/country-report-types";
 
 export interface LocalEnrichProgressState {
@@ -189,7 +190,7 @@ export function AiManualProgressBar({
       <div className="fixed bottom-4 right-4 z-[130] w-[356px] max-w-[calc(100vw-32px)] rounded-2xl border border-[#688523] bg-[#1C1C1D] p-3.5 space-y-2.5">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <Loader2 className="w-4 h-4 text-[#C7F33C] animate-spin shrink-0" />
+            <GeminiIcon thinking className="w-4 h-4 text-[#C7F33C] shrink-0" />
             <div className="min-w-0">
               <div className="text-xs font-bold text-slate-100 truncate">
                 Auto-Enrich: {localEnrichJob.countryName} ({localEnrichJob.countryCode})
@@ -231,7 +232,7 @@ export function AiManualProgressBar({
       <div className="fixed bottom-4 right-4 z-[130] w-[364px] max-w-[calc(100vw-32px)] rounded-2xl border border-[#C7F33C]/70 bg-[#1C1C1D] p-3.5 space-y-2.5">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="w-2 h-2 rounded-full bg-[#C7F33C] animate-pulse shrink-0" />
+            <GeminiIcon thinking className="w-4 h-4 text-[#C7F33C] shrink-0" />
             <div className="min-w-0">
               <div className="text-xs font-bold text-slate-100 truncate">
                 {serverProgress.activeJobLabel || "Manual AI Research"}

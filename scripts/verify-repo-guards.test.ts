@@ -6,6 +6,7 @@ import {
   checkGlobalZeroShadows,
   checkLineCountRatchet,
   checkNoDeadTailwindAnimate,
+  checkNoNonStandardOverlaySize,
   checkNoRawOverlayShell,
   checkNoRevalidatePipeline,
   checkNoV1LeadInPlanApi,
@@ -135,6 +136,13 @@ test("verify-repo-guards: proves every guard FAILS on real past mistake patterns
     0
   );
   assert.equal(
+    checkNoRawOverlayShell(
+      "src/components/calendar/CalendarDayItemsPopover.tsx",
+      `if (el.closest('[role="dialog"]')) return;`
+    ).length,
+    0
+  );
+  assert.equal(
     checkGlobalZeroShadows(
       "src/components/pipeline/NewCustomModal.tsx",
       `<div className="rounded-2xl shadow-2xl border border-[#3A3B3C]">`
@@ -145,6 +153,36 @@ test("verify-repo-guards: proves every guard FAILS on real past mistake patterns
     checkNoDeadTailwindAnimate(
       "src/components/pipeline/NewCustomModal.tsx",
       `<div className="animate-in fade-in zoom-in-95 duration-200">`
+    ).length,
+    1
+  );
+
+  // 10. Strict 2-size Drawer & Modal width standard guard (including arrow-function props before size)
+  assert.equal(
+    checkNoNonStandardOverlaySize(
+      "src/components/pipeline/RandomModal.tsx",
+      `<ModalShell isOpen={true} onClose={() => setOpen(false)} size="workspace">`
+    ).length,
+    1
+  );
+  assert.equal(
+    checkNoNonStandardOverlaySize(
+      "src/components/product/ProductLogisticsModal.tsx",
+      `<ModalShell isOpen={true} onClose={fn} size="workspace">`
+    ).length,
+    0
+  );
+  assert.equal(
+    checkNoNonStandardOverlaySize(
+      "src/components/pipeline/RandomModal.tsx",
+      `<ModalShell isOpen={true} onClose={fn} size="default" surfaceClassName="max-w-5xl">`
+    ).length,
+    1
+  );
+  assert.equal(
+    checkNoNonStandardOverlaySize(
+      "src/components/pipeline/RandomDrawer.tsx",
+      `<SlideOverPanel isOpen={true} onClose={fn} widthClass="w-[520px]">`
     ).length,
     1
   );

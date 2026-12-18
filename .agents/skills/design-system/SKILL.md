@@ -42,6 +42,11 @@ The CRM is migrating to a custom Dark Theme. Use the following specific color ma
 - **Primary Accent/Active State**: Lime Green `#C7F33C` (e.g., `bg-[#C7F33C] text-black`, `border-[#C7F33C]`).
 - **Primary Hover**: `hover:bg-[#b0d635]`
 - **Destructive/Danger**: `bg-red-900/30 text-red-400 border-red-900/50 hover:bg-red-900/50`
+- **Pipeline Semantic Card Statuses (Single Source of Truth: `src/lib/pipeline/card-status-tokens.ts`):**
+  - **Red Card (Overdue):** `#3A2326` surface + `#E05A5A` border/bar + `#F07171` counter (never use brand lime `#C7F33C` for Red Card).
+  - **Yellow Card (Clear Today / Due Today):** `#352F21` surface + `#E5B84B` border/bar + `#F3D06B` pill.
+  - **AI Pending Plan / AI Tracked:** `#A78BFA` violet border/badge (`#DDD6FE` text) — distinct from Red Card so combined Red + AI Plan cards display both signals cleanly.
+  - **Brand / Positive / Revenue / Operations My-Turn:** `#C7F33C`.
 - **Icon Buttons (default)**: `text-slate-400 hover:text-slate-200 hover:bg-[#4E4F50]`
 
 ### 3. Typography
@@ -64,8 +69,9 @@ The CRM is migrating to a custom Dark Theme. Use the following specific color ma
 
 Read `src/components/ui/design-system.manifest.json` before building any overlay. **Raw `fixed inset-0` or `role="dialog"` markup outside `src/components/ui/overlays/` is blocked by CI.**
 
-- **Right / Left Drawers & Sub-Drawers:** Import `<SlideOverPanel>` from `@/components/ui/overlays` (`size="sm" | "md" | "lg" | "xl" | "2xl"`, `layer="drawer" | "subDrawer" | "modalOverlay"`). Keep mounted with a `hasOpened` flag after first open so the Airbnb exit animation completes before unmounting.
-- **Center Modals, Confirm Dialogs & Fullscreen Modals:** Import `<ModalShell>` from `@/components/ui/overlays` (`size="sm" | "md" | "lg" | "xl" | "fullscreen"`, `layer="modal" | "nestedModal" | "confirm"`).
+- **Right / Left Drawers & Sub-Drawers:** Import `<SlideOverPanel>` from `@/components/ui/overlays` (`size="compact" (480px) | "default" (640px)`, `layer="drawer" | "subDrawer" | "modalOverlay"`). Left nav drawers (`side="left"`) automatically use `256px`. Keep mounted with a `hasOpened` flag after first open so the Airbnb exit animation completes before unmounting.
+- **Center Modals & Confirm Dialogs:** Import `<ModalShell>` from `@/components/ui/overlays` (`size="compact" (480px) | "default" (960px)`, `layer="modal" | "nestedModal" | "confirm"`). `size="workspace"` (`1400px`) is strictly reserved and guard-allowlisted to the 5 full-canvas Report/Print/3D/Matrix modals.
+- **Mobile Picker Sheets:** Import `<MobileSheetShell>` from `@/components/ui/overlays`.
 - **Image / Media Lightboxes:** Import `<LightboxShell>` from `@/components/ui/overlays`.
 - **Motion Standard:** All canonical overlays automatically apply Airbnb asymmetric fade+slide in/out + GPU-composited `blur(8px)` backdrop + LIFO `Escape` + ref-counted body scroll lock. Never use `animate-in` / `slide-in-from-*` / `zoom-in-*` (dead classes — `tailwindcss-animate` is not installed).
 

@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
+import { SlideOverPanel } from "@/components/ui/overlays";
 import {
   ArrowLeft,
   Calendar,
@@ -110,44 +111,49 @@ export function DailyLtcDrawer({
   onClose,
   onOpenAnalyse,
 }: DailyLtcDrawerProps) {
-  const drawerRef = useRef<HTMLDivElement>(null);
-  const [activeTab, setActiveTab] = useState<DisciplineDrawerTab>(initialTab);
+  const [cachedItem, setCachedItem] = useState<LeaderboardItem | null>(item);
+  const [tabState, setTabState] = useState<{
+    key: string;
+    tab: DisciplineDrawerTab;
+  }>({ key: `${item?.userId ?? ""}:${initialTab}`, tab: initialTab });
 
-  useEffect(() => {
-    setActiveTab(initialTab);
-  }, [initialTab, item?.userId]);
+  const isOpen = Boolean(item);
+  if (item && cachedItem !== item) {
+    setCachedItem(item);
+  }
+  const tabKey = `${item?.userId ?? cachedItem?.userId ?? ""}:${initialTab}`;
+  const activeTab = tabState.key === tabKey ? tabState.tab : initialTab;
+  const setActiveTab = (tab: DisciplineDrawerTab) => setTabState({ key: tabKey, tab });
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    if (item) {
-      document.body.style.overflow = "hidden";
-      window.addEventListener("keydown", handleKeyDown);
-    }
-    return () => {
-      document.body.style.overflow = "auto";
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [item, onClose]);
+  const activeItem = item ?? cachedItem;
 
   const ltcSummary = useMemo(() => {
-    if (item?.dailyLtcSummary) return item.dailyLtcSummary;
+    if (activeItem?.dailyLtcSummary) return activeItem.dailyLtcSummary;
     return calculateDailyLtcForMonth({
       companies: [],
       month: period.month,
       year: period.year,
       companyHolidays: new Set<string>(),
     });
-  }, [item?.dailyLtcSummary, period.month, period.year]);
+  }, [activeItem?.dailyLtcSummary, period.month, period.year]);
 
-  if (!item) return null;
+  const healthDailyRecords = useMemo(() => {
+    const records = activeItem?.dailyHealthSummary?.dailyRecords || [];
+    return [...records].reverse();
+  }, [activeItem?.dailyHealthSummary?.dailyRecords]);
 
-  const b = item.breakdown;
+  const sortedLtcDailyRecords = useMemo(() => {
+    const records = ltcSummary?.dailyRecords || [];
+    return [...records].sort((a, b) => b.dayIndex - a.dayIndex);
+  }, [ltcSummary?.dailyRecords]);
+
+  if (!activeItem) return null;
+
+  const b = activeItem.breakdown;
   const monthName = MONTH_NAMES_EN[period.month - 1] || "";
 
   // Determine whether this user/department uses the 10+10 Sales Discipline+LTC split or 20 XP pure Clean Discipline
-  const hasSalesAccess = b?.hasSalesAccess ?? Boolean(item.dailyLtcSummary);
+  const hasSalesAccess = b?.hasSalesAccess ?? Boolean(activeItem.dailyLtcSummary);
   const cleanBonusXp = b?.cleanBonusXp ?? 0;
   const individualLtcXp = b?.individualLtcXp ?? 0;
   const individualLtcCardsCount = b?.individualLtcCardsCount ?? 0;
@@ -163,101 +169,89 @@ export function DailyLtcDrawer({
   const showLtcTab = hasSalesAccess && !usesPureClean20Scale;
 
   const cleanDaysCount =
-    item.dailyHealthSummary?.cleanDaysCount ?? b?.cleanBonusDays ?? 0;
+    activeItem.dailyHealthSummary?.cleanDaysCount ?? b?.cleanBonusDays ?? 0;
   const graceDaysCount =
-    item.dailyHealthSummary?.graceDaysCount ?? b?.graceDaysCount ?? 0;
-  const healthDailyRecords = useMemo(() => {
-    const records = item.dailyHealthSummary?.dailyRecords || [];
-    return [...records].reverse();
-  }, [item.dailyHealthSummary?.dailyRecords]);
+    activeItem.dailyHealthSummary?.graceDaysCount ?? b?.graceDaysCount ?? 0;
 
   const cleanLtcDaysCount = ltcSummary?.cleanLtcDaysCount ?? 0;
   const totalLtcWorkingDays = ltcSummary?.totalWorkingDays ?? 0;
   const currentLtcCount = ltcSummary?.currentLtcCount ?? 0;
-  const sortedLtcDailyRecords = useMemo(() => {
-    const records = ltcSummary?.dailyRecords || [];
-    return [...records].sort((a, b) => b.dayIndex - a.dayIndex);
-  }, [ltcSummary?.dailyRecords]);
 
-  const ltcCaredCards = item.categoryDetails?.ltcCaredCards;
+  const ltcCaredCards = activeItem.categoryDetails?.ltcCaredCards;
   const effectiveTab: DisciplineDrawerTab = showLtcTab ? activeTab : "discipline";
 
   return (
-    <>
-      {/* Dark Overlay over parent LeaderboardDrawer (z-[101]) */}
-      <div
-        className="fixed inset-0 bg-black/70 backdrop-blur-xs z-[110] transition-opacity duration-200"
-        onClick={onClose}
-      />
+    <SlideOverPanel
+      isOpen={isOpen}
+      onClose={onClose}
+      size="compact"
+      layer="subDrawer"
+      hideHeader
+      noBodyPadding
+      ariaLabel={showLtcTab ? "Daily Discipline and LTC Care" : "Daily Clean Discipline"}
+    >
+      {/* Header with Back Button */}
+      <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#3A3B3C] border border-[#4E4F50] text-slate-200 hover:bg-[#C7F33C] hover:text-black hover:border-[#C7F33C] text-xs font-bold transition-colors cursor-pointer shrink-0"
+            title="Back to previous view"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back</span>
+          </button>
 
-      {/* Floating Right Side Drawer (Flat UI - zero shadows) */}
-      <div className="fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full md:w-[500px] md:max-w-[calc(100vw-32px)] z-[111] flex transition-all duration-200 ease-out">
-        <div
-          ref={drawerRef}
-          className="w-full bg-[#252728] border-0 md:border border-[#4E4F50] flex flex-col h-full rounded-none md:rounded-2xl overflow-hidden"
-        >
-          {/* Header with Back Button */}
-          <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-[#1C1C1D] shrink-0 bg-[#252728]">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <button
-                type="button"
-                onClick={onClose}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#3A3B3C] border border-[#4E4F50] text-slate-200 hover:bg-[#C7F33C] hover:text-black hover:border-[#C7F33C] text-xs font-bold transition-colors cursor-pointer shrink-0"
-                title="Back to previous view"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back</span>
-              </button>
-
-              <div className="w-9 h-9 rounded-full bg-[#3A3B3C] border border-[#4E4F50] overflow-hidden flex items-center justify-center shrink-0">
-                {item.image ? (
-                  <img
-                    src={item.image}
-                    alt={item.name}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <span className="text-xs font-black text-slate-200">
-                    {item.name.slice(0, 2).toUpperCase()}
-                  </span>
-                )}
-              </div>
-
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <h2 className="text-sm sm:text-base font-bold text-slate-100 truncate">
-                    {item.name}
-                  </h2>
-                  {item.isCurrentUser && (
-                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#C7F33C] text-black shrink-0">
-                      You
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-1 text-[11px] text-slate-400 mt-0.5 truncate">
-                  <Calendar className="w-3 h-3 text-[#C7F33C] shrink-0" />
-                  <span className="truncate">
-                    {showLtcTab ? "Daily Discipline & LTC Care" : "Daily Clean Discipline"} • {monthName} {period.year}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {onOpenAnalyse && (
-              <button
-                type="button"
-                onClick={() => onOpenAnalyse(item)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#C7F33C]/15 border border-[#C7F33C]/40 text-[#C7F33C] hover:bg-[#C7F33C] hover:text-black text-[11px] font-bold transition-all cursor-pointer shrink-0"
-                title="Explain score calculation in Thai"
-              >
-                <Sparkles className="w-3 h-3" />
-                <span>Analyse</span>
-              </button>
+          <div className="w-9 h-9 rounded-full bg-[#3A3B3C] border border-[#4E4F50] overflow-hidden flex items-center justify-center shrink-0">
+            {activeItem.image ? (
+              <img
+                src={activeItem.image}
+                alt={activeItem.name}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <span className="text-xs font-black text-slate-200">
+                {activeItem.name.slice(0, 2).toUpperCase()}
+              </span>
             )}
           </div>
 
-          {/* Scrollable Body */}
-          <div className="flex-1 overflow-y-auto custom-scrollbar p-4 sm:p-5 space-y-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <h2 className="text-sm sm:text-base font-bold text-slate-100 truncate">
+                {activeItem.name}
+              </h2>
+              {activeItem.isCurrentUser && (
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#C7F33C] text-black shrink-0">
+                  You
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1 text-[11px] text-slate-400 mt-0.5 truncate">
+              <Calendar className="w-3 h-3 text-[#C7F33C] shrink-0" />
+              <span className="truncate">
+                {showLtcTab ? "Daily Discipline & LTC Care" : "Daily Clean Discipline"} • {monthName} {period.year}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {onOpenAnalyse && (
+          <button
+            type="button"
+            onClick={() => onOpenAnalyse(activeItem)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#C7F33C]/15 border border-[#C7F33C]/40 text-[#C7F33C] hover:bg-[#C7F33C] hover:text-black text-[11px] font-bold transition-all cursor-pointer shrink-0"
+            title="Explain score calculation in Thai"
+          >
+            <Sparkles className="w-3 h-3" />
+            <span>Analyse</span>
+          </button>
+        )}
+      </div>
+
+      {/* Scrollable Body */}
+      <div className="flex-1 overflow-y-auto custom-scrollbar p-4 sm:p-5 space-y-4">
             {/* Hero Summary Card (Max 20 XP) */}
             <div className="rounded-2xl p-4 bg-[#1C1C1D] border border-[#3A3B3C] space-y-3.5">
               <div className="flex items-center justify-between">
@@ -664,9 +658,7 @@ export function DailyLtcDrawer({
                 Sundays, company holidays, and approved personal leaves automatically pause card timers with zero penalty.
               </span>
             </div>
-          </div>
-        </div>
       </div>
-    </>
+    </SlideOverPanel>
   );
 }
