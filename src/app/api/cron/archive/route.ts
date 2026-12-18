@@ -6,6 +6,11 @@ import { Readable } from 'stream';
 import prisma from '@/lib/prisma';
 import { authOptions } from '@/lib/auth';
 import { getDriveService } from '@/lib/google';
+import { readGoogleDriveRefreshToken } from '@/lib/google-drive-token';
+import { recordCronHeartbeat } from '@/lib/cron/cron-health';
+
+export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -128,8 +133,8 @@ async function runColdStorageArchiveBatch() {
     };
   }
 
-  const config = await prisma.systemConfig.findUnique({ where: { id: 'global' } });
-  if (!config?.googleRefreshToken) {
+  const refreshToken = await readGoogleDriveRefreshToken();
+  if (!refreshToken) {
     return {
       success: false,
       status: 400,
@@ -137,7 +142,7 @@ async function runColdStorageArchiveBatch() {
     };
   }
 
-  const drive = getDriveService(config.googleRefreshToken);
+  const drive = getDriveService(refreshToken);
   const archiveFolderId = await ensureCrmArchiveFolder(drive);
 
   let archivedCount = 0;
@@ -248,6 +253,7 @@ async function runColdStorageArchiveBatch() {
 }
 
 export async function GET(request: Request) {
+  const startedAt = Date.now();
   const cronSecret = process.env.CRON_SECRET;
   const authHeader = request.headers.get('authorization');
   if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
@@ -257,11 +263,26 @@ export async function GET(request: Request) {
   try {
     const result = await runColdStorageArchiveBatch();
     if (!result.success) {
+      await recordCronHeartbeat('archive', {
+        status: 'error',
+        durationMs: Date.now() - startedAt,
+        error: result.error || 'Archive batch failed',
+      });
       return NextResponse.json({ error: result.error }, { status: result.status || 400 });
     }
+    await recordCronHeartbeat('archive', {
+      status: 'ok',
+      durationMs: Date.now() - startedAt,
+      summary: `archived=${result.archivedCount} prunedChats=${result.prunedExternalMessagesCount}`,
+    });
     return NextResponse.json(result);
   } catch (error) {
     console.error('[cron/archive] GET error:', error);
+    await recordCronHeartbeat('archive', {
+      status: 'error',
+      durationMs: Date.now() - startedAt,
+      error: error instanceof Error ? error.message : 'Internal Server Error',
+    });
     return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
   }
 }

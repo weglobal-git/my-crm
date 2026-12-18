@@ -164,7 +164,178 @@
     will-change: transform;
   }
 
+  /* ========================================================================
+     Canonical Overlay Motion System (Airbnb Asymmetric Physics · Flat CRM)
+     Single source of truth consumed ONLY by src/components/ui/overlays/*
+     - Enter: fast 75ms linear opacity + smooth 360-380ms decelerating slide
+     - Exit : crisp 160ms accelerating slide + delayed 80ms linear fade-out
+     - Zero scale, zero box-shadow, GPU-composited backdrop blur(8px)
+     ======================================================================== */
+  @keyframes crmOverlayFadeIn {
+    0% { opacity: 0; }
+    100% { opacity: 1; }
+  }
+
+  @keyframes crmOverlayFadeOut {
+    0% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+
+  @keyframes crmModalSlideUpIn {
+    0% { transform: translate3d(0, 48px, 0); }
+    100% { transform: translate3d(0, 0, 0); }
+  }
+
+  @keyframes crmModalSlideDownOut {
+    0% { transform: translate3d(0, 0, 0); }
+    100% { transform: translate3d(0, 32px, 0); }
+  }
+
+  @keyframes crmSheetSlideUpIn {
+    0% { transform: translate3d(0, 100%, 0); }
+    100% { transform: translate3d(0, 0, 0); }
+  }
+
+  @keyframes crmSheetSlideDownOut {
+    0% { transform: translate3d(0, 0, 0); }
+    100% { transform: translate3d(0, 100%, 0); }
+  }
+
+  @keyframes crmDrawerRightIn {
+    0% { transform: translate3d(56px, 0, 0); }
+    100% { transform: translate3d(0, 0, 0); }
+  }
+
+  @keyframes crmDrawerRightOut {
+    0% { transform: translate3d(0, 0, 0); }
+    100% { transform: translate3d(36px, 0, 0); }
+  }
+
+  @keyframes crmDrawerLeftIn {
+    0% { transform: translate3d(-56px, 0, 0); }
+    100% { transform: translate3d(0, 0, 0); }
+  }
+
+  @keyframes crmDrawerLeftOut {
+    0% { transform: translate3d(0, 0, 0); }
+    100% { transform: translate3d(-36px, 0, 0); }
+  }
+
+  @keyframes crmToastSlideIn {
+    0% { transform: translate3d(0, -16px, 0); }
+    100% { transform: translate3d(0, 0, 0); }
+  }
+
+  @keyframes crmToastSlideOut {
+    0% { transform: translate3d(0, 0, 0); }
+    100% { transform: translate3d(0, -12px, 0); }
+  }
+
+  .crm-overlay-backdrop {
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+
+  .crm-overlay-backdrop-enter {
+    animation: crmOverlayFadeIn 320ms cubic-bezier(0.1, 0.9, 0.2, 1) both;
+  }
+
+  .crm-overlay-backdrop-exit {
+    animation: crmOverlayFadeOut 200ms cubic-bezier(0.4, 0, 1, 1) both;
+    pointer-events: none;
+  }
+
+  .crm-modal-enter {
+    animation:
+      crmModalSlideUpIn 380ms cubic-bezier(0.1, 0.9, 0.2, 1) both,
+      crmOverlayFadeIn 75ms linear both;
+    will-change: transform, opacity;
+  }
+
+  .crm-modal-exit {
+    animation:
+      crmModalSlideDownOut 160ms cubic-bezier(0.4, 0, 1, 1) both,
+      crmOverlayFadeOut 80ms linear 80ms both;
+    pointer-events: none;
+    will-change: transform, opacity;
+  }
+
+  .crm-drawer-right-enter {
+    animation:
+      crmSheetSlideUpIn 380ms cubic-bezier(0.1, 0.9, 0.2, 1) both,
+      crmOverlayFadeIn 75ms linear both;
+    will-change: transform, opacity;
+  }
+
+  .crm-drawer-right-exit {
+    animation:
+      crmSheetSlideDownOut 200ms cubic-bezier(0.4, 0, 1, 1) both,
+      crmOverlayFadeOut 90ms linear 110ms both;
+    pointer-events: none;
+    will-change: transform, opacity;
+  }
+
+  .crm-drawer-left-enter {
+    animation:
+      crmDrawerLeftIn 360ms cubic-bezier(0.1, 0.9, 0.2, 1) both,
+      crmOverlayFadeIn 75ms linear both;
+    will-change: transform, opacity;
+  }
+
+  .crm-drawer-left-exit {
+    animation:
+      crmDrawerLeftOut 160ms cubic-bezier(0.4, 0, 1, 1) both,
+      crmOverlayFadeOut 80ms linear 80ms both;
+    pointer-events: none;
+    will-change: transform, opacity;
+  }
+
+  @media (min-width: 768px) {
+    .crm-drawer-right-enter {
+      animation:
+        crmDrawerRightIn 360ms cubic-bezier(0.1, 0.9, 0.2, 1) both,
+        crmOverlayFadeIn 75ms linear both;
+    }
+
+    .crm-drawer-right-exit {
+      animation:
+        crmDrawerRightOut 160ms cubic-bezier(0.4, 0, 1, 1) both,
+        crmOverlayFadeOut 80ms linear 80ms both;
+    }
+  }
+
+  .crm-toast-enter {
+    animation:
+      crmToastSlideIn 300ms cubic-bezier(0.1, 0.9, 0.2, 1) both,
+      crmOverlayFadeIn 75ms linear both;
+    will-change: transform, opacity;
+  }
+
+  .crm-toast-exit {
+    animation:
+      crmToastSlideOut 160ms cubic-bezier(0.4, 0, 1, 1) both,
+      crmOverlayFadeOut 80ms linear 80ms both;
+    pointer-events: none;
+    will-change: transform, opacity;
+  }
+
   @media (prefers-reduced-motion: reduce) {
+    .crm-overlay-backdrop-enter,
+    .crm-modal-enter,
+    .crm-drawer-right-enter,
+    .crm-drawer-left-enter,
+    .crm-toast-enter {
+      animation: crmOverlayFadeIn 150ms linear both !important;
+    }
+
+    .crm-overlay-backdrop-exit,
+    .crm-modal-exit,
+    .crm-drawer-right-exit,
+    .crm-drawer-left-exit,
+    .crm-toast-exit {
+      animation: crmOverlayFadeOut 150ms linear both !important;
+    }
+
     .plan-slide-forward,
     .plan-slide-back,
     .animate-gmail-bounce,

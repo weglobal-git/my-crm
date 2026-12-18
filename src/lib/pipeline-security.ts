@@ -566,9 +566,6 @@ export async function notifyPipelineAudience(payload: unknown): Promise<void> {
     const recipientIds = await resolvePipelineAudience();
     if (recipientIds.length === 0) return;
 
-    const action = (payload as { action?: string } | null | undefined)?.action || 'UNKNOWN';
-    console.log(`[PUSHER-SERVER-TRIGGER] notifyPipelineAudience action="${action}" to ${recipientIds.length} recipients`);
-
     for (let i = 0; i < recipientIds.length; i += 90) {
       const channels = recipientIds.slice(i, i + 90).map((uid) => `private-pipeline-${uid}`);
       await pusherServer.trigger(channels, 'pipeline-updated', payload);

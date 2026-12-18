@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
 import { v2 as cloudinary } from "cloudinary";
+import { getCachedServerSession } from "@/lib/auth";
+
+export const dynamic = "force-dynamic";
 
 cloudinary.config({
   cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
@@ -11,6 +14,11 @@ let cachedStorageUsage: { data: Record<string, unknown>; timestamp: number } | n
 const CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes cache
 
 export async function GET() {
+  const session = await getCachedServerSession();
+  if (!session || (session.user as { role?: string }).role !== "ADMIN") {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const now = Date.now();
   if (cachedStorageUsage && now - cachedStorageUsage.timestamp < CACHE_TTL_MS) {
     return NextResponse.json(cachedStorageUsage.data);

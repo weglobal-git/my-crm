@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { getDriveService } from '@/lib/google';
+import { readGoogleDriveRefreshToken } from '@/lib/google-drive-token';
 import { requireOpportunityAccess } from '@/lib/pipeline-security';
 import { requireAnyMenuPermission } from '@/lib/access/menu-guard';
 
@@ -35,19 +36,16 @@ export async function GET(
       attachment.scope === 'TEAM_CHAT' ? 'pipeline.teamChat' : 'pipeline.activity',
     ]);
 
-    const config = await prisma.systemConfig.findUnique({
-      where: { id: 'global' },
-      select: { googleRefreshToken: true },
-    });
+    const refreshToken = await readGoogleDriveRefreshToken();
 
-    if (!config?.googleRefreshToken) {
+    if (!refreshToken) {
       return NextResponse.json(
         { error: 'Google Drive archive storage is not connected' },
         { status: 503 }
       );
     }
 
-    const drive = getDriveService(config.googleRefreshToken);
+    const drive = getDriveService(refreshToken);
     const driveRes = await drive.files.get(
       { fileId: cleanFileId, alt: 'media' },
       { responseType: 'arraybuffer' }

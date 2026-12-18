@@ -57,7 +57,15 @@ const eslintConfig = defineConfig([
       ],
     },
   },
-  // Tier-2 Hygiene Guardrail: block stray console.log in /plan runtime modules
+  // Tier-2 Hygiene Guardrail: block console.log across all non-test src/ runtime modules
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["**/*.test.{ts,tsx}", "**/*.spec.{ts,tsx}"],
+    rules: {
+      "no-console": ["error", { allow: ["warn", "error", "info"] }],
+    },
+  },
+  // Tier-2 Hygiene Guardrail: stricter no-console in /plan runtime modules
   {
     files: [
       "src/app/plan/**/*.{ts,tsx}",

@@ -847,7 +847,6 @@ describe("Formal Quotation / Invoice / Packing List DTO & Calculation Engine", (
 
   it("enforces flat zero-shadow CRM UI, zero native selects, screen-only iOS input font rule, FG lock, wider table proportions, and smooth DnD", () => {
     const files = [
-      "../../components/quotation/QuotationCustomerPicker.tsx",
       "../../components/quotation/QuotationCustomerInfoSection.tsx",
       "../../components/quotation/QuotationInlineComboField.tsx",
       "../../components/quotation/QuotationFormalDocument.tsx",

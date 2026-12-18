@@ -2,14 +2,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   checkCoreNoServerOnly,
+  checkGeminiModelAllowlist,
+  checkGlobalZeroShadows,
   checkLineCountRatchet,
+  checkNoDeadTailwindAnimate,
+  checkNoRawOverlayShell,
   checkNoRevalidatePipeline,
   checkNoV1LeadInPlanApi,
   checkPlanEnglishOnly,
   checkPlanZeroShadows,
+  checkUseEffectHotspot,
   GOD_FILE_LINE_CEILINGS,
-  NEW_PLAN_FILE_MAX_LINES,
+  GRANDFATHERED_MID_FILE_MAX_LINES,
+  MAX_SRC_CONSOLE_LOG_RATCHET,
+  NEW_SRC_FILE_MAX_LINES,
   runRepoGuards,
+  USE_EFFECT_HOTSPOT_CEILINGS,
 } from "./verify-repo-guards.mjs";
 
 test("verify-repo-guards: proves every guard FAILS on real past mistake patterns", () => {
@@ -67,7 +75,17 @@ test("verify-repo-guards: proves every guard FAILS on real past mistake patterns
     0
   );
 
-  // 6. God-file ratchet ceiling & new /plan file size cap must fail when exceeded
+  // 6. Gemini model ID typo must fail, approved models pass
+  assert.equal(
+    checkGeminiModelAllowlist("src/lib/plan/scanner.ts", `const modelUsed = "gemini-3.5-flash-lite";`).length,
+    1
+  );
+  assert.equal(
+    checkGeminiModelAllowlist("src/lib/plan/scanner.ts", `const modelUsed = "gemini-2.5-flash-lite";`).length,
+    0
+  );
+
+  // 7. God-file ratchet ceiling, mid-file promotion cap, and repo-wide new-file size cap must fail
   const editDealCeiling = GOD_FILE_LINE_CEILINGS["src/components/pipeline/EditDealPanel.tsx"];
   assert.equal(
     checkLineCountRatchet("src/components/pipeline/EditDealPanel.tsx", editDealCeiling + 1).length,
@@ -78,16 +96,64 @@ test("verify-repo-guards: proves every guard FAILS on real past mistake patterns
     0
   );
   assert.equal(
-    checkLineCountRatchet("src/components/plan/BrandNewWidget.tsx", NEW_PLAN_FILE_MAX_LINES + 1).length,
+    checkLineCountRatchet("src/components/pipeline/BrandNewWidget.tsx", NEW_SRC_FILE_MAX_LINES + 1).length,
     1
   );
   assert.equal(
-    checkLineCountRatchet("src/components/plan/BrandNewWidget.tsx", 300).length,
+    checkLineCountRatchet("src/components/pipeline/BrandNewWidget.tsx", 300).length,
     0
+  );
+  assert.equal(
+    checkLineCountRatchet("src/lib/gmail/account-gmail.ts", GRANDFATHERED_MID_FILE_MAX_LINES + 1).length,
+    1
+  );
+
+  // 8. useEffect hotspot ceiling must fail when exceeded
+  const kanbanEffectMax = USE_EFFECT_HOTSPOT_CEILINGS["src/components/pipeline/KanbanBoard.tsx"];
+  assert.equal(
+    checkUseEffectHotspot("src/components/pipeline/KanbanBoard.tsx", kanbanEffectMax + 1).length,
+    1
+  );
+  assert.equal(
+    checkUseEffectHotspot("src/components/pipeline/KanbanBoard.tsx", kanbanEffectMax).length,
+    0
+  );
+
+  // 9. Canonical UI overlay, global zero-shadow & dead animate-in guards
+  assert.equal(
+    checkNoRawOverlayShell(
+      "src/components/pipeline/NewCustomModal.tsx",
+      `<div className="fixed inset-0 z-50 bg-black/60" role="dialog">`
+    ).length,
+    1
+  );
+  assert.equal(
+    checkNoRawOverlayShell(
+      "src/components/ui/overlays/ModalShell.tsx",
+      `<div className="fixed inset-0 z-[150]" role="dialog">`
+    ).length,
+    0
+  );
+  assert.equal(
+    checkGlobalZeroShadows(
+      "src/components/pipeline/NewCustomModal.tsx",
+      `<div className="rounded-2xl shadow-2xl border border-[#3A3B3C]">`
+    ).length,
+    1
+  );
+  assert.equal(
+    checkNoDeadTailwindAnimate(
+      "src/components/pipeline/NewCustomModal.tsx",
+      `<div className="animate-in fade-in zoom-in-95 duration-200">`
+    ).length,
+    1
   );
 });
 
 test("verify-repo-guards: live repository passes ALL guards today", () => {
   const res = runRepoGuards(process.cwd());
   assert.equal(res.ok, true, `Unexpected guard failures:\n${res.failures.join("\n")}`);
+  assert.equal(res.metrics.godFilesRatcheted >= 55, true);
+  assert.equal(MAX_SRC_CONSOLE_LOG_RATCHET, 0);
+  assert.equal(res.metrics.srcConsoleLogCount, 0);
 });

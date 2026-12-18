@@ -3,6 +3,7 @@ import 'server-only';
 import prisma from '@/lib/prisma';
 import type { PipelineActor } from '@/lib/pipeline-security';
 import { parseHolidayDates, parseUserLeaves } from '@/lib/holiday-config';
+import { fetchPipelineBoardGmailAlertCompanyIds } from '@/lib/gmail/account-gmail';
 import { consolidateAgentLearningMemory } from './memory-consolidator';
 import {
   ensureAiAgentSystemUser,
@@ -68,6 +69,7 @@ export async function runSalesAiWatchdog(options?: {
 
   const generatedByReason: Record<WatchdogTriggerReason, number> = {
     WATCHDOG_UNANSWERED: 0,
+    WATCHDOG_UNANSWERED_GMAIL: 0,
     WATCHDOG_STALE: 0,
   };
 
@@ -88,6 +90,7 @@ export async function runSalesAiWatchdog(options?: {
       select: {
         id: true,
         ownerId: true,
+        companyId: true,
         aiEnabled: true,
         status: true,
         hasPendingAiPlan: true,
@@ -116,6 +119,15 @@ export async function runSalesAiWatchdog(options?: {
     });
 
     scannedDeals = candidates.length;
+    const candidateCompanyIds = Array.from(
+      new Set(candidates.map((c) => c.companyId).filter((id): id is string => Boolean(id)))
+    );
+    const gmailAlertCompanyIds =
+      candidateCompanyIds.length > 0
+        ? await fetchPipelineBoardGmailAlertCompanyIds(candidateCompanyIds).catch(() => [] as string[])
+        : [];
+    const gmailAlertSet = new Set(gmailAlertCompanyIds);
+
     const eligibleList: Array<{
       dealId: string;
       reason: WatchdogTriggerReason;
@@ -158,6 +170,7 @@ export async function runSalesAiWatchdog(options?: {
         latestCustomerMessageAt,
         latestStaffMessageAt,
         hasInteractiveChat: interactiveThreads.length > 0,
+        hasUnansweredGmail: Boolean(opp.companyId && gmailAlertSet.has(opp.companyId)),
         companyHolidays,
         ownerPersonalLeaves: leavesByUser.get(opp.ownerId),
         now,

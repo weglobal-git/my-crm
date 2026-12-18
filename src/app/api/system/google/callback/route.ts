@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { oauth2Client } from "@/lib/google";
-import prisma from "@/lib/prisma";
+import { saveGoogleDriveRefreshToken } from "@/lib/google-drive-token";
 import { getCachedServerSession } from "@/lib/auth";
 
 export async function GET(request: NextRequest) {
@@ -21,11 +21,7 @@ export async function GET(request: NextRequest) {
     const { tokens } = await oauth2Client.getToken(code);
     
     if (tokens.refresh_token) {
-      await prisma.systemConfig.upsert({
-        where: { id: "global" },
-        update: { googleRefreshToken: tokens.refresh_token },
-        create: { id: "global", googleRefreshToken: tokens.refresh_token }
-      });
+      await saveGoogleDriveRefreshToken(tokens.refresh_token);
     }
 
     return NextResponse.redirect(new URL("/system/general?success=gdrive_connected", request.url));

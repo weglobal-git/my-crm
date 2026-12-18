@@ -43,7 +43,6 @@ function scheduleDormancyDisconnect() {
   dormancyTimer = setTimeout(() => {
     dormancyTimer = null;
     if (document.visibilityState === "hidden") {
-      console.log("[PUSHER-HYGIENE] Tab dormant for >45s. Disconnecting WebSocket to conserve quota.");
       disconnectPusher();
     }
   }, DORMANCY_TIMEOUT_MS);
@@ -95,7 +94,6 @@ function markBroadcastSeen(id: string): boolean {
  * Replaces global SWR invalidation to prevent Neon DB connection/query storms.
  */
 export function triggerTargetedRecovery() {
-  console.log("[PUSHER-HYGIENE] Executing targeted recovery for active resources...");
   // 1. Re-sync notifications
   void mutate("my-notifications");
   if (typeof window !== "undefined") {
@@ -134,11 +132,8 @@ export function initPusherConnectionHygiene(userId?: string) {
   if (typeof window === "undefined" || isInitialized || !isPusherEnabled()) return;
   isInitialized = true;
 
-  console.log(`[PUSHER-HYGIENE] Initializing connection lifecycle manager for user: ${userId || "authenticated"}...`);
-
   // Initial-hidden check: If tab is loaded in background, avoid connecting immediately
   if (document.visibilityState === "hidden") {
-    console.log("[PUSHER-HYGIENE] Tab loaded in background (hidden). Delaying WebSocket connection until tab is focused.");
     scheduleDormancyDisconnect();
   } else {
     activatePusherConnection();
@@ -147,7 +142,6 @@ export function initPusherConnectionHygiene(userId?: string) {
   // 1. Teardown on tab close / page refresh
   handleTeardownRef = () => {
     try {
-      console.log("[PUSHER-HYGIENE] Disconnecting on tab teardown (beforeunload/pagehide)");
       disconnectPusher();
     } catch {}
   };
@@ -172,7 +166,6 @@ export function initPusherConnectionHygiene(userId?: string) {
         const wasConnected = existingClient?.connection.state === "connected";
         activatePusherConnection();
         if (!wasConnected) {
-          console.log("[PUSHER-HYGIENE] Tab visible after dormancy/disconnect. Running targeted recovery...");
           triggerTargetedRecovery();
         }
       } catch {}
@@ -184,7 +177,6 @@ export function initPusherConnectionHygiene(userId?: string) {
   // 3. Pageshow event (handles Back/Forward cache restoration)
   handlePageshowRef = (e: PageTransitionEvent) => {
     if (e.persisted) {
-      console.log("[PUSHER-HYGIENE] Page restored from bfcache. Connecting and recovering...");
       activatePusherConnection();
       triggerTargetedRecovery();
     }
@@ -193,7 +185,6 @@ export function initPusherConnectionHygiene(userId?: string) {
 
   // 4. Online event (handles reconnect after offline/sleep)
   handleOnlineRef = () => {
-    console.log("[PUSHER-HYGIENE] Network back online. Re-checking connection and recovering...");
     if (document.visibilityState === "visible") {
       activatePusherConnection();
       triggerTargetedRecovery();
@@ -249,7 +240,6 @@ export function initPusherConnectionHygiene(userId?: string) {
  */
 export function teardownPusherConnectionHygiene() {
   if (typeof window === "undefined" || !isInitialized) return;
-  console.log("[PUSHER-HYGIENE] Tearing down connection lifecycle manager...");
 
   // Cancel dormancy timer
   if (dormancyTimer) {
@@ -296,7 +286,6 @@ export function teardownPusherConnectionHygiene() {
   destroyPusherClient();
 
   isInitialized = false;
-  console.log("[PUSHER-HYGIENE] Teardown complete. All sockets and subscriptions closed.");
 }
 
 /**

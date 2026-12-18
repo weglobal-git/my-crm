@@ -99,7 +99,9 @@ export function DealAiOverviewCard({
     overview && (!overview.scope || overview.scope === scope) ? overview : null;
 
   const scopeTitleSuffix =
-    scope === 'gmail'
+    scope === 'all'
+      ? 'All Channels'
+      : scope === 'gmail'
       ? 'Gmail'
       : scope === 'whatsapp'
       ? 'WhatsApp'

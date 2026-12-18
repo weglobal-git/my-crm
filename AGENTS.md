@@ -79,10 +79,12 @@ Do not add prose rules for checks that can be enforced automatically. Follow `.a
 | Rule / Boundary | Tier-2 Enforcer |
 | --- | --- |
 | TypeScript strict compile across repo | `npm run typecheck` |
-| `/plan` zero shadows, English-only UI, no `server-only` in `core/`, no `revalidatePath('/pipeline')`, no v1 `exportImporterLead` in `/plan` APIs, God-file & `console.log` ratchets, Manual-Only AI mode | `npm run verify:guards` + `npm run test:guards` |
+| God-file ceilings (`>= 1000L`), `<= 600L` new `src/` file cap, `0` `console.log` & `useEffect` ratchets, Gemini model allowlist, **canonical overlays (`@/components/ui/overlays`) + repo-wide zero shadows + no dead `animate-in`**, `/plan` UI & core rules, no `revalidatePath('/pipeline')`, Manual-Only AI mode | `npm run verify:guards` + `npm run test:guards` |
+| Dead files, unused exports & unused dependencies | `npm run check:dead-code` (`knip`) |
 | `/plan` ESLint architectural & hygiene rules | `npm run lint:plan` |
-| Full `/plan` verification gate | `npm run verify:plan` |
-| Full repository verification gate | `npm run verify:all` |
+| Rung-3 live app & API auth smoke harness | `npm run verify:smoke` |
+| DB-free CI verification gate (`.github/workflows/verify.yml`) | `npm run verify:ci` |
+| Full `/plan` & repository verification gates | `npm run verify:plan` / `npm run verify:all` |
 | Codebase slop, God-files, dead files & prose audit | `npm run audit:slop` |
 
 <!-- END:poteto-anti-slop -->

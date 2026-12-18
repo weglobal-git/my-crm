@@ -1,0 +1,39 @@
+name: Verify CRM Quality Gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, Lint, Guards & Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Run CI Verification Gate
+        env:
+          DATABASE_URL: postgresql://ci:ci@localhost:5432/ci_unit_test
+          DIRECT_URL: postgresql://ci:ci@localhost:5432/ci_unit_test
+          NEXTAUTH_SECRET: ci-dummy-secret-for-unit-tests-only
+        run: npm run verify:ci

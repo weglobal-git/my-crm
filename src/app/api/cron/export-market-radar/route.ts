@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
 import { invalidateCrmExportPlanTags } from "@/lib/cache/crm-cache";
 import { isCalendarReminderCronAuthorized } from "@/lib/calendar/calendar-reminder-policy";
+import { recordCronHeartbeat } from "@/lib/cron/cron-health";
 import { getResolvedExportApiSecrets } from "@/lib/plan/config";
 import { runSearchApiMarketScan } from "@/lib/plan/searchapi-client";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const WEEKLY_RADAR_PRESETS: Array<{
   countryCode: string;
@@ -21,6 +23,7 @@ const WEEKLY_RADAR_PRESETS: Array<{
 ];
 
 export async function GET(request: Request) {
+  const startedAt = Date.now();
   const configuredSecret = process.env.CRON_SECRET;
   if (!isCalendarReminderCronAuthorized(request.headers.get("authorization"), configuredSecret)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -28,6 +31,11 @@ export async function GET(request: Request) {
 
   const secrets = await getResolvedExportApiSecrets();
   if (!secrets.searchApiKey) {
+    await recordCronHeartbeat("export-market-radar", {
+      status: "skipped",
+      durationMs: Date.now() - startedAt,
+      summary: "SEARCHAPI_NOT_CONFIGURED",
+    });
     return NextResponse.json({ success: true, skipped: "SEARCHAPI_NOT_CONFIGURED" });
   }
 
@@ -52,6 +60,14 @@ export async function GET(request: Request) {
   }
 
   invalidateCrmExportPlanTags();
+
+  const failedCount = results.filter((r) => !r.ok).length;
+  await recordCronHeartbeat("export-market-radar", {
+    status: failedCount === results.length ? "error" : "ok",
+    durationMs: Date.now() - startedAt,
+    summary: `scanned=${results.length} failed=${failedCount}`,
+    error: failedCount === results.length ? "All radar presets failed" : null,
+  });
 
   return NextResponse.json({ success: true, scanned: results.length, results });
 }

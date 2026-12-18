@@ -33,6 +33,12 @@ import {
   type GmailMailboxSlot,
 } from "./account-gmail-core";
 
+import {
+  deserializeStoredGmailConfig,
+  serializeEncryptedGmailConfig,
+  type StoredGmailMailboxConfig,
+} from "./gmail-token-codec";
+
 export const CRM_GMAIL_SECONDARY_CONFIG_ID = "crm_gmail_oauth_secondary";
 
 const SLOT_CONFIG_ID: Record<GmailMailboxSlot, string> = {
@@ -44,14 +50,6 @@ const SLOT_LABEL: Record<GmailMailboxSlot, string> = {
   primary: "Primary Mailbox",
   secondary: "Secondary Mailbox",
 };
-
-interface StoredGmailMailboxConfig {
-  refreshToken: string;
-  emailAddress: string;
-  connectedByUserId?: string | null;
-  connectedAt?: string | null;
-  lastSyncedAt?: string | null;
-}
 
 interface GmailMimePartWithFilename extends GmailMimePart {
   filename?: string | null;
@@ -157,21 +155,38 @@ function createCachedSlotGmailClient(slot: GmailMailboxSlot, refreshToken: strin
   return google.gmail({ version: "v1", auth: client });
 }
 
+async function migrateLegacyMailboxConfig(
+  id: string,
+  cfg: StoredGmailMailboxConfig
+): Promise<void> {
+  try {
+    const encrypted = serializeEncryptedGmailConfig(cfg);
+    await prisma.systemConfig.update({
+      where: { id },
+      data: { googleRefreshToken: encrypted },
+    });
+  } catch (err) {
+    console.warn(
+      `[ACCOUNT-GMAIL] Deferred plaintext token migration for ${id}:`,
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
 async function readMailboxConfig(
   slot: GmailMailboxSlot
 ): Promise<StoredGmailMailboxConfig | null> {
+  const id = SLOT_CONFIG_ID[slot];
   const row = await prisma.systemConfig.findUnique({
-    where: { id: SLOT_CONFIG_ID[slot] },
+    where: { id },
     select: { googleRefreshToken: true },
   });
-  if (!row?.googleRefreshToken) return null;
-  try {
-    const parsed = JSON.parse(row.googleRefreshToken) as StoredGmailMailboxConfig;
-    if (!parsed.refreshToken || !parsed.emailAddress) return null;
-    return parsed;
-  } catch {
-    return null;
+  const decoded = deserializeStoredGmailConfig(row?.googleRefreshToken);
+  if (!decoded) return null;
+  if (decoded.needsMigration) {
+    await migrateLegacyMailboxConfig(id, decoded.config);
   }
+  return decoded.config;
 }
 
 async function writeMailboxConfig(
@@ -179,7 +194,7 @@ async function writeMailboxConfig(
   cfg: StoredGmailMailboxConfig
 ): Promise<void> {
   const id = SLOT_CONFIG_ID[slot];
-  const serialized = JSON.stringify(cfg);
+  const serialized = serializeEncryptedGmailConfig(cfg);
   await prisma.systemConfig.upsert({
     where: { id },
     create: { id, googleRefreshToken: serialized },
@@ -201,21 +216,24 @@ async function loadAllMailboxConfigs(): Promise<
     select: { id: true, googleRefreshToken: true },
   });
 
+  const migrations: Promise<void>[] = [];
   const parseCfg = (id: string): StoredGmailMailboxConfig | null => {
     const found = rows.find((r) => r.id === id);
-    if (!found?.googleRefreshToken) return null;
-    try {
-      const parsed = JSON.parse(found.googleRefreshToken) as StoredGmailMailboxConfig;
-      return parsed.refreshToken && parsed.emailAddress ? parsed : null;
-    } catch {
-      return null;
+    const decoded = deserializeStoredGmailConfig(found?.googleRefreshToken);
+    if (!decoded) return null;
+    if (decoded.needsMigration) {
+      migrations.push(migrateLegacyMailboxConfig(id, decoded.config));
     }
+    return decoded.config;
   };
 
   const result: Array<{ slot: GmailMailboxSlot; cfg: StoredGmailMailboxConfig | null }> = [
     { slot: "primary", cfg: parseCfg(SLOT_CONFIG_ID.primary) },
     { slot: "secondary", cfg: parseCfg(SLOT_CONFIG_ID.secondary) },
   ];
+  if (migrations.length > 0) {
+    await Promise.all(migrations);
+  }
   gmailMailboxConfigsCache = {
     expiresAt: now + GMAIL_MAILBOX_CFG_CACHE_TTL_MS,
     rows: result,

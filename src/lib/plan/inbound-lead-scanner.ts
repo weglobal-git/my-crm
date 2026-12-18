@@ -768,7 +768,7 @@ export async function runInboundGmailLeadScan(
       msgTotalTokens = res.usage.totalTokens || msgInputTokens + msgOutputTokens;
     } catch {
       try {
-        modelUsed = "gemini-3.5-flash-lite";
+        modelUsed = "gemini-2.5-flash-lite";
         const res = await adapter.generateStructured<InboundLeadAiResult>({
           providerKey: "GOOGLE_GEMINI",
           modelId: modelUsed,

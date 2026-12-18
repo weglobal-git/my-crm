@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Universal Anti-Slop & Poteto Pyramid Repository Auditor (Zero Dependencies).
- * Usage: node ~/.gemini/config/skills/poteto-anti-slop/scripts/slop-audit.mjs [targetDir] [--json]
+ * Usage: node .agents/skills/poteto-anti-slop/scripts/slop-audit.mjs [targetDir] [--json]
  */
 
 import fs from "node:fs";
@@ -160,14 +160,16 @@ function main() {
     const isTest = /\.(test|spec)\.[^.]+$|_test\.go$|test_[^/]+\.py$/.test(r);
     if (isTest) testFiles.push(r);
 
-    const anyM = text.match(/:\s*any\b|\bas\s+any\b/g);
-    if (anyM) explicitAnyCount += anyM.length;
+    if (!isTest) {
+      const anyM = text.match(/:\s*any\b|\bas\s+any\b/g);
+      if (anyM) explicitAnyCount += anyM.length;
 
-    const esM = text.match(/eslint-disable/g);
-    if (esM) eslintDisableCount += esM.length;
+      const esM = text.match(/eslint-disable/g);
+      if (esM) eslintDisableCount += esM.length;
 
-    const tsM = text.match(/@ts-(?:ignore|expect-error|nocheck)|#\s*type:\s*ignore/g);
-    if (tsM) tsIgnoreCount += tsM.length;
+      const tsM = text.match(/@ts-(?:ignore|expect-error|nocheck)|#\s*type:\s*ignore/g);
+      if (tsM) tsIgnoreCount += tsM.length;
+    }
 
     if (!r.startsWith("scripts/") && !isTest) {
       const logM = text.match(/\bconsole\.log\s*\(/g);
@@ -353,6 +355,14 @@ function main() {
 
   console.log("\n[Tier 4 · Prose]");
   console.log(`  Markdown files: ${proseFiles.length} | Lines: ${proseLines.toLocaleString()} (${report.tier4_prose.proseTotalKB} KB) | Prose/Code: ${report.tier4_prose.proseToCodeRatioPct}%`);
+  const topProseBuckets = Object.entries(proseByBucket)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([k, v]) => `${k}=${v}L`)
+    .join(", ");
+  if (topProseBuckets) {
+    console.log(`  Top prose buckets: ${topProseBuckets}`);
+  }
   console.log("");
 }
 

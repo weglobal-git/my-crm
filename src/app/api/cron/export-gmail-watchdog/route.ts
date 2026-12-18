@@ -6,6 +6,7 @@ import {
 } from "@/lib/plan/gmail-client";
 import { runHistoricalBackfillChunk } from "@/lib/plan/inbound-backfill-engine";
 import { runInboundGmailLeadScan } from "@/lib/plan/inbound-lead-scanner";
+import { recordCronHeartbeat } from "@/lib/cron/cron-health";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -35,6 +36,11 @@ export async function GET(request: Request) {
   try {
     const status = await getGmailConnectionStatus();
     if (!status.connected) {
+      await recordCronHeartbeat("export-gmail-watchdog", {
+        status: "skipped",
+        durationMs: Date.now() - startedAt,
+        summary: "GMAIL_NOT_CONNECTED",
+      });
       return NextResponse.json({
         success: true,
         skipped: "GMAIL_NOT_CONNECTED",
@@ -105,9 +111,16 @@ export async function GET(request: Request) {
       backfillCompletedNow: backfillChunk?.completedNow ?? false,
     });
 
+    const totalLatencyMs = Date.now() - startedAt;
+    await recordCronHeartbeat("export-gmail-watchdog", {
+      status: "ok",
+      durationMs: totalLatencyMs,
+      summary: `replies=${result.newRepliesCount} inboundScanned=${inboundScan?.emailsScanned ?? 0} leads=${inboundScan?.leadsCreated ?? 0}`,
+    });
+
     return NextResponse.json({
       success: true,
-      totalLatencyMs: Date.now() - startedAt,
+      totalLatencyMs,
       ...result,
       inboundScan,
       backfillChunk,
@@ -116,6 +129,11 @@ export async function GET(request: Request) {
     const msg =
       err instanceof Error ? err.message : "Export Gmail watchdog failed";
     console.error("[EXPORT-GMAIL-WATCHDOG] Error:", msg);
+    await recordCronHeartbeat("export-gmail-watchdog", {
+      status: "error",
+      durationMs: Date.now() - startedAt,
+      error: msg,
+    });
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 }

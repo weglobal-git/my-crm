@@ -1,0 +1,103 @@
+{
+  "schemaVersion": "1.0.0",
+  "theme": "flat-dark-crm",
+  "tokens": {
+    "colors": {
+      "canvas": "#252728",
+      "surface": "#3A3B3C",
+      "surfaceHover": "#4E4F50",
+      "surfaceDeep": "#1F2023",
+      "borderMajor": "#1C1C1D",
+      "borderComponent": "#3A3B3C",
+      "borderInteractive": "#4E4F50",
+      "accent": "#C7F33C",
+      "accentHover": "#b0d635",
+      "textPrimary": "text-slate-100",
+      "textSecondary": "text-slate-300",
+      "textMuted": "text-slate-400"
+    },
+    "motion": {
+      "standard": "airbnb-asymmetric-physics",
+      "backdrop": "backdrop-filter: blur(8px); opacity fade 320ms enter / 200ms exit",
+      "modalEnter": "translateY(48px -> 0) 380ms cubic-bezier(0.1,0.9,0.2,1) + opacity 75ms linear",
+      "modalExit": "translateY(0 -> 32px) 160ms cubic-bezier(0.4,0,1,1) + opacity 80ms linear delay 80ms",
+      "drawerEnterDesktop": "translateX(56px -> 0) 360ms cubic-bezier(0.1,0.9,0.2,1) + opacity 75ms linear",
+      "drawerExitDesktop": "translateX(0 -> 36px) 160ms cubic-bezier(0.4,0,1,1) + opacity 80ms linear delay 80ms",
+      "exitUnmountMs": 220,
+      "scale": "none"
+    },
+    "zIndex": {
+      "drawer": 100,
+      "subDrawer": 120,
+      "modal": 150,
+      "nestedModal": 180,
+      "confirm": 200,
+      "lightbox": 210,
+      "modalOverlay": 250,
+      "toast": 260
+    }
+  },
+  "primitives": {
+    "SlideOverPanel": {
+      "importFrom": "@/components/ui/overlays",
+      "useFor": "All right/left slide-over drawers and sub-drawers",
+      "props": {
+        "isOpen": "boolean (required)",
+        "onClose": "() => void (required)",
+        "size": "\"sm\" (450px) | \"md\" (520px) | \"lg\" (600px) | \"xl\" (650px) | \"2xl\" (750px)",
+        "layer": "\"drawer\" | \"subDrawer\" | \"modalOverlay\"",
+        "side": "\"right\" | \"left\"",
+        "title": "ReactNode",
+        "subtitle": "ReactNode",
+        "headerRight": "ReactNode",
+        "subBar": "ReactNode (use SlideOverSubBar)",
+        "tabs": "SlideOverTab[]",
+        "noBodyPadding": "boolean",
+        "bottomDockId": "string"
+      },
+      "stayMountedRule": "Keep mounted via hasOpened flag once opened so exit animation completes cleanly before SlideOverPanel unmounts its portal."
+    },
+    "ModalShell": {
+      "importFrom": "@/components/ui/overlays",
+      "useFor": "All center modals, confirm dialogs, and fullscreen modals",
+      "props": {
+        "isOpen": "boolean (required)",
+        "onClose": "() => void (required)",
+        "size": "\"sm\" | \"md\" | \"lg\" | \"xl\" | \"fullscreen\"",
+        "layer": "\"modal\" | \"nestedModal\" | \"confirm\"",
+        "title": "ReactNode",
+        "subtitle": "ReactNode",
+        "headerLeft": "ReactNode",
+        "headerRight": "ReactNode",
+        "hideHeader": "boolean",
+        "footer": "ReactNode",
+        "noBodyPadding": "boolean"
+      }
+    },
+    "LightboxShell": {
+      "importFrom": "@/components/ui/overlays",
+      "useFor": "All image/media preview lightboxes",
+      "props": {
+        "isOpen": "boolean (required)",
+        "items": "{ url: string; name?: string }[]",
+        "currentIndex": "number",
+        "onIndexChange": "(index: number) => void",
+        "onClose": "() => void (required)"
+      }
+    },
+    "AiModeSlideContainer": {
+      "importFrom": "@/components/ui/AiModeSlideShell",
+      "useFor": "Nested in-drawer full-bleed AI advisor mode portaled into a parent drawer host"
+    },
+    "FlatSelect": {
+      "importFrom": "@/components/ui/FormControls",
+      "useFor": "All dropdown selects (native <select> is forbidden)"
+    }
+  },
+  "enforcedBans": [
+    "NO_RAW_OVERLAY_SHELL: Never write raw 'fixed inset-0' or 'role=\"dialog\"' outside src/components/ui/overlays/ or SlideOverPanel.tsx.",
+    "GLOBAL_ZERO_SHADOWS: Never use shadow-*, box-shadow, boxShadow, or drop-shadow in UI components.",
+    "NO_DEAD_TAILWIND_ANIMATE: Never use animate-in, slide-in-from-*, or zoom-in-* (tailwindcss-animate is not installed).",
+    "NO_NATIVE_SELECT: Use FlatSelect or specialized select primitives instead of native <select>."
+  ]
+}

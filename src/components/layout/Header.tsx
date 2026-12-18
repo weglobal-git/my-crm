@@ -193,10 +193,8 @@ export function Header() {
         // 4. Setup Pusher Private Channel for Notifications
         try {
           const userChannelName = `private-user-${sessionUserId}`;
-          console.log(`[HEADER-PUSHER] Subscribing to: ${userChannelName} for user: "${sessionUserRef.current?.name}" (${sessionUserRef.current?.email})`);
 
           handleStateChange = (states: { previous: string; current: string }) => {
-            console.log(`[PUSHER-CONNECTION] State changed: ${states.previous} -> ${states.current}`);
             if (states.current === "connected") {
               syncNotifications();
             } else {
@@ -222,7 +220,6 @@ export function Header() {
           const privateChannel = connectedClient.subscribe(userChannelName);
 
           privateChannel.bind('pusher:subscription_succeeded', () => {
-            console.log(`[HEADER-PUSHER] Subscribed successfully to: ${userChannelName}`);
             isNotificationSubscribed = true;
             // Reconcile notifications missed during reconnect / subscription handshake window
             syncNotifications();
@@ -233,7 +230,6 @@ export function Header() {
           });
 
           privateChannel.bind('new-notification', (newNotif: NotificationItem) => {
-            console.log(`[HEADER-PUSHER] Received 'new-notification':`, newNotif);
             broadcastEventAcrossTabs(userChannelName, 'new-notification', newNotif);
             if (!newNotif?.id) return;
             notificationMutationVersionRef.current += 1;

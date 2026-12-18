@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import { isCalendarReminderCronAuthorized } from '@/lib/calendar/calendar-reminder-policy';
 import { runSalesAiWatchdog } from '@/lib/ai-agent/watchdog';
+import { recordCronHeartbeat } from '@/lib/cron/cron-health';
+
+export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 /**
  * Automated Sales AI Watchdog & Memory Consolidation Worker.
@@ -8,6 +12,7 @@ import { runSalesAiWatchdog } from '@/lib/ai-agent/watchdog';
  * using header: `Authorization: Bearer <CRON_SECRET>`.
  */
 export async function GET(request: Request) {
+  const startedAt = Date.now();
   const configuredSecret = process.env.CRON_SECRET;
   if (!isCalendarReminderCronAuthorized(request.headers.get('authorization'), configuredSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -21,9 +26,19 @@ export async function GET(request: Request) {
 
     const result = await runSalesAiWatchdog({ maxPlansPerRun });
     console.info('[AI-AGENT-WATCHDOG-CRON] Completed', result);
+    await recordCronHeartbeat('ai-agent-watchdog', {
+      status: result.outsideCompanyWorkingHours ? 'skipped' : 'ok',
+      durationMs: Date.now() - startedAt,
+      summary: `scanned=${result.scannedDeals} eligible=${result.eligibleDeals} plans=${result.generatedPlans}`,
+    });
     return NextResponse.json({ success: true, ...result });
   } catch (error) {
     console.error('[AI-AGENT-WATCHDOG-CRON] Failed:', error);
+    await recordCronHeartbeat('ai-agent-watchdog', {
+      status: 'error',
+      durationMs: Date.now() - startedAt,
+      error: error instanceof Error ? error.message : 'Internal Server Error',
+    });
     return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
   }
 }

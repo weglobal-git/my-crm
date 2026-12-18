@@ -159,7 +159,7 @@ export async function buildDealIntelligenceContext(
   dealId: string,
   options?: { scope?: AiOverviewScope }
 ): Promise<DealIntelligenceContext | null> {
-  const scope = options?.scope;
+  const scope = options?.scope === 'all' ? undefined : options?.scope;
   const loadActivities = !scope || scope === 'activity';
   const loadNotes = !scope;
   const loadTeamChat = !scope;

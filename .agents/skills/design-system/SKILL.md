@@ -60,6 +60,17 @@ The CRM is migrating to a custom Dark Theme. Use the following specific color ma
 
 ---
 
+## 🧭 Canonical Overlay Primitives (Enforced by `npm run verify:guards`)
+
+Read `src/components/ui/design-system.manifest.json` before building any overlay. **Raw `fixed inset-0` or `role="dialog"` markup outside `src/components/ui/overlays/` is blocked by CI.**
+
+- **Right / Left Drawers & Sub-Drawers:** Import `<SlideOverPanel>` from `@/components/ui/overlays` (`size="sm" | "md" | "lg" | "xl" | "2xl"`, `layer="drawer" | "subDrawer" | "modalOverlay"`). Keep mounted with a `hasOpened` flag after first open so the Airbnb exit animation completes before unmounting.
+- **Center Modals, Confirm Dialogs & Fullscreen Modals:** Import `<ModalShell>` from `@/components/ui/overlays` (`size="sm" | "md" | "lg" | "xl" | "fullscreen"`, `layer="modal" | "nestedModal" | "confirm"`).
+- **Image / Media Lightboxes:** Import `<LightboxShell>` from `@/components/ui/overlays`.
+- **Motion Standard:** All canonical overlays automatically apply Airbnb asymmetric fade+slide in/out + GPU-composited `blur(8px)` backdrop + LIFO `Escape` + ref-counted body scroll lock. Never use `animate-in` / `slide-in-from-*` / `zoom-in-*` (dead classes — `tailwindcss-animate` is not installed).
+
+---
+
 ## 🧭 Unified Drawer Design Standard (`/radar` Baseline)
 
 All slide-over drawers across `/radar`, `/pipeline`, and `/contact` MUST follow this single cohesive visual language so every tab and sub-tab feels like one product (**no inconsistent nested boxes / "ไม่แบ่งเป็นก้อนๆ"**):

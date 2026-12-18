@@ -30,14 +30,12 @@ export function setTestPusherClient(client: typeof testClient): void {
 export function acquireChannel(channelName: string): Channel {
   let entry = registry.get(channelName);
   if (!entry) {
-    console.log(`[PUSHER-SUB-MGR] Subscribing to new channel: "${channelName}" (refCount: 1)`);
     const client = testClient || pusherClient;
     const channel = client.subscribe(channelName);
     entry = { channel, refCount: 1 };
     registry.set(channelName, entry);
   } else {
     entry.refCount += 1;
-    console.log(`[PUSHER-SUB-MGR] Reusing channel: "${channelName}" (refCount: ${entry.refCount})`);
   }
   return entry.channel;
 }
@@ -88,10 +86,8 @@ export function releaseChannel(channelName: string): void {
   if (!entry) return;
 
   entry.refCount -= 1;
-  console.log(`[PUSHER-SUB-MGR] Releasing channel: "${channelName}" (refCount remaining: ${entry.refCount})`);
 
   if (entry.refCount <= 0) {
-    console.log(`[PUSHER-SUB-MGR] Channel "${channelName}" has 0 subscribers. Unsubscribing from Pusher.`);
     try {
       const client = testClient || pusherClient;
       client.unsubscribe(channelName);
@@ -128,5 +124,4 @@ export function releaseAllChannels(): void {
     } catch {}
   }
   registry.clear();
-  console.log(`[PUSHER-SUB-MGR] All channels released and registry cleared.`);
 }

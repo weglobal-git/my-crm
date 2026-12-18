@@ -1,7 +1,19 @@
 "use client";
 
-import React, { createContext, useContext, useState, useCallback, useMemo, ReactNode } from "react";
-import { CheckCircle2, XCircle, AlertCircle, Info, X } from "lucide-react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import { AlertCircle, CheckCircle2, Info, X, XCircle } from "lucide-react";
+import {
+  ModalShell,
+  OVERLAY_EXIT_DURATION_MS,
+  OVERLAY_TOAST_Z_INDEX,
+} from "@/components/ui/overlays";
 
 export type ToastType = "success" | "error" | "info" | "warning";
 
@@ -35,15 +47,14 @@ export function useDialog() {
   return context;
 }
 
-interface Toast extends ToastOptions {
+interface ToastItem extends ToastOptions {
   id: string;
+  exiting: boolean;
 }
 
 export function DialogProvider({ children }: { children: ReactNode }) {
-  // Toast State
-  const [toasts, setToasts] = useState<Toast[]>([]);
-  
-  // Modal State
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
   const [confirmState, setConfirmState] = useState<{
     isOpen: boolean;
     options: ConfirmOptions | null;
@@ -54,20 +65,31 @@ export function DialogProvider({ children }: { children: ReactNode }) {
     resolve: () => {},
   });
 
-  const toast = useCallback((options: ToastOptions) => {
-    // Suppress routine success & info toasts to keep UI calm and non-intrusive
-    // Only display critical error and warning notifications
-    if (options.type !== "error" && options.type !== "warning") {
-      return;
-    }
-
-    const id = Math.random().toString(36).substring(2, 9);
-    setToasts((prev) => [...prev, { ...options, id }]);
-    
-    setTimeout(() => {
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, exiting: true } : t))
+    );
+    window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, options.duration || 5000);
+    }, OVERLAY_EXIT_DURATION_MS);
   }, []);
+
+  const toast = useCallback(
+    (options: ToastOptions) => {
+      // Suppress routine success & info toasts to keep UI calm and non-intrusive
+      if (options.type !== "error" && options.type !== "warning") {
+        return;
+      }
+
+      const id = Math.random().toString(36).substring(2, 9);
+      setToasts((prev) => [...prev, { ...options, id, exiting: false }]);
+
+      window.setTimeout(() => {
+        dismissToast(id);
+      }, options.duration || 5000);
+    },
+    [dismissToast]
+  );
 
   const confirm = useCallback((options: ConfirmOptions) => {
     return new Promise<boolean>((resolve) => {
@@ -79,109 +101,128 @@ export function DialogProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const handleConfirmClose = (value: boolean) => {
-    confirmState.resolve(value);
-    setConfirmState((prev) => ({ ...prev, isOpen: false }));
-    // Wait for animation to finish before clearing options
-    setTimeout(() => {
-      setConfirmState((prev) => ({ ...prev, options: null }));
-    }, 300);
-  };
+  const handleConfirmClose = useCallback(
+    (value: boolean) => {
+      confirmState.resolve(value);
+      setConfirmState((prev) => ({ ...prev, isOpen: false }));
+    },
+    [confirmState]
+  );
 
-  const dialogContextValue = useMemo(() => ({ toast, confirm }), [toast, confirm]);
+  const dialogContextValue = useMemo(
+    () => ({ toast, confirm }),
+    [toast, confirm]
+  );
 
   return (
     <DialogContext.Provider value={dialogContextValue}>
       {children}
 
-      {/* TOAST CONTAINER */}
       {toasts.length > 0 && (
-      <div className="fixed top-4 right-4 z-[210] flex flex-col gap-3 pointer-events-none">
-        {toasts.map((t) => (
-          <div 
-            key={t.id} 
-            className={`
-              pointer-events-auto flex items-start gap-3 p-4 bg-[#252728] rounded-2xl border border-[#3A3B3C] shadow-2xl min-w-[300px] max-w-[400px] animate-in slide-in-from-top-5 fade-in duration-300
-            `}
-          >
-            <div className="shrink-0 mt-0.5">
-              {t.type === 'success' && <CheckCircle2 className="w-5 h-5 text-[#C7F33C]" />}
-              {t.type === 'error' && <XCircle className="w-5 h-5 text-rose-400" />}
-              {t.type === 'warning' && <AlertCircle className="w-5 h-5 text-amber-400" />}
-              {(!t.type || t.type === 'info') && <Info className="w-5 h-5 text-sky-400" />}
-            </div>
-            <div className="flex-1 min-w-0">
-              <h4 className="text-xs font-semibold text-slate-100">{t.title}</h4>
-              {t.description && <p className="text-xs text-slate-400 mt-1 leading-relaxed">{t.description}</p>}
-            </div>
-            <button 
-              onClick={() => setToasts(prev => prev.filter(toast => toast.id !== t.id))}
-              className="shrink-0 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer p-1"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        ))}
-      </div>
-      )}
-
-      {/* CONFIRM MODAL (mounted only while open or closing animation is active) */}
-      {(confirmState.isOpen || confirmState.options) && (
-      <div 
-        className={`fixed inset-0 z-[200] flex items-center justify-center p-4 transition-all duration-300 ${confirmState.isOpen ? 'opacity-100 visible' : 'opacity-0 invisible pointer-events-none'}`}
-      >
-        <div 
-          className="absolute inset-0 bg-black/70 backdrop-blur-sm" 
-          onClick={() => handleConfirmClose(false)}
-        />
-        
-        <div 
-          className={`
-            relative bg-[#252728] border border-[#3A3B3C] rounded-3xl shadow-2xl w-full max-w-md p-6 overflow-hidden transition-all duration-300 transform
-            ${confirmState.isOpen ? 'scale-100 translate-y-0' : 'scale-95 translate-y-4'}
-          `}
+        <div
+          className={`fixed top-4 right-4 ${OVERLAY_TOAST_Z_INDEX} flex flex-col gap-3 pointer-events-none`}
         >
-          <div className="flex flex-col gap-5">
-            <div className="flex items-start gap-4">
-              <div className={`p-3 rounded-2xl border shrink-0 ${
-                confirmState.options?.variant === 'danger' 
-                  ? 'bg-rose-500/10 text-rose-400 border-rose-500/20' 
-                  : 'bg-[#C7F33C]/10 text-[#C7F33C] border-[#C7F33C]/20'
-              }`}>
-                {confirmState.options?.variant === 'danger' ? <AlertCircle className="w-6 h-6" /> : <Info className="w-6 h-6" />}
-              </div>
-              <div className="pt-0.5">
-                <h3 className="text-base font-bold text-slate-100 leading-snug mb-1.5">{confirmState.options?.title}</h3>
-                {confirmState.options?.description && (
-                  <p className="text-slate-400 text-xs leading-relaxed">{confirmState.options.description}</p>
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className={`pointer-events-auto flex items-start gap-3 p-4 bg-[#252728] rounded-2xl border border-[#3A3B3C] min-w-[300px] max-w-[400px] ${
+                t.exiting ? "crm-toast-exit" : "crm-toast-enter"
+              }`}
+            >
+              <div className="shrink-0 mt-0.5">
+                {t.type === "success" && (
+                  <CheckCircle2 className="w-5 h-5 text-[#C7F33C]" />
+                )}
+                {t.type === "error" && (
+                  <XCircle className="w-5 h-5 text-rose-400" />
+                )}
+                {t.type === "warning" && (
+                  <AlertCircle className="w-5 h-5 text-amber-400" />
+                )}
+                {(!t.type || t.type === "info") && (
+                  <Info className="w-5 h-5 text-sky-400" />
                 )}
               </div>
+              <div className="flex-1 min-w-0">
+                <h4 className="text-xs font-semibold text-slate-100">
+                  {t.title}
+                </h4>
+                {t.description && (
+                  <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                    {t.description}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => dismissToast(t.id)}
+                className="shrink-0 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer p-1"
+                aria-label="Dismiss notification"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            
-            <div className="flex justify-end gap-2.5 pt-2">
-              <button 
-                type="button"
-                onClick={() => handleConfirmClose(false)}
-                className="px-4 py-2 text-xs font-semibold text-slate-300 bg-[#3A3B3C] hover:bg-[#4E4F50] hover:text-white rounded-xl transition-colors cursor-pointer"
-              >
-                {confirmState.options?.cancelText || "Cancel"}
-              </button>
-              <button 
-                type="button"
-                onClick={() => handleConfirmClose(true)}
-                className={`px-4 py-2 text-xs font-bold rounded-xl transition-colors cursor-pointer ${
-                  confirmState.options?.variant === 'danger' 
-                    ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-lg shadow-rose-900/30' 
-                    : 'bg-[#C7F33C] hover:bg-[#b5dc35] text-black shadow-lg shadow-lime-950/20'
-                }`}
-              >
-                {confirmState.options?.confirmText || "Confirm"}
-              </button>
+          ))}
+        </div>
+      )}
+
+      <ModalShell
+        isOpen={confirmState.isOpen}
+        onClose={() => handleConfirmClose(false)}
+        size="sm"
+        layer="confirm"
+        hideHeader
+        ariaLabel={confirmState.options?.title || "Confirm action"}
+      >
+        <div className="flex flex-col gap-5">
+          <div className="flex items-start gap-4">
+            <div
+              className={`p-3 rounded-2xl border shrink-0 ${
+                confirmState.options?.variant === "danger"
+                  ? "bg-rose-500/10 text-rose-400 border-rose-500/20"
+                  : "bg-[#C7F33C]/10 text-[#C7F33C] border-[#C7F33C]/20"
+              }`}
+            >
+              {confirmState.options?.variant === "danger" ? (
+                <AlertCircle className="w-6 h-6" />
+              ) : (
+                <Info className="w-6 h-6" />
+              )}
+            </div>
+            <div className="pt-0.5 min-w-0">
+              <h3 className="text-base font-bold text-slate-100 leading-snug mb-1.5">
+                {confirmState.options?.title}
+              </h3>
+              {confirmState.options?.description && (
+                <p className="text-slate-400 text-xs leading-relaxed">
+                  {confirmState.options.description}
+                </p>
+              )}
             </div>
           </div>
+
+          <div className="flex justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => handleConfirmClose(false)}
+              className="px-4 py-2 text-xs font-semibold text-slate-300 bg-[#3A3B3C] hover:bg-[#4E4F50] hover:text-white rounded-xl transition-colors cursor-pointer"
+            >
+              {confirmState.options?.cancelText || "Cancel"}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleConfirmClose(true)}
+              className={`px-4 py-2 text-xs font-bold rounded-xl transition-colors cursor-pointer ${
+                confirmState.options?.variant === "danger"
+                  ? "bg-rose-600 hover:bg-rose-500 text-white"
+                  : "bg-[#C7F33C] hover:bg-[#b5dc35] text-black"
+              }`}
+            >
+              {confirmState.options?.confirmText || "Confirm"}
+            </button>
+          </div>
         </div>
-      </div>
-      )}
+      </ModalShell>
     </DialogContext.Provider>
   );
 }

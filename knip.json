@@ -1,0 +1,24 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": [
+    "src/app/**/{page,layout,loading,error,not-found,global-error,route,template,default}.{ts,tsx}",
+    "src/middleware.ts",
+    "src/proxy.ts",
+    "scripts/*.{ts,mjs}",
+    "prisma/seed.{ts,js}"
+  ],
+  "project": [
+    "src/**/*.{ts,tsx}",
+    "scripts/**/*.{ts,mjs}"
+  ],
+  "ignore": [
+    "**/*.test.{ts,tsx}",
+    "**/*.spec.{ts,tsx}",
+    ".agents/**",
+    "archive/**",
+    "scratch/**"
+  ],
+  "ignoreDependencies": [
+    "tsx"
+  ]
+}

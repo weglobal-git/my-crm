@@ -627,10 +627,11 @@ export async function deleteActivityLogForActor(
         }
         if (att.googleDriveFileId) {
           try {
-            const config = await prisma.systemConfig.findUnique({ where: { id: "global" } });
-            if (config?.googleRefreshToken) {
+            const { readGoogleDriveRefreshToken } = await import("@/lib/google-drive-token");
+            const refreshToken = await readGoogleDriveRefreshToken();
+            if (refreshToken) {
               const { getDriveService } = await import("@/lib/google");
-              const drive = getDriveService(config.googleRefreshToken);
+              const drive = getDriveService(refreshToken);
               await drive.files.delete({ fileId: att.googleDriveFileId });
             }
           } catch (error) {

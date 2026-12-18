@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { v2 as cloudinary } from "cloudinary";
 import { getDriveService } from "@/lib/google";
+import { readGoogleDriveRefreshToken } from "@/lib/google-drive-token";
 import { requireOpportunityAccess } from "@/lib/pipeline-security";
 import { requireAnyMenuPermission } from "@/lib/access/menu-guard";
 
@@ -57,9 +58,9 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
     // Delete from Google Drive if archived
     if (attachment.googleDriveFileId) {
       try {
-        const config = await prisma.systemConfig.findUnique({ where: { id: "global" } });
-        if (config?.googleRefreshToken) {
-          const drive = getDriveService(config.googleRefreshToken);
+        const refreshToken = await readGoogleDriveRefreshToken();
+        if (refreshToken) {
+          const drive = getDriveService(refreshToken);
           await drive.files.delete({ fileId: attachment.googleDriveFileId });
         }
       } catch (err) {

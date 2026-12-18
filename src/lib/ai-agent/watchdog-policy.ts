@@ -10,8 +10,12 @@ import {
 
 export const WATCHDOG_PLAN_COOLDOWN_HOURS = 72;
 export const WATCHDOG_UNANSWERED_CUSTOMER_MINUTES = 120; // 2 working hours
+export const WATCHDOG_GMAIL_COOLDOWN_HOURS = 12;
 
-export type WatchdogTriggerReason = 'WATCHDOG_UNANSWERED' | 'WATCHDOG_STALE';
+export type WatchdogTriggerReason =
+  | 'WATCHDOG_UNANSWERED'
+  | 'WATCHDOG_UNANSWERED_GMAIL'
+  | 'WATCHDOG_STALE';
 
 export interface WatchdogCandidateInput {
   dealId: string;
@@ -27,6 +31,7 @@ export interface WatchdogCandidateInput {
   latestCustomerMessageAt: Date | null;
   latestStaffMessageAt: Date | null;
   hasInteractiveChat: boolean;
+  hasUnansweredGmail?: boolean;
   companyHolidays?: Set<string>;
   ownerPersonalLeaves?: Set<string>;
   /** Defaults to true — prevents waking Sales at night, on Sundays, holidays, or personal leave. */
@@ -130,6 +135,21 @@ export function evaluateWatchdogEligibility(
           silenceBusinessDays: 0,
         };
       }
+    }
+  }
+
+  // Priority 1.5: Unanswered inbound Gmail detected on this deal's Account
+  if (input.hasUnansweredGmail && !hasSynthesizedPlan) {
+    const hoursSincePlan = input.latestPlanAt
+      ? (nowMs - input.latestPlanAt.getTime()) / (3600 * 1000)
+      : Infinity;
+    if (hoursSincePlan >= WATCHDOG_GMAIL_COOLDOWN_HOURS) {
+      return {
+        eligible: true,
+        reason: 'WATCHDOG_UNANSWERED_GMAIL',
+        priority: 950,
+        silenceBusinessDays: 0,
+      };
     }
   }
 

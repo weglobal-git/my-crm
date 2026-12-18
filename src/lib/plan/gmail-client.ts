@@ -31,15 +31,15 @@ import {
   upsertReferredContactFromReply,
 } from "./gmail-watchdog";
 
+import {
+  deserializeStoredGmailConfig,
+  serializeEncryptedGmailConfig,
+  type StoredGmailMailboxConfig,
+} from "@/lib/gmail/gmail-token-codec";
+
 export const EXPORT_GMAIL_CONFIG_ID = "export_plan_gmail_oauth";
 
-interface StoredGmailConfig {
-  refreshToken: string;
-  emailAddress: string;
-  connectedByUserId?: string | null;
-  connectedAt?: string | null;
-  lastSyncedAt?: string | null;
-}
+type StoredGmailConfig = StoredGmailMailboxConfig;
 
 function getGmailOAuthCredentials(): { clientId: string; clientSecret: string } | null {
   const clientId =
@@ -84,18 +84,27 @@ async function readStoredGmailConfig(): Promise<StoredGmailConfig | null> {
     where: { id: EXPORT_GMAIL_CONFIG_ID },
     select: { googleRefreshToken: true },
   });
-  if (!row?.googleRefreshToken) return null;
-  try {
-    const parsed = JSON.parse(row.googleRefreshToken) as StoredGmailConfig;
-    if (!parsed.refreshToken || !parsed.emailAddress) return null;
-    return parsed;
-  } catch {
-    return null;
+  const decoded = deserializeStoredGmailConfig(row?.googleRefreshToken);
+  if (!decoded) return null;
+  if (decoded.needsMigration) {
+    try {
+      const encrypted = serializeEncryptedGmailConfig(decoded.config);
+      await prisma.systemConfig.update({
+        where: { id: EXPORT_GMAIL_CONFIG_ID },
+        data: { googleRefreshToken: encrypted },
+      });
+    } catch (err) {
+      console.warn(
+        "[EXPORT-GMAIL] Deferred plaintext token migration:",
+        err instanceof Error ? err.message : err
+      );
+    }
   }
+  return decoded.config;
 }
 
 async function writeStoredGmailConfig(cfg: StoredGmailConfig): Promise<void> {
-  const serialized = JSON.stringify(cfg);
+  const serialized = serializeEncryptedGmailConfig(cfg);
   await prisma.systemConfig.upsert({
     where: { id: EXPORT_GMAIL_CONFIG_ID },
     create: { id: EXPORT_GMAIL_CONFIG_ID, googleRefreshToken: serialized },

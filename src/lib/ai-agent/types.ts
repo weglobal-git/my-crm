@@ -388,7 +388,7 @@ export interface AiOverviewUnknownProduct {
   contextNote?: string | null;
 }
 
-export type AiOverviewScope = 'activity' | 'gmail' | 'whatsapp' | 'line';
+export type AiOverviewScope = 'activity' | 'gmail' | 'whatsapp' | 'line' | 'all';
 
 export interface DealAiOverviewDTO {
   scope?: AiOverviewScope;

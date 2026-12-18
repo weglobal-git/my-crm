@@ -25,7 +25,6 @@ import {
   sanitizeContactContactabilityInput,
 } from "@/lib/contact/action-result";
 import {
-  assertBulkDeleteKeepsActiveContacts,
   buildInitialContactsForCompany,
   LAST_CONTACT_DELETE_ERROR,
   wouldLeaveAccountWithoutActiveContact,
@@ -152,118 +151,6 @@ async function requireAccountOverviewActor(providedActor?: ContactActor): Promis
   const actor = providedActor || (await getContactActor());
   await requireAnyMenuPermission(actor.id, actor.role, ["contact", "pipeline.information"]);
   return actor;
-}
-
-export interface GetContactsParams {
-  status?: "ALL" | "QUALIFIED" | "UNQUALIFIED";
-  type?: "ALL" | ContactType;
-  search?: string;
-  page?: number;
-  pageSize?: number;
-}
-
-export async function getContacts({
-  status = "ALL",
-  type = "ALL",
-  search = "",
-  page = 1,
-  pageSize = 50,
-}: GetContactsParams = {}) {
-  const actor = await requireContactPageActor();
-
-  const where: Prisma.ContactWhereInput = {};
-
-  if (status && status !== "ALL") {
-    where.status = status as ContactStatus;
-  }
-
-  if (type && type !== "ALL") {
-    where.type = type as ContactType;
-  }
-
-  if (search && search.trim()) {
-    const searchClause = buildPrismaTokenSearchWhere<Prisma.ContactWhereInput>(
-      search,
-      (token) => [
-        { name: { contains: token, mode: "insensitive" } },
-        { email: { contains: token, mode: "insensitive" } },
-        { phone: { contains: token, mode: "insensitive" } },
-        { company: { name: { contains: token, mode: "insensitive" } } },
-        { company: { country: { contains: token, mode: "insensitive" } } },
-      ]
-    );
-    if (searchClause) {
-      Object.assign(where, searchClause);
-    }
-  }
-
-  const [total, contacts] = await Promise.all([
-    prisma.contact.count({ where }),
-    prisma.contact.findMany({
-      where,
-      include: {
-        company: {
-          select: {
-            id: true,
-            name: true,
-            country: true,
-            address: true,
-            _count: {
-              select: {
-                opportunities: true,
-              },
-            },
-          },
-        },
-        department: {
-          select: {
-            id: true,
-            name: true,
-          },
-        },
-      },
-      orderBy: { createdAt: "desc" },
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-    }),
-  ]);
-
-  // Mask sensitive info if user is NOT Admin and NOT in the same department
-  const sanitizedContacts = contacts.map((c: (typeof contacts)[number]) => {
-    const isSameDept =
-      actor.role === "ADMIN" ||
-      (c.department && actor.departments.includes(c.department.name));
-
-    return {
-      ...c,
-      isMasked: !isSameDept,
-      email: isSameDept ? c.email : maskEmail(c.email),
-      phone: isSameDept ? c.phone : maskPhone(c.phone),
-      rawEmail: isSameDept ? c.email : null,
-      rawPhone: isSameDept ? c.phone : null,
-      projectCount: c.company?._count?.opportunities || 0,
-    };
-  });
-
-  // Calculate quick stats for tabs
-  const [qualifiedCount, unqualifiedCount, totalCount] = await Promise.all([
-    prisma.contact.count({ where: { status: "QUALIFIED" } }),
-    prisma.contact.count({ where: { status: "UNQUALIFIED" } }),
-    prisma.contact.count(),
-  ]);
-
-  return {
-    contacts: sanitizedContacts,
-    total,
-    page,
-    pageSize,
-    totalPages: Math.ceil(total / pageSize),
-    stats: {
-      qualifiedCount,
-      unqualifiedCount,
-      totalCount,
-    },
-  };
 }
 
 export interface GetCompaniesParams {
@@ -725,138 +612,6 @@ export async function getCachedInitialCompanies(actor?: ContactActor): Promise<G
   return result;
 }
 
-export type GetContactsResult = Awaited<ReturnType<typeof getContacts>>;
-export type ContactWithRelations = GetContactsResult["contacts"][number];
-
-export async function getContactById(contactId: string) {
-  const actor = await requireContactPageActor();
-
-  const contact = await prisma.contact.findUnique({
-    where: { id: contactId },
-    include: {
-      company: {
-        include: {
-          opportunities: {
-            include: {
-              owner: {
-                select: {
-                  id: true,
-                  name: true,
-                  email: true,
-                  image: true,
-                  departments: { select: { id: true, name: true } },
-                },
-              },
-              teamMembers: {
-                select: {
-                  id: true,
-                  name: true,
-                  email: true,
-                  image: true,
-                  departments: { select: { id: true, name: true } },
-                },
-              },
-              stage: true,
-            },
-            orderBy: { createdAt: "desc" },
-          },
-        },
-      },
-      department: {
-        select: {
-          id: true,
-          name: true,
-        },
-      },
-      logs: {
-        include: {
-          user: {
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              image: true,
-            },
-          },
-        },
-        orderBy: { createdAt: "desc" },
-        take: 100,
-      },
-    },
-  });
-
-  if (!contact) {
-    throw new Error("Contact not found");
-  }
-
-  const isSameDept =
-    actor.role === "ADMIN" ||
-    (contact.department && actor.departments.includes(contact.department.name));
-
-  // Filter opportunities based on role:
-  // General: only cards where user is owner or team member
-  // Management: cards where owner or member is in actor's departments
-  // Admin: all cards
-  const allDeals = contact.company?.opportunities || [];
-  const visibleOpportunities = allDeals.filter((deal: (typeof allDeals)[number]) => {
-    if (actor.role === "ADMIN") return true;
-
-    if (actor.role === "MANAGEMENT") {
-      const ownerInDept = deal.owner.departments.some((d: { name: string }) =>
-        actor.departments.includes(d.name)
-      );
-      const memberInDept = deal.teamMembers.some((m: { departments: Array<{ name: string }> }) =>
-        m.departments.some((d: { name: string }) => actor.departments.includes(d.name))
-      );
-      return ownerInDept || memberInDept;
-    }
-
-    // GENERAL
-    return (
-      deal.ownerId === actor.id ||
-      deal.teamMembers.some((m: { id: string }) => m.id === actor.id)
-    );
-  });
-
-  const maskedOpportunityCount = allDeals.length - visibleOpportunities.length;
-
-  const sanitizedLogs = isSameDept
-    ? contact.logs
-      : contact.logs.map((log) => {
-          const fieldName = log.fieldName;
-          const sensitiveField =
-            fieldName === "Email" ||
-            fieldName === "Phone" ||
-            fieldName === "Emails" ||
-            fieldName === "Phones";
-          if (!sensitiveField) return log;
-          return {
-            ...log,
-            oldValue: log.oldValue ? "***" : log.oldValue,
-            newValue: log.newValue ? "***" : log.newValue,
-            summary: `Updated ${fieldName.toLowerCase()} (masked by department policy)`,
-          };
-        });
-
-  return {
-    ...contact,
-    logs: sanitizedLogs,
-    isMasked: !isSameDept,
-    email: isSameDept ? contact.email : maskEmail(contact.email),
-    phone: isSameDept ? contact.phone : maskPhone(contact.phone),
-    emails: isSameDept ? (contact.emails || []) : (contact.emails || []).map((e: string) => maskEmail(e) ?? ""),
-    phones: isSameDept ? (contact.phones || []) : (contact.phones || []).map((p: string) => maskPhone(p) ?? ""),
-    contactDepartment: contact.contactDepartment,
-    isEmailVerified: contact.isEmailVerified,
-    isPhoneVerified: contact.isPhoneVerified,
-    rawEmail: isSameDept ? contact.email : null,
-    rawPhone: isSameDept ? contact.phone : null,
-    visibleOpportunities,
-    maskedOpportunityCount,
-    canDelete: actor.role === "ADMIN" || actor.role === "MANAGEMENT",
-  };
-}
-
 export interface UpdateContactInput {
   name?: string;
   email?: string | null;
@@ -1146,66 +901,6 @@ export async function updateContactSafe(
   }
 }
 
-export async function updateContact(contactId: string, input: UpdateContactInput) {
-  const res = await updateContactSafe(contactId, input);
-  if (!res.ok) throw new Error(res.error);
-  return res.data;
-}
-
-export async function toggleContactStatusSafe(
-  contactId: string
-): Promise<ActionResult<ContactStatus>> {
-  try {
-    const actor = await requireContactPageActor();
-
-    const current = await prisma.contact.findUnique({
-      where: { id: contactId },
-      select: { status: true, companyId: true },
-    });
-
-    if (!current) return actionFail("Contact not found", "NOT_FOUND");
-
-    const newStatus: ContactStatus =
-      current.status === "QUALIFIED" ? "UNQUALIFIED" : "QUALIFIED";
-
-    await prisma.$transaction([
-      prisma.contact.update({
-        where: { id: contactId },
-        data: { status: newStatus },
-      }),
-      prisma.contactLog.create({
-        data: {
-          contactId,
-          userId: actor.id,
-          action: "STATUS_CHANGE",
-          fieldName: "Status",
-          oldValue: current.status,
-          newValue: newStatus,
-          summary: `Toggled status to ${newStatus}`,
-        },
-      }),
-    ]);
-
-    invalidateInitialCompaniesCache();
-    safePusherTrigger("private-contacts", "account-updated", {
-      action: "CONTACT_UPDATED",
-      companyId: current.companyId,
-      contactId,
-    });
-
-    return actionOk(newStatus);
-  } catch (err) {
-    console.error("[toggleContactStatusSafe] error:", err);
-    return actionFail(toServerErrorMessage(err, "Failed to toggle contact status"));
-  }
-}
-
-export async function toggleContactStatus(contactId: string) {
-  const res = await toggleContactStatusSafe(contactId);
-  if (!res.ok) throw new Error(res.error);
-  return res.data;
-}
-
 export async function deleteContactSafe(
   contactId: string
 ): Promise<ActionResult<{ success: true }>> {
@@ -1261,12 +956,6 @@ export async function deleteContactSafe(
     console.error("[deleteContactSafe] error:", err);
     return actionFail(toServerErrorMessage(err, "Failed to delete contact"));
   }
-}
-
-export async function deleteContact(contactId: string) {
-  const res = await deleteContactSafe(contactId);
-  if (!res.ok) throw new Error(res.error);
-  return res.data;
 }
 
 export interface CreateContactInput {
@@ -1406,65 +1095,6 @@ export async function createContactSafe(
   }
 }
 
-export async function createContact(input: CreateContactInput) {
-  const res = await createContactSafe(input);
-  if (!res.ok) throw new Error(res.error);
-  return res.data;
-}
-
-export async function toggleContactActiveSafe(
-  contactId: string,
-  isActive: boolean
-): Promise<ActionResult<{ success: true; isActive: boolean }>> {
-  try {
-    const actor = await requireContactPageActor();
-
-    const current = await prisma.contact.findUnique({
-      where: { id: contactId },
-      select: { id: true, name: true, isActive: true, companyId: true },
-    });
-
-    if (!current) return actionFail("Person not found", "NOT_FOUND");
-
-    await prisma.$transaction([
-      prisma.contact.update({
-        where: { id: contactId },
-        data: { isActive },
-      }),
-      prisma.contactLog.create({
-        data: {
-          contactId,
-          userId: actor.id,
-          action: "STATUS_CHANGE",
-          fieldName: "isActive",
-          oldValue: current.isActive ? "Active" : "Inactive",
-          newValue: isActive ? "Active" : "Inactive",
-          summary: `Marked as ${isActive ? "Active" : "Inactive"}`,
-        },
-      }),
-    ]);
-
-    invalidateInitialCompaniesCache();
-    safePusherTrigger("private-contacts", "account-updated", {
-      action: "CONTACT_STATUS_CHANGE",
-      companyId: current.companyId,
-      contactId,
-      isActive,
-    });
-
-    return actionOk({ success: true, isActive });
-  } catch (err) {
-    console.error("[toggleContactActiveSafe] error:", err);
-    return actionFail(toServerErrorMessage(err, "Failed to update contact status"));
-  }
-}
-
-export async function toggleContactActive(contactId: string, isActive: boolean) {
-  const res = await toggleContactActiveSafe(contactId, isActive);
-  if (!res.ok) throw new Error(res.error);
-  return res.data;
-}
-
 export async function toggleCompanyStatusSafe(
   companyId: string,
   status: ContactStatus,
@@ -1526,16 +1156,6 @@ export async function toggleCompanyStatusSafe(
     console.error("[toggleCompanyStatusSafe] error:", err);
     return actionFail(toServerErrorMessage(err, "Failed to update account status"));
   }
-}
-
-export async function toggleCompanyStatus(
-  companyId: string,
-  status: ContactStatus,
-  mutationId?: string
-) {
-  const res = await toggleCompanyStatusSafe(companyId, status, mutationId);
-  if (!res.ok) throw new Error(res.error);
-  return res.data;
 }
 
 export async function updateCompanyStarRatingSafe(
@@ -1606,16 +1226,6 @@ export async function updateCompanyStarRatingSafe(
   }
 }
 
-export async function updateCompanyStarRating(
-  companyId: string,
-  starRating: number,
-  mutationId?: string
-) {
-  const res = await updateCompanyStarRatingSafe(companyId, starRating, mutationId);
-  if (!res.ok) throw new Error(res.error);
-  return res.data;
-}
-
 export interface UpdateCompanyDetailsInput {
   displayName?: string;
   name?: string;
@@ -1666,172 +1276,6 @@ function buildFormattedAddressAndMapsUrl(
     formattedAddress,
     googleMapsUrl: mapsUrl || null,
   };
-}
-
-export async function updateCompanyDetailsSafe(
-  companyId: string,
-  data: UpdateCompanyDetailsInput,
-  mutationId?: string
-): Promise<
-  ActionResult<
-    Prisma.CompanyGetPayload<Record<string, never>> & {
-      revision: string;
-    }
-  >
-> {
-  try {
-    const actor = await requireContactPageActor();
-
-    const company = await prisma.company.findUnique({
-      where: { id: companyId },
-    });
-    if (!company) return actionFail("Account not found", "NOT_FOUND");
-
-    if (data.name !== undefined) {
-      const nextName = data.name.trim();
-      if (!nextName) {
-        return actionFail("Account legal name is required", "VALIDATION");
-      }
-      if (nextName.toLowerCase() !== company.name.toLowerCase()) {
-        const duplicate = await prisma.company.findFirst({
-          where: {
-            id: { not: companyId },
-            name: { equals: nextName, mode: "insensitive" },
-          },
-          select: { id: true, name: true, status: true },
-        });
-        if (duplicate) {
-          return actionFail(
-            `Another account named "${duplicate.name}" already exists (${duplicate.status === "QUALIFIED" ? "Qualified" : "Unqualified"}).`,
-            "DUPLICATE_NAME"
-          );
-        }
-      }
-    }
-
-    const changes: string[] = [];
-    if (data.displayName !== undefined && data.displayName.trim() !== (company.displayName || company.name)) {
-      changes.push(`Changed display name to "${data.displayName.trim()}"`);
-    }
-    if (data.name !== undefined && data.name.trim() !== company.name) {
-      changes.push(`Changed name from "${company.name}" to "${data.name.trim()}"`);
-    }
-    const newEmails = data.emails !== undefined ? data.emails.map((e) => e.trim()).filter(Boolean) : undefined;
-    const newPhones = data.phones !== undefined ? data.phones.map((p) => p.trim()).filter(Boolean) : undefined;
-    const primaryEmail = newEmails !== undefined ? (newEmails[0] || null) : (data.email !== undefined ? data.email?.trim() || null : company.email);
-    const primaryPhone = newPhones !== undefined ? (newPhones[0] || null) : (data.phone !== undefined ? data.phone?.trim() || null : company.phone);
-    const finalEmails = newEmails !== undefined ? newEmails : (primaryEmail ? [primaryEmail] : company.emails || []);
-    const finalPhones = newPhones !== undefined ? newPhones : (primaryPhone ? [primaryPhone] : company.phones || []);
-
-    if (data.phone !== undefined && data.phone?.trim() !== (company.phone || "")) {
-      changes.push(`Updated office phone to ${data.phone?.trim() || "None"}`);
-    }
-    if (data.email !== undefined && data.email?.trim() !== (company.email || "")) {
-      changes.push(`Updated company email to ${data.email?.trim() || "None"}`);
-    }
-    if (newEmails !== undefined && JSON.stringify(newEmails) !== JSON.stringify(company.emails)) {
-      changes.push(`Updated company emails list (${newEmails.length} email${newEmails.length === 1 ? "" : "s"})`);
-    }
-    if (newPhones !== undefined && JSON.stringify(newPhones) !== JSON.stringify(company.phones)) {
-      changes.push(`Updated company phones list (${newPhones.length} phone${newPhones.length === 1 ? "" : "s"})`);
-    }
-    const normalizedCountry =
-      data.country !== undefined
-        ? data.country && data.country.trim()
-          ? normalizeCountryName(data.country)
-          : null
-        : company.country;
-    if (data.country !== undefined && (normalizedCountry || "") !== (company.country || "")) {
-      changes.push(`Updated country to ${normalizedCountry || "None"}`);
-    }
-    if (data.type !== undefined && data.type !== company.type) {
-      changes.push(`Changed account type to ${data.type}`);
-    }
-    if (data.status !== undefined && data.status !== company.status) {
-      changes.push(`Changed status to ${data.status}`);
-    }
-    if (data.starRating !== undefined && data.starRating !== company.starRating) {
-      changes.push(`Updated star rating to ${data.starRating}`);
-    }
-    if (data.notes !== undefined && (data.notes?.trim() || "") !== (company.notes || "")) {
-      changes.push("Updated account notes");
-    }
-
-    const [updated] = await prisma.$transaction([
-      prisma.company.update({
-        where: { id: companyId },
-        data: {
-          displayName: data.displayName !== undefined ? data.displayName.trim() : company.displayName,
-          name: data.name !== undefined ? data.name.trim() : company.name,
-          phone: primaryPhone,
-          email: primaryEmail,
-          emails: finalEmails,
-          phones: finalPhones,
-          country: normalizedCountry,
-          type: data.type !== undefined ? data.type : company.type,
-          status: data.status !== undefined ? data.status : company.status,
-          starRating: data.starRating !== undefined ? data.starRating : company.starRating,
-          notes: data.notes !== undefined ? data.notes?.trim() || null : company.notes,
-        },
-      }),
-      ...(changes.length > 0
-        ? [
-            prisma.companyLog.create({
-              data: {
-                companyId,
-                userId: actor.id,
-                action: "UPDATE",
-                summary: changes.join("; "),
-              },
-            }),
-          ]
-        : []),
-    ]);
-
-    const revision = updated.updatedAt.toISOString();
-    const metadataChanged =
-      normalizedCountry !== company.country ||
-      (data.type !== undefined && data.type !== company.type);
-    invalidateInitialCompaniesCache(metadataChanged);
-    invalidateAccountGmailCaches(companyId);
-
-    safePusherTrigger("private-contacts", "account-updated", {
-      action: "DETAILS_CHANGE",
-      companyId,
-      revision,
-      mutationId,
-      company: {
-        id: updated.id,
-        displayName: updated.displayName,
-        name: updated.name,
-        phone: updated.phone,
-        email: updated.email,
-        emails: updated.emails,
-        phones: updated.phones,
-        country: updated.country,
-        type: updated.type,
-        status: updated.status,
-        starRating: updated.starRating,
-        updatedAt: updated.updatedAt,
-        revision,
-      },
-    });
-
-    return actionOk({ ...updated, revision });
-  } catch (err) {
-    console.error("[updateCompanyDetailsSafe] error:", err);
-    return actionFail(toServerErrorMessage(err, "Failed to update account details"));
-  }
-}
-
-export async function updateCompanyDetails(
-  companyId: string,
-  data: UpdateCompanyDetailsInput,
-  mutationId?: string
-) {
-  const res = await updateCompanyDetailsSafe(companyId, data, mutationId);
-  if (!res.ok) throw new Error(res.error);
-  return res.data;
 }
 
 export interface SaveCompanyAccountAddressPatch {
@@ -2323,12 +1767,6 @@ export async function createCompanySafe(
   }
 }
 
-export async function createCompany(input: CreateCompanyInput) {
-  const res = await createCompanySafe(input);
-  if (!res.ok) throw new Error(res.error);
-  return res.data;
-}
-
 export interface CreateCompanyAddressInput {
   title?: string;
   companyName?: string;
@@ -2344,181 +1782,6 @@ export interface CreateCompanyAddressInput {
   country?: string;
   isDefault?: boolean;
   googleMapsUrl?: string;
-}
-
-export async function createCompanyAddressSafe(
-  companyId: string,
-  input: CreateCompanyAddressInput
-): Promise<ActionResult<SavedCompanyAddressRecord>> {
-  try {
-    const actor = await requireContactPageActor();
-
-    if (!input.addressLine1?.trim()) {
-      return actionFail("Address Line 1 is required", "VALIDATION");
-    }
-
-    const company = await prisma.company.findUnique({
-      where: { id: companyId },
-      select: { id: true, name: true },
-    });
-    if (!company) return actionFail("Account not found", "NOT_FOUND");
-
-    const addrCountry = input.country ? normalizeCountryName(input.country) : "Thailand";
-    const { formattedAddress, googleMapsUrl } = buildFormattedAddressAndMapsUrl(company.name, {
-      ...input,
-      country: addrCountry,
-    });
-
-    const result = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      if (input.isDefault) {
-        await tx.companyAddress.updateMany({
-          where: { companyId },
-          data: { isDefault: false },
-        });
-      }
-
-      const created = await tx.companyAddress.create({
-        data: {
-          companyId,
-          title: input.title?.trim() || "Headquarters",
-          companyName: input.companyName?.trim() || company.name || null,
-          type: input.type || "BILLING",
-          isDefault: Boolean(input.isDefault),
-          taxId: input.taxId?.trim() || null,
-          branchNumber: input.branchNumber?.trim() || null,
-          addressLine1: input.addressLine1.trim(),
-          addressLine2: input.addressLine2?.trim() || null,
-          subdistrict: input.subdistrict?.trim() || null,
-          district: input.district?.trim() || null,
-          province: input.province?.trim() || null,
-          postalCode: input.postalCode?.trim() || null,
-          country: addrCountry,
-          formattedAddress,
-          googleMapsUrl,
-        },
-      });
-
-      await tx.companyLog.create({
-        data: {
-          companyId,
-          userId: actor.id,
-          action: "UPDATE",
-          summary: `Added address "${created.title || "Location"}"`,
-        },
-      });
-
-      return created;
-    }, CONTACT_TX_OPTIONS);
-
-    invalidateInitialCompaniesCache();
-    return actionOk(result);
-  } catch (err) {
-    console.error("[createCompanyAddressSafe] error:", err);
-    return actionFail(toServerErrorMessage(err, "Failed to add address"));
-  }
-}
-
-export async function createCompanyAddress(
-  companyId: string,
-  input: CreateCompanyAddressInput
-) {
-  const res = await createCompanyAddressSafe(companyId, input);
-  if (!res.ok) throw new Error(res.error);
-  return res.data;
-}
-
-export async function updateCompanyAddressSafe(
-  addressId: string,
-  input: Partial<CreateCompanyAddressInput>
-): Promise<ActionResult<SavedCompanyAddressRecord>> {
-  try {
-    const actor = await requireContactPageActor();
-
-    const current = await prisma.companyAddress.findUnique({
-      where: { id: addressId },
-      include: { company: { select: { id: true, name: true } } },
-    });
-    if (!current) return actionFail("Address not found", "NOT_FOUND");
-
-    const resolvedCountry =
-      input.country !== undefined
-        ? input.country
-          ? normalizeCountryName(input.country)
-          : null
-        : current.country;
-    const { formattedAddress, googleMapsUrl } = buildFormattedAddressAndMapsUrl(
-      current.company.name,
-      {
-        addressLine1: input.addressLine1 !== undefined ? input.addressLine1 : current.addressLine1,
-        addressLine2: input.addressLine2 !== undefined ? input.addressLine2 : current.addressLine2,
-        subdistrict: input.subdistrict !== undefined ? input.subdistrict : current.subdistrict,
-        district: input.district !== undefined ? input.district : current.district,
-        province: input.province !== undefined ? input.province : current.province,
-        postalCode: input.postalCode !== undefined ? input.postalCode : current.postalCode,
-        country: resolvedCountry,
-        googleMapsUrl: input.googleMapsUrl,
-      },
-      current.googleMapsUrl
-    );
-
-    const result = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      if (input.isDefault) {
-        await tx.companyAddress.updateMany({
-          where: { companyId: current.companyId },
-          data: { isDefault: false },
-        });
-      }
-
-      const updated = await tx.companyAddress.update({
-        where: { id: addressId },
-        data: {
-          ...(input.title !== undefined ? { title: input.title?.trim() || null } : {}),
-          ...(input.companyName !== undefined
-            ? { companyName: input.companyName?.trim() || null }
-            : {}),
-          ...(input.type !== undefined ? { type: input.type } : {}),
-          ...(input.isDefault !== undefined ? { isDefault: input.isDefault } : {}),
-          ...(input.taxId !== undefined ? { taxId: input.taxId?.trim() || null } : {}),
-          ...(input.branchNumber !== undefined ? { branchNumber: input.branchNumber?.trim() || null } : {}),
-          ...(input.addressLine1 !== undefined ? { addressLine1: input.addressLine1.trim() } : {}),
-          ...(input.addressLine2 !== undefined ? { addressLine2: input.addressLine2?.trim() || null } : {}),
-          ...(input.subdistrict !== undefined ? { subdistrict: input.subdistrict?.trim() || null } : {}),
-          ...(input.district !== undefined ? { district: input.district?.trim() || null } : {}),
-          ...(input.province !== undefined ? { province: input.province?.trim() || null } : {}),
-          ...(input.postalCode !== undefined ? { postalCode: input.postalCode?.trim() || null } : {}),
-          ...(input.country !== undefined ? { country: resolvedCountry } : {}),
-          formattedAddress,
-          googleMapsUrl,
-        },
-      });
-
-      await tx.companyLog.create({
-        data: {
-          companyId: current.companyId,
-          userId: actor.id,
-          action: "UPDATE",
-          summary: `Updated address "${updated.title || "Location"}"`,
-        },
-      });
-
-      return updated;
-    }, CONTACT_TX_OPTIONS);
-
-    invalidateInitialCompaniesCache();
-    return actionOk(result);
-  } catch (err) {
-    console.error("[updateCompanyAddressSafe] error:", err);
-    return actionFail(toServerErrorMessage(err, "Failed to update address"));
-  }
-}
-
-export async function updateCompanyAddress(
-  addressId: string,
-  input: Partial<CreateCompanyAddressInput>
-) {
-  const res = await updateCompanyAddressSafe(addressId, input);
-  if (!res.ok) throw new Error(res.error);
-  return res.data;
 }
 
 export async function deleteCompanyAddressSafe(
@@ -2555,12 +1818,6 @@ export async function deleteCompanyAddressSafe(
     console.error("[deleteCompanyAddressSafe] error:", err);
     return actionFail(toServerErrorMessage(err, "Failed to delete address"));
   }
-}
-
-export async function deleteCompanyAddress(addressId: string) {
-  const res = await deleteCompanyAddressSafe(addressId);
-  if (!res.ok) throw new Error(res.error);
-  return res.data;
 }
 
 export async function setDefaultCompanyAddressSafe(
@@ -2603,12 +1860,6 @@ export async function setDefaultCompanyAddressSafe(
     console.error("[setDefaultCompanyAddressSafe] error:", err);
     return actionFail(toServerErrorMessage(err, "Failed to set primary address"));
   }
-}
-
-export async function setDefaultCompanyAddress(companyId: string, addressId: string) {
-  const res = await setDefaultCompanyAddressSafe(companyId, addressId);
-  if (!res.ok) throw new Error(res.error);
-  return res.data;
 }
 
 export type OverviewUserSummary = {
@@ -3053,20 +2304,6 @@ export async function getAccountOverview(
       radarMetrics: [],
     },
   };
-}
-
-export async function deleteContactsBulk(contactIds: string[]) {
-  const actor = await requireContactPageActor();
-  if (actor.role !== "ADMIN" && actor.role !== "MANAGEMENT") {
-    throw new Error("Forbidden. Only Management or Admin can delete contacts.");
-  }
-  if (!contactIds.length) return { count: 0 };
-  await assertBulkDeleteKeepsActiveContacts(prisma, contactIds);
-  const res = await prisma.contact.deleteMany({
-    where: { id: { in: contactIds } },
-  });
-  invalidateInitialCompaniesCache();
-  return { count: res.count };
 }
 
 export type AccountOverviewResult = Awaited<ReturnType<typeof getAccountOverview>>;

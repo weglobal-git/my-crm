@@ -1,89 +1,76 @@
 ---
 name: poteto-anti-slop
 description: >-
-  Prevents and removes AI code slop across any greenfield or brownfield repository using
-  Lauren Tan's (@poteto) Poteto Pyramid and core pstack principles (architecture first,
-  automated static analysis, dead-code removal, comment/prose pruning, and evidence-first
-  verification). Use when setting up anti-slop guardrails on a new project, auditing or
-  cleaning technical debt/dead code/bloat on an existing repo, encoding recurring agent
-  mistakes into lints/types/tests, or when the user mentions slop, Poteto Pyramid, pstack,
-  unslop, dead code, comment cleanup, or cleaning up a codebase.
+  Prevents and removes AI code slop across greenfield or brownfield repositories using
+  Lauren Tan's (@poteto) Poteto Pyramid and pstack principles (architecture first,
+  footgun API bans, automated static ratchets, verification-first loops, dead-code removal,
+  and comment/prose pruning). Use when setting up anti-slop guardrails, auditing or cleaning
+  technical debt/dead code/bloat, encoding recurring agent mistakes into lints/types/tests,
+  or scaling coding agents safely.
 ---
 
-# Poteto Anti-Slop (Universal Greenfield & Brownfield Playbook)
+# Poteto Anti-Slop Playbook
 
-Keep agent-written codebases clean by pushing correctness UP the **Poteto Pyramid** — from fragile prose rules into architecture, types, linters, and executable verification.
+Keep agent-written codebases clean by moving correctness toward **Tier 1 (strongest deterministic enforcement)** of the Poteto Pyramid.
 
-## The Poteto Pyramid (Enforce Highest Layer First)
+## The Poteto Pyramid (Strongest -> Weakest)
 
-Always solve a problem at the highest tier that works:
+Always solve a problem at the strongest tier that works:
 
-1. **Codebase (Architecture & Hygiene)** — One owner per state, one supported way per task, hide internals, delete dead files and legacy v1 paths so agents cannot copy old patterns.
-2. **Static Analysis (Lints, Types, Ratchets, CI)** — Strict compiler settings, custom ESLint boundary rules whose error message names the replacement, dead-code detection (`knip`), and line-count ratchets.
-3. **Verification (Behavior Tests & Real Evidence)** — One command (`verify:all`) running typecheck + lint + guards + tests, plus real runtime proof (command outputs, browser console = 0 errors, screenshots) instead of "it compiles".
-4. **Prose (`AGENTS.md`, `GEMINI.md`, Skills)** — Narrowest written layer. Keep only irreducible judgment calls and a **Rule -> Enforcer Table**. Delete prose once code or a check enforces it.
-5. **Human Review** — Humans review evidence and product decisions, not line-by-line style/boundary violations.
+1. **Tier 1 · Codebase & Architecture (Strongest)** — Narrow safe APIs, ban footgun primitives in product code (e.g., raw `useEffect`, raw untyped config writes), isolated feature folders with self-describing file names, one owner per state, delete dead code and legacy v1 paths.
+2. **Tier 2 · Static Analysis & CI** — Strict TypeScript, custom ESLint boundary rules whose error message names the approved replacement, dead-code checks (`knip`), line-count/`useEffect`/`console.log` ratchets, CI + pre-commit gates.
+3. **Tier 3 · Verification & Runtime Proof** — Single verification command (`verify:all`) + live app harness (HTTP 200, 0 console errors, real interaction proof), fuzzing, and state-machine invariants. A green build or passing mock test is NOT proof.
+4. **Tier 4 · Prose (`AGENTS.md`, Skills)** — Narrowest written layer. Keep only irreducible judgment calls and a **Rule -> Enforcer Table**. Delete prose as soon as Tiers 1–3 enforce it.
+5. **Tier 5 · Human Review (Last Resort)** — Humans review product decisions and verification evidence, never recurring style or boundary defects.
 
-## Core Principles (Distilled from `cursor/plugins/pstack`)
+## Core Invariants
 
-- **Subtract Before You Add:** Delete dead code, unused components, and redundant wrappers before building on top.
-- **Migrate Callers Then Delete Legacy APIs:** Never leave v1 and v2 side by side for future agents to imitate; migrate and delete in the same wave.
-- **Encode Lessons in Structure:** If a mistake repeats twice, never add another bullet to `AGENTS.md`. Turn it into a type, lint rule, ratchet check, or failing test, prove the check catches the violation, then delete the prose.
-- **Prove It Works:** Verify the actual running artifact (CLI output, DB state, live page/screenshot), never a proxy or assumption.
-- **Ban Permission-Slip Comments:** Delete narration, section banners, commented-out code, and workaround excuses. Keep only strict exceptions (see [comment-and-prose-rules.md](./references/comment-and-prose-rules.md)).
+- **Trust First, Then Parallel:** Harden the local **Inner Loop** (Tiers 1–3 green) before scaling the **Outer Loop** (parallel subagents, background bots, fuzzers).
+- **Clean Garden:** Agents imitate nearby code faster than they obey `AGENTS.md`. Pull weeds, hacks, and legacy v1 paths before they get copied.
+- **Subtract Before You Add:** Delete dead code and redundant wrappers before building on top.
+- **Prove It Works (Reproduce First):** Pair every task with a concrete done check; for bugs, reproduce the failure visibly before patching and re-verify the exact same path after.
+- **No Permission-Slip Comments:** Delete narration, banners, dead code, and workaround excuses (strict keep-list in [comment-and-prose-rules.md](./references/comment-and-prose-rules.md)).
 
 ---
 
-## Step 0: Always Measure First (Zero Assumptions)
+## Step 0: Measure First (Zero Assumptions)
 
-Before changing code or proposing refactors, run the bundled universal auditor against the target repository:
+Before editing or proposing refactors, run the repository auditor:
 
 ```bash
-node ~/.gemini/config/skills/poteto-anti-slop/scripts/slop-audit.mjs .
+node .agents/skills/poteto-anti-slop/scripts/slop-audit.mjs .
 ```
 
-Use `--json` when you need machine-readable output. Report the measured numbers honestly: file count, God-files (`>= 500` / `>= 1000` lines), candidate dead files, `any` / `@ts-ignore` / `eslint-disable`, raw `useEffect` hotspots, test script coverage, static analysis gaps, and prose bloat (lines & KB).
+Use `--json` for machine-readable output. Report exact measured numbers (non-test LOC, God-files `>= 500L` / `>= 1000L`, candidate dead files, non-test `any` / `@ts-ignore` / `eslint-disable` / `console.log` / `useEffect`, CI/knip/hooks status, and top prose buckets).
 
 ---
 
-## Choose Your Mode
+## Modes
 
-### Mode A: Greenfield Project (Start Clean from Day 1)
+### Mode A: Greenfield Setup (Day-1 Guardrails)
+Read [guards-and-workflows.md](./references/guards-and-workflows.md#part-1-greenfield-bootstrap) and install strict TS, structural ESLint errors (never soft `warn` for boundaries/file caps), `knip`, `verify:guards`, `verify:all`, CI, and a lean **Rule -> Enforcer Table** in `AGENTS.md`. Prove every new guard fails on a real violation.
 
-Use when initializing a new repository or early MVP before slop accumulates.
-Read [greenfield-bootstrap.md](./references/greenfield-bootstrap.md) for templates, then execute:
+### Mode B: Brownfield Cleanup (Safe 4-Phase Sequence)
+Read [guards-and-workflows.md](./references/guards-and-workflows.md#part-2-brownfield-cleanup-sequence) and execute strictly in order:
+1. **Freeze New Slop (Tier 2):** Lock existing God-files (`>= 1000L`) at current line counts, cap new files (`<= 500–600L` hard error), ratchet `useEffect` / `console.log`, and wire `knip` + CI.
+2. **Confirm Verification Harness (Tier 3):** Ensure `verify:all` + a live smoke check work BEFORE deleting or refactoring code.
+3. **Pull Weeds & Prune Prose (Tiers 1 & 4):** Delete confirmed 0-reference dead code in small domain batches, remove legacy v1 paths, strip bad comments/suppressions ([comment-and-prose-rules.md](./references/comment-and-prose-rules.md)), and cut redundant markdown/skills.
+4. **Boy-Scout De-Bloat (Tier 1):** Split monoliths into isolated feature folders by real responsibility and lower each file's ratchet ceiling in the same commit.
 
-1. **Lock Compiler & Boundaries:** Enable TypeScript `strict: true`, `noUncheckedIndexedAccess` (when feasible), and explicit module boundaries (e.g., pure `core/` cannot import framework/server-only modules).
-2. **Install Tier-2 Static Gates on Day 1:** Configure flat `eslint.config.*` with custom boundary/hygiene rules, add `knip` for dead-code checks, and wire `lint`, `typecheck`, `check:dead-code`, `verify:guards`, and `verify:all` into `package.json`.
-3. **Create a Lean Root Instruction File:** Keep `AGENTS.md` / `GEMINI.md` concise with a **Rule -> Enforcer Table** so rules point to real commands rather than walls of text.
-4. **Verify Setup:** Run `npm run verify:all` and prove a deliberate violation fails the new guard, then remove the test violation.
+### Mode C: Recurring Correction Loop (Never Yell Twice)
+When a mistake repeats twice, treat it as an environment bug:
+1. Identify the root mistake class, not just the single line.
+2. Enforce at the strongest tier: Tier 1 API/type redesign -> Tier 2 ESLint/guard (error names the replacement) -> Tier 3 regression test -> Tier 4 prose (last resort).
+3. **Prove the check fails** on the bad pattern, fix the code, confirm green, then update the **Rule -> Enforcer Table** and delete redundant prose.
 
-### Mode B: Brownfield Project (Clean & Ratchet an Existing Repo)
-
-Use on mature repositories with accumulated dead code, God-files, or prose bloat.
-Read [brownfield-cleanup.md](./references/brownfield-cleanup.md) for the full safe sequence, then execute in order:
-
-1. **Freeze New Slop First (Tier 2 Ratchets):** Do NOT rewrite huge files on day one. First add custom ESLint rules, repo guard scripts, `verify:all`, and a **line-count ratchet** that forbids existing God-files from growing further while capping new files.
-2. **Pull Confirmed Weeds (Tier 1 Subtraction):** Cross-check candidate dead files from `slop-audit.mjs` (and `npx knip` for JS/TS repos) with `grep` across routes, dynamic imports, and config files. Delete confirmed 0-reference files in focused, reversible batches and re-run `verify:all` after each batch.
-3. **Audit Comments & Suppressions:** Apply [comment-and-prose-rules.md](./references/comment-and-prose-rules.md) to scoped diffs or target modules — remove narration/corpses/excuses and fix the root cause behind safety/correctness suppressions.
-4. **Prune Prose Bloat (Tier 4):** Inventory `AGENTS.md`, `.agents/**`, `.cursor/**`, `plans/**`, and `docs/**`. Move enforceable rules up to Tier 2, archive completed historical plans, and delete prose that duplicates compiler/linter checks.
-5. **Evidence-First Verification (Tier 3):** Run `verify:all` plus real runtime/UI checks (0 console errors, HTTP 200, live screenshot when UI changed). Show concrete before/after metrics.
-
-### Mode C: Recurring Correction Loop (Turn Any Mistake into a Guard)
-
-Use whenever the user corrects the agent for a pattern that has happened twice:
-
-1. Identify the root mistake class (not just the single line).
-2. Pick the highest Poteto Pyramid tier that blocks it:
-   - Architecture/API redesign -> Type constraint -> Lint/Guard rule whose error message names the approved alternative -> Behavior test -> Prose (last resort).
-3. **Prove the check fails** on the bad pattern (unit test or dry-run), then fix the code and confirm green.
-4. Update the repo's **Rule -> Enforcer Table** and delete any redundant prose rule.
+### Mode D: Scaling Agents & Verification Loops
+Read [agent-engineering-loops.md](./references/agent-engineering-loops.md) before launching parallel subagents or autonomous workflows: verify the Inner Loop gate, pair every brief with Goal + Done Check, separate writing from skeptical read-only review on high-risk diffs, and climb the Verification Leverage Ladder.
 
 ---
 
-## Reference Index (Read On Demand)
+## References (One Owner Per Topic)
 
-- [scripts/slop-audit.mjs](./scripts/slop-audit.mjs) — Zero-dependency universal repository slop & pyramid auditor
-- [references/greenfield-bootstrap.md](./references/greenfield-bootstrap.md) — Day-1 static gates, `verify:all`, ratchet guard, and lean `AGENTS.md` templates
-- [references/brownfield-cleanup.md](./references/brownfield-cleanup.md) — Safe 4-phase brownfield cleanup, dead-code verification, and God-file ratcheting
-- [references/comment-and-prose-rules.md](./references/comment-and-prose-rules.md) — Comment-killer exceptions, suppression rules, prose classification, and unslopped writing checklist
+- [scripts/slop-audit.mjs](./scripts/slop-audit.mjs) — Zero-dependency Poteto Pyramid repo auditor
+- [references/guards-and-workflows.md](./references/guards-and-workflows.md) — Greenfield Day-1 templates + Brownfield 4-phase cleanup & unified file-size policy
+- [references/agent-engineering-loops.md](./references/agent-engineering-loops.md) — Inner vs. Outer Loop, Dune footgun bans, `/poteto-mode` playbooks, and the 5-rung Verification Leverage Ladder
+- [references/comment-and-prose-rules.md](./references/comment-and-prose-rules.md) — Strict comment keep-list, suppression audit, prose pruning, and unslopped technical writing

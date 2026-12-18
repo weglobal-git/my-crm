@@ -307,7 +307,7 @@ export async function maintainFulfilledDueDates(): Promise<number> {
       where: { id: { in: expiredFulfilledIds } },
       data: { dueDate: null },
     });
-    console.log(`[PIPELINE-MAINTENANCE] Cleared ${res.count} fulfilled due dates.`);
+    console.info(`[PIPELINE-MAINTENANCE] Cleared ${res.count} fulfilled due dates.`);
     return res.count;
   }
   return 0;

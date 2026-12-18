@@ -584,20 +584,13 @@ export function KanbanBoard({
   const deepLinkDealId = searchParams.get("dealId");
   const deepLinkTab = searchParams.get("tab");
   useEffect(() => {
-    if (!deepLinkDealId || consumedDeepLinkRef.current === deepLinkDealId) return;
+    if (!deepLinkDealId) { consumedDeepLinkRef.current = null; return; }
+    if (consumedDeepLinkRef.current === deepLinkDealId) return;
     const pool = rawOpportunities ?? initialOpportunities ?? [];
     const match = pool.find((d) => d.id === deepLinkDealId);
     if (!match) return;
     consumedDeepLinkRef.current = deepLinkDealId;
-    const validTabs: TabType[] = [
-      "activity",
-      "system",
-      "inbox",
-      "information",
-      "cardInfo",
-      "progress",
-      "sharedMedia",
-    ];
+    const validTabs: TabType[] = ["activity", "gmail", "whatsapp", "line", "system", "inbox", "information", "cardInfo", "progress", "sharedMedia"];
     const targetTab: TabType =
       deepLinkTab && validTabs.includes(deepLinkTab as TabType)
         ? (deepLinkTab as TabType)

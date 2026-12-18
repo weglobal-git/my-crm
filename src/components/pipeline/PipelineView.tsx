@@ -11,6 +11,7 @@ import { CreateDealButton } from "@/components/pipeline/CreateDealButton";
 import { CardTypeFilterValue } from "@/components/pipeline/CardTypeFilter";
 import { PipelineFiltersDrawer, PipelineFilterContent } from "@/components/pipeline/PipelineFiltersDrawer";
 import { LtcPillButton, LtcDrawer } from "@/components/pipeline/ltc";
+import { PipelineAiQueueTrigger } from "@/components/pipeline/ai-queue/PipelineAiQueueTrigger";
 import { useSearchParams } from "next/navigation";
 import { PipelineStage } from "@prisma/client";
 import { OpportunityWithRelations } from "./KanbanCard";
@@ -26,19 +27,9 @@ import type { PipelineDepartmentOption, PipelineStageTitlesByDepartment } from "
 import type { UserLeaveDTO } from "@/lib/actions/holiday";
 import { QuotationQuickToolsPill } from "@/components/quotation/QuotationQuickToolsPill";
 import { getRequotePayload } from "@/lib/actions/quotation";
-import type {
-  AiCatalogProductSummary,
-  AiQuickQuoteAppliedItem,
-} from "@/lib/quotation/quotation-ai-parser";
-import type {
-  QuotationDocumentType,
-  QuotationListItemDTO,
-  RequoteSeed,
-} from "@/lib/quotation/quotation-dto";
-import type {
-  ProductListItemDTO,
-  ProductOverviewDTO,
-} from "@/lib/product/product-dto";
+import type { AiCatalogProductSummary, AiQuickQuoteAppliedItem } from "@/lib/quotation/quotation-ai-parser";
+import type { QuotationDocumentType, QuotationListItemDTO, RequoteSeed } from "@/lib/quotation/quotation-dto";
+import type { ProductListItemDTO, ProductOverviewDTO } from "@/lib/product/product-dto";
 
 const OperationsBoard = dynamic(
   () => import("./OperationsBoard").then((m) => m.OperationsBoard),
@@ -760,12 +751,13 @@ export function PipelineView({
                 </button>
               </div>
 
+              {(isAdmin || canSee("pipeline.activity")) && (
+                <PipelineAiQueueTrigger className="hidden sm:inline-flex" />
+              )}
+
               {/* LTC (Long-Time Contact) Pill Button (Desktop - Sales Deal permission only) */}
               {canShowRevenuePill && (
-                <LtcPillButton 
-                  onClick={() => setIsLtcOpen(true)}
-                  className="hidden sm:inline-flex"
-                />
+                <LtcPillButton onClick={() => setIsLtcOpen(true)} className="hidden sm:inline-flex" />
               )}
 
               {/* Board Display Switcher (Compact <-> Standard <-> Production Flow Board, icon-only) */}

@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
-import prisma from "@/lib/prisma";
 import { getDriveService } from "@/lib/google";
+import {
+  clearGoogleDriveRefreshToken,
+  readGoogleDriveRefreshToken,
+} from "@/lib/google-drive-token";
 import { getCachedServerSession } from "@/lib/auth";
 
 let cachedGoogleStatus: { data: Record<string, unknown>; timestamp: number } | null = null;
@@ -18,17 +21,15 @@ export async function GET() {
       return NextResponse.json(cachedGoogleStatus.data);
     }
 
-    const config = await prisma.systemConfig.findUnique({
-      where: { id: "global" }
-    });
+    const refreshToken = await readGoogleDriveRefreshToken();
 
-    if (!config?.googleRefreshToken) {
+    if (!refreshToken) {
       const payload = { success: true, isConnected: false };
       cachedGoogleStatus = { data: payload, timestamp: now };
       return NextResponse.json(payload);
     }
 
-    const drive = getDriveService(config.googleRefreshToken);
+    const drive = getDriveService(refreshToken);
     
     // Fetch storage quota and user info
     const about = await drive.about.get({ fields: "storageQuota, user" });
@@ -77,10 +78,7 @@ export async function DELETE() {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    await prisma.systemConfig.update({
-      where: { id: "global" },
-      data: { googleRefreshToken: null }
-    });
+    await clearGoogleDriveRefreshToken();
 
     cachedGoogleStatus = null; // Invalidate cache immediately
 
