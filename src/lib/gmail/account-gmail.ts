@@ -291,6 +291,7 @@ export function buildAccountGmailAuthUrl(params: {
     state,
     scope: [
       "https://www.googleapis.com/auth/gmail.send",
+      "https://www.googleapis.com/auth/gmail.compose",
       "https://www.googleapis.com/auth/gmail.readonly",
       "https://www.googleapis.com/auth/userinfo.email",
     ],
@@ -688,10 +689,79 @@ export async function fetchAccountGmailHistory(params: {
   return response;
 }
 
-/**
- * Sends a real outbound email via the chosen connected Gmail mailbox (Primary or Secondary).
- * Strictly requires an explicit human action; never invoked autonomously by AI.
- */
+export interface PreparedAccountGmailCompose {
+  gmail: ReturnType<typeof createCachedSlotGmailClient>;
+  raw: string;
+  fromEmail: string;
+  mailboxSlot: GmailMailboxSlot;
+  externalTo: string[];
+  cleanSubject: string;
+  cleanBody: string;
+  threadId: string | null;
+}
+
+/** Shared recipient safety & RFC 2822 MIME builder used by both Send and Draft creation. */
+export async function prepareAccountGmailCompose(params: {
+  mailboxSlot: GmailMailboxSlot;
+  to: string;
+  cc?: string | null;
+  subject: string;
+  body: string;
+  threadId?: string | null;
+  inReplyTo?: string | null;
+  references?: string | null;
+  quotedText?: string | null;
+}): Promise<PreparedAccountGmailCompose> {
+  const stored = await readMailboxConfig(params.mailboxSlot);
+  if (!stored) throw new Error(`${SLOT_LABEL[params.mailboxSlot]} is not connected. Connect Gmail first.`);
+
+  const allSlots = await loadAllMailboxConfigs();
+  const connectedEmails = new Set(
+    allSlots.map((s) => s.cfg?.emailAddress?.trim().toLowerCase()).filter((e): e is string => Boolean(e))
+  );
+  const myEmail = stored.emailAddress.trim().toLowerCase();
+  const parsedTo = parseEmailAddressList(params.to);
+  if (parsedTo.length === 0) throw new Error("Please enter a valid recipient email address.");
+  const externalTo = parsedTo.filter((addr) => addr !== myEmail);
+  if (externalTo.length === 0) throw new Error(`Cannot send email to your own connected address (${myEmail}).`);
+
+  const toSet = new Set(externalTo);
+  const cleanCc = parseEmailAddressList(params.cc).filter((addr) => addr !== myEmail && !toSet.has(addr));
+  if (![...externalTo, ...cleanCc].some((addr) => !connectedEmails.has(addr))) {
+    throw new Error("Recipient must include at least one external customer email address.");
+  }
+
+  const cleanSubject = params.subject.trim();
+  const cleanBody = params.body.trim();
+  if (!cleanSubject) throw new Error("Email subject is required.");
+  if (!cleanBody) throw new Error("Email message body is required.");
+
+  const cleanQuote = params.quotedText?.trim() || "";
+  const wireBody = cleanQuote ? `${cleanBody}\n\n${cleanQuote}` : cleanBody;
+  const gmail = createCachedSlotGmailClient(params.mailboxSlot, stored.refreshToken);
+  const raw = buildRawMimeMessage({
+    from: stored.emailAddress,
+    to: externalTo.join(", "),
+    cc: cleanCc.length > 0 ? cleanCc.join(", ") : null,
+    subject: cleanSubject,
+    body: wireBody,
+    inReplyTo: params.inReplyTo?.trim() || null,
+    references: params.references?.trim() || null,
+  });
+
+  return {
+    gmail,
+    raw,
+    fromEmail: stored.emailAddress,
+    mailboxSlot: params.mailboxSlot,
+    externalTo,
+    cleanSubject,
+    cleanBody,
+    threadId: params.threadId?.trim() || null,
+  };
+}
+
+/** Sends a real outbound email via Gmail. Strictly requires explicit human action; never auto-invoked. */
 export async function sendAccountGmailMessage(params: {
   mailboxSlot: GmailMailboxSlot;
   to: string;
@@ -709,80 +779,19 @@ export async function sendAccountGmailMessage(params: {
   mailboxSlot: GmailMailboxSlot;
   sentTo: string[];
 }> {
-  const stored = await readMailboxConfig(params.mailboxSlot);
-  if (!stored) {
-    throw new Error(
-      `${SLOT_LABEL[params.mailboxSlot]} is not connected. Connect Gmail first.`
-    );
-  }
-
-  const allSlots = await loadAllMailboxConfigs();
-  const connectedEmails = new Set(
-    allSlots
-      .map((s) => s.cfg?.emailAddress?.trim().toLowerCase())
-      .filter((e): e is string => Boolean(e))
-  );
-  const myEmail = stored.emailAddress.trim().toLowerCase();
-
-  const parsedTo = parseEmailAddressList(params.to);
-  if (parsedTo.length === 0) {
-    throw new Error("Please enter a valid recipient email address.");
-  }
-  const externalTo = parsedTo.filter((addr) => addr !== myEmail);
-  if (externalTo.length === 0) {
-    throw new Error(`Cannot send email to your own connected address (${myEmail}).`);
-  }
-
-  const toSet = new Set(externalTo);
-  const cleanCc = parseEmailAddressList(params.cc).filter(
-    (addr) => addr !== myEmail && !toSet.has(addr)
-  );
-  // Ensure at least one recipient is external (prevent purely self-to-self ping)
-  const hasExternalRecipient = [...externalTo, ...cleanCc].some(
-    (addr) => !connectedEmails.has(addr)
-  );
-  if (!hasExternalRecipient) {
-    throw new Error("Recipient must include at least one external customer email address.");
-  }
-
-  const cleanSubject = params.subject.trim();
-  const cleanBody = params.body.trim();
-  if (!cleanSubject) throw new Error("Email subject is required.");
-  if (!cleanBody) throw new Error("Email message body is required.");
-
-  const cleanQuote = params.quotedText?.trim() || "";
-  const wireBody = cleanQuote ? `${cleanBody}\n\n${cleanQuote}` : cleanBody;
-
-  const gmail = createCachedSlotGmailClient(params.mailboxSlot, stored.refreshToken);
-
-  const raw = buildRawMimeMessage({
-    from: stored.emailAddress,
-    to: externalTo.join(", "),
-    cc: cleanCc.length > 0 ? cleanCc.join(", ") : null,
-    subject: cleanSubject,
-    body: wireBody,
-    inReplyTo: params.inReplyTo?.trim() || null,
-    references: params.references?.trim() || null,
-  });
-
-  const sentRes = await gmail.users.messages.send({
+  const prepared = await prepareAccountGmailCompose(params);
+  const sentRes = await prepared.gmail.users.messages.send({
     userId: "me",
-    requestBody: {
-      raw,
-      ...(params.threadId?.trim() ? { threadId: params.threadId.trim() } : {}),
-    },
+    requestBody: { raw: prepared.raw, ...(prepared.threadId ? { threadId: prepared.threadId } : {}) },
   });
-
-  // Immediately expire cached Gmail history & board alerts so sent replies reflect right away
   gmailHistoryCache.clear();
   gmailUnansweredSendersCache = null;
-
   return {
     gmailMessageId: sentRes.data.id || null,
     gmailThreadId: sentRes.data.threadId || null,
-    fromEmail: stored.emailAddress,
-    mailboxSlot: params.mailboxSlot,
-    sentTo: externalTo,
+    fromEmail: prepared.fromEmail,
+    mailboxSlot: prepared.mailboxSlot,
+    sentTo: prepared.externalTo,
   };
 }
 

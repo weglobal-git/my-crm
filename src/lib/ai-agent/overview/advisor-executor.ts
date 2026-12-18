@@ -16,6 +16,7 @@ import {
 import { pipelineCardSelect } from '@/lib/pipeline-card-dto';
 import { sendWhatsAppTextMessage } from '@/lib/whatsapp/whatsapp-client';
 import { sendAccountGmailMessage } from '@/lib/gmail/account-gmail';
+import { createAccountGmailDraft } from '@/lib/gmail/account-gmail-draft';
 import {
   buildAiVerifiedActivityContent,
   computeStepFeedbackScore,
@@ -41,6 +42,7 @@ export async function executeDealAiAdvisorActionForActor(
     emailThreadId?: string | null;
     emailInReplyTo?: string | null;
     emailReferences?: string | null;
+    saveAsGmailDraft?: boolean;
     grade?: 'PROGRESS_27H' | 'OUTREACH_27H';
     dueDateIso?: string | null;
     dueDateReason?: string | null;
@@ -161,20 +163,38 @@ export async function executeDealAiAdvisorActionForActor(
       const toAddr = (input.emailTo || '').trim();
       const subjectLine = (input.emailSubject || `Re: ${deal.topic}`).trim();
       if (!toAddr) {
-        return { success: false, error: 'Recipient email (To) is required to send via Gmail.' };
+        return { success: false, error: 'Recipient email (To) is required for Gmail.' };
       }
       const slot = input.emailMailboxSlot === 'secondary' ? 'secondary' : 'primary';
-      const sent = await sendAccountGmailMessage({
-        mailboxSlot: slot,
-        to: toAddr,
-        cc: input.emailCc?.trim() || null,
-        subject: subjectLine,
-        body: cleanText,
-        threadId: input.emailThreadId || null,
-        inReplyTo: input.emailInReplyTo || null,
-        references: input.emailReferences || null,
-      });
-      deliveryNote = `Sent via Gmail (${sent.fromEmail})`;
+      if (input.saveAsGmailDraft) {
+        const draft = await createAccountGmailDraft({
+          mailboxSlot: slot,
+          to: toAddr,
+          cc: input.emailCc?.trim() || null,
+          subject: subjectLine,
+          body: cleanText,
+          threadId: input.emailThreadId || null,
+          inReplyTo: input.emailInReplyTo || null,
+          references: input.emailReferences || null,
+        });
+        deliveryNote = draft.savedToGmail
+          ? `Saved to Gmail Drafts (${draft.fromEmail})`
+          : draft.scopeMissing
+          ? 'Draft ready in CRM (reconnect Gmail once in Settings to sync to Gmail Drafts)'
+          : 'Draft ready in CRM (connect Gmail to sync to Gmail Drafts)';
+      } else {
+        const sent = await sendAccountGmailMessage({
+          mailboxSlot: slot,
+          to: toAddr,
+          cc: input.emailCc?.trim() || null,
+          subject: subjectLine,
+          body: cleanText,
+          threadId: input.emailThreadId || null,
+          inReplyTo: input.emailInReplyTo || null,
+          references: input.emailReferences || null,
+        });
+        deliveryNote = `Sent via Gmail (${sent.fromEmail})`;
+      }
     } else {
       const threadScopeOr = [
         { pinnedOpportunityId: deal.id },

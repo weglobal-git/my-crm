@@ -182,7 +182,11 @@ export function computeSilenceMetrics(params: {
  */
 export async function buildDealIntelligenceContext(
   dealId: string,
-  options?: { scope?: AiOverviewScope }
+  options?: {
+    scope?: AiOverviewScope;
+    gmailTimeoutMs?: number;
+    gmailBodyLimit?: number;
+  }
 ): Promise<DealIntelligenceContext | null> {
   const scope = options?.scope === 'all' ? undefined : options?.scope;
   const loadActivities = !scope || scope === 'activity';
@@ -405,7 +409,10 @@ export async function buildDealIntelligenceContext(
                     from: t.lastMessage.from,
                     direction: t.lastMessage.direction,
                     dateIso: t.lastMessage.date,
-                    snippet: (t.lastMessage.snippet || t.lastMessage.bodyText || '').slice(0, 140),
+                    snippet: (t.lastMessage.bodyText || t.lastMessage.snippet || '')
+                      .replace(/\s+/g, ' ')
+                      .trim()
+                      .slice(0, options?.gmailBodyLimit ?? 600),
                     mailboxEmail: t.lastMessage.mailboxEmail,
                   }))
                 : []
@@ -420,7 +427,7 @@ export async function buildDealIntelligenceContext(
               snippet: string;
               mailboxEmail: string;
             }>
-          >((resolve) => setTimeout(() => resolve([]), 1800)),
+          >((resolve) => setTimeout(() => resolve([]), options?.gmailTimeoutMs ?? 2800)),
         ])
       : Promise.resolve([]);
 

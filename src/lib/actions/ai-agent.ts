@@ -18,6 +18,7 @@ import {
   saveAiAdviceAsTodoForActor,
   toggleOpportunityAiEnabledForActor,
   unbindChannelFromDealForActor,
+  undoAutoExecutedActivityForActor,
   updateAgentLearningRuleFlagsForActor,
 } from '@/lib/ai-agent/service';
 import {
@@ -382,6 +383,7 @@ export async function executeDealAiAdvisorAction(input: {
   emailThreadId?: string | null;
   emailInReplyTo?: string | null;
   emailReferences?: string | null;
+  saveAsGmailDraft?: boolean;
   grade?: 'PROGRESS_27H' | 'OUTREACH_27H';
   dueDateIso?: string | null;
   dueDateReason?: string | null;
@@ -459,6 +461,32 @@ export async function markDealAiHandled(
     return {
       success: false,
       error: err instanceof Error ? err.message : 'Failed to mark deal as handled',
+    };
+  }
+}
+
+export async function undoAiAutoActivityLog(
+  dealId: string,
+  activityLogId: string
+): Promise<{
+  success: boolean;
+  dealId?: string;
+  activityLogId?: string;
+  learningFeedbackRecorded?: boolean;
+  error?: string;
+}> {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(dealId, {
+      context,
+      capability: 'deal:decide_ai_plan',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    return await undoAutoExecutedActivityForActor(actor, { dealId, activityLogId });
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to undo AI auto-logged activity',
     };
   }
 }

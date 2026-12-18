@@ -16,18 +16,14 @@ import { HardDrive, Cloud, Link2, Archive, Activity, CheckCircle2, Edit2, Shield
 import { useDialog } from '@/providers/DialogProvider';
 import Image from "next/image";
 import { getSystemAiStats, updateAiBudgetLimit } from "@/lib/actions/ai-admin";
+import AiAutomationHealthPanel from "./AiAutomationHealthPanel";
+import type { AiAutomationAdminOverview } from "@/lib/ai-agent/automation/automation-config-server";
 
 type UserWithDepts = User & { departments: Department[] };
+type Tab = 'dashboard' | 'integrations' | 'archiving' | 'ai_automation' | 'users_all' | string;
+interface Props { initialUsers?: UserWithDepts[]; initialDepartments?: Department[]; initialAiAutomation?: AiAutomationAdminOverview; currentUserRole?: string; }
 
-type Tab = 'dashboard' | 'integrations' | 'archiving' | 'users_all' | string;
-
-interface Props {
-  initialUsers?: UserWithDepts[];
-  initialDepartments?: Department[];
-  currentUserRole?: string;
-}
-
-export default function SystemGeneralClient({ initialUsers = [], initialDepartments = [], currentUserRole = "GENERAL" }: Props) {
+export default function SystemGeneralClient({ initialUsers = [], initialDepartments = [], initialAiAutomation, currentUserRole = "GENERAL" }: Props) {
   const { toast, confirm } = useDialog();
   const [activeTab, setActiveTab] = useState<Tab>('dashboard');
 
@@ -503,27 +499,12 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
         >
           <div className="mb-6 mt-4">
             <h3 className="px-4 text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">Storage & System</h3>
-            <SettingsSidebarItem
-              icon={<HardDrive />}
-              label="Dashboard"
-              isActive={activeTab === 'dashboard'}
-              onClick={() => setActiveTab('dashboard')}
-              iconBgColor="bg-slate-800"
-            />
-            <SettingsSidebarItem
-              icon={<Link2 />}
-              label="Integrations"
-              isActive={activeTab === 'integrations'}
-              onClick={() => setActiveTab('integrations')}
-              iconBgColor="bg-indigo-500"
-            />
-            <SettingsSidebarItem
-              icon={<Archive />}
-              label="Archiving Policy"
-              isActive={activeTab === 'archiving'}
-              onClick={() => setActiveTab('archiving')}
-              iconBgColor="bg-rose-500"
-            />
+            <SettingsSidebarItem icon={<HardDrive />} label="Dashboard" isActive={activeTab === 'dashboard'} onClick={() => setActiveTab('dashboard')} iconBgColor="bg-slate-800" />
+            <SettingsSidebarItem icon={<Link2 />} label="Integrations" isActive={activeTab === 'integrations'} onClick={() => setActiveTab('integrations')} iconBgColor="bg-indigo-500" />
+            <SettingsSidebarItem icon={<Archive />} label="Archiving Policy" isActive={activeTab === 'archiving'} onClick={() => setActiveTab('archiving')} iconBgColor="bg-rose-500" />
+            {initialAiAutomation && (
+              <SettingsSidebarItem icon={<BrainCircuit />} label="AI Automation" isActive={activeTab === 'ai_automation'} onClick={() => setActiveTab('ai_automation')} iconBgColor="bg-emerald-600" />
+            )}
           </div>
 
           <div>
@@ -579,6 +560,9 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
         </SettingsSidebar>
 
         {/* Right Content Area */}
+        {activeTab === 'ai_automation' && initialAiAutomation && (
+          <AiAutomationHealthPanel initialOverview={initialAiAutomation} />
+        )}
         {activeTab === 'dashboard' && (
           <SettingsContent title="Dashboard">
             <SettingsGroup label="Cloudinary (Image CDN)">

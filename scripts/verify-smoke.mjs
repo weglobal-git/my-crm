@@ -32,6 +32,7 @@ export const SMOKE_PAGE_CHECKS = [
 
 export const SMOKE_API_AUTH_CHECKS = [
   { name: "API /api/system/cron-health (unauth)", path: "/api/system/cron-health", allowedStatuses: [403] },
+  { name: "API /api/system/ai-automation (unauth)", path: "/api/system/ai-automation", allowedStatuses: [401] },
   { name: "API /api/system/storage (unauth)", path: "/api/system/storage", allowedStatuses: [401] },
   { name: "API /api/system/google/status (unauth)", path: "/api/system/google/status", allowedStatuses: [401] },
   { name: "API /api/pipeline/drawer/ai-queue (unauth)", path: "/api/pipeline/drawer/ai-queue", allowedStatuses: [401] },

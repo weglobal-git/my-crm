@@ -240,11 +240,13 @@ export function formatActivityIndexLine(
     inlineLimit?: number;
     maxInlineReplies?: number;
     replyInlineLimit?: number;
+    suppressToolCallHints?: boolean;
   }
 ): string {
   const inlineLimit = options?.inlineLimit ?? 500;
   const maxInlineReplies = options?.maxInlineReplies ?? 3;
   const replyInlineLimit = options?.replyInlineLimit ?? 220;
+  const suppressHints = Boolean(options?.suppressToolCallHints);
 
   const header = `[id=${entry.id} | ${formatThaiTimestamp(entry.createdAt)} | ${entry.authorName}]`;
   let body: string;
@@ -252,7 +254,9 @@ export function formatActivityIndexLine(
     body = entry.content;
   } else {
     const remaining = entry.content.length - inlineLimit;
-    body = `${entry.content.slice(0, inlineLimit)}... [TRUNCATED +${remaining} chars — MUST call get_activity_details(["${entry.id}"]) before listing items or answering specifics from this post!]`;
+    body = suppressHints
+      ? `${entry.content.slice(0, inlineLimit)}... (+${remaining} chars)`
+      : `${entry.content.slice(0, inlineLimit)}... [TRUNCATED +${remaining} chars — MUST call get_activity_details(["${entry.id}"]) before listing items or answering specifics from this post!]`;
   }
 
   const lines = [`${header}: ${body}`];
@@ -271,7 +275,7 @@ export function formatActivityIndexLine(
     }
 
     const hiddenCount = entry.replies.length - shownReplies.length;
-    if (hiddenCount > 0 || anyReplyTruncated) {
+    if (!suppressHints && (hiddenCount > 0 || anyReplyTruncated)) {
       lines.push(
         `  ↳ [ยังมี reply เพิ่มเติม${hiddenCount > 0 ? ` อีก ${hiddenCount} ข้อความ` : ''} — call get_activity_details(["${entry.id}"]) เพื่ออ่านครบทั้งหมด]`
       );
@@ -285,17 +289,23 @@ export function formatActivityIndexLine(
  * Formats a Quotation header plus compact preview of its line items,
  * signaling `get_quotation_details` so the Agent can inspect full SKU/price tables on demand.
  */
-export function formatQuotationIndexLine(q: DealContextQuotation): string {
+export function formatQuotationIndexLine(
+  q: DealContextQuotation,
+  options?: { suppressToolCallHints?: boolean }
+): string {
   const base = `- ${q.quoteNumber} (${q.status}): ${q.totalAmount.toLocaleString()} ${q.currency} · ${q.totalCartons} ลัง / ${q.totalPieces} ชิ้น${q.incoterm ? ` · ${q.incoterm}` : ''}`;
   if (q.items.length === 0) {
     return base;
   }
+  const previewLimit = options?.suppressToolCallHints ? 8 : 3;
   const previewNames = q.items
-    .slice(0, 3)
+    .slice(0, previewLimit)
     .map((it) => `${it.productName}${it.formula ? ` (${it.formula})` : ''}`)
     .join(', ');
-  const moreSuffix = q.items.length > 3 ? ` +อีก ${q.items.length - 3} รายการ` : '';
-  return `${base} | ${q.items.length} รายการ: ${previewNames}${moreSuffix} [call get_quotation_details("${q.quoteNumber}") for full line items, formulas & unit prices]`;
+  const moreSuffix = q.items.length > previewLimit ? ` +อีก ${q.items.length - previewLimit} รายการ` : '';
+  return options?.suppressToolCallHints
+    ? `${base} | ${q.items.length} รายการ: ${previewNames}${moreSuffix}`
+    : `${base} | ${q.items.length} รายการ: ${previewNames}${moreSuffix} [call get_quotation_details("${q.quoteNumber}") for full line items, formulas & unit prices]`;
 }
 
 /**
@@ -304,7 +314,7 @@ export function formatQuotationIndexLine(q: DealContextQuotation): string {
  */
 export function formatExternalMessageIndexLine(
   m: DealContextExternalMessage,
-  options?: { inlineLimit?: number }
+  options?: { inlineLimit?: number; suppressToolCallHints?: boolean }
 ): string {
   const inlineLimit = options?.inlineLimit ?? 900;
   const fullBody = [
@@ -318,7 +328,9 @@ export function formatExternalMessageIndexLine(
   let rendered = fullBody;
   if (fullBody.length > inlineLimit) {
     const remaining = fullBody.length - inlineLimit;
-    rendered = `${fullBody.slice(0, inlineLimit)}... [TRUNCATED +${remaining} chars — call search_deal_messages() for full message/OCR]`;
+    rendered = options?.suppressToolCallHints
+      ? `${fullBody.slice(0, inlineLimit)}... (+${remaining} chars)`
+      : `${fullBody.slice(0, inlineLimit)}... [TRUNCATED +${remaining} chars — call search_deal_messages() for full message/OCR]`;
   }
 
   return `[${formatThaiTimestamp(m.occurredAt)}] [${platformThaiLabel(m.platform)}] ${m.senderType}/${m.senderDisplayName || 'Unknown'}: ${rendered}`;
@@ -326,15 +338,18 @@ export function formatExternalMessageIndexLine(
 
 export function formatTeamChatIndexLine(
   m: DealContextTeamChatItem,
-  options?: { inlineLimit?: number; maxInlineReplies?: number }
+  options?: { inlineLimit?: number; maxInlineReplies?: number; suppressToolCallHints?: boolean }
 ): string {
   const inlineLimit = options?.inlineLimit ?? 450;
   const maxInlineReplies = options?.maxInlineReplies ?? 2;
+  const suppressHints = Boolean(options?.suppressToolCallHints);
 
   let body = m.content;
   if (body.length > inlineLimit) {
     const remaining = body.length - inlineLimit;
-    body = `${body.slice(0, inlineLimit)}... [TRUNCATED +${remaining} chars — call search_deal_messages() for full team chat]`;
+    body = suppressHints
+      ? `${body.slice(0, inlineLimit)}... (+${remaining} chars)`
+      : `${body.slice(0, inlineLimit)}... [TRUNCATED +${remaining} chars — call search_deal_messages() for full team chat]`;
   }
 
   const lines = [`[${formatThaiTimestamp(m.createdAt)}] ${m.authorName}: ${body}`];
@@ -347,7 +362,7 @@ export function formatTeamChatIndexLine(
           : r.content;
       lines.push(`  ↳ [${formatThaiTimestamp(r.createdAt)}] ${r.authorName}: ${rBody}`);
     }
-    if (m.replies.length > maxInlineReplies) {
+    if (!suppressHints && m.replies.length > maxInlineReplies) {
       lines.push(
         `  ↳ [+อีก ${m.replies.length - maxInlineReplies} reply — call search_deal_messages() เพื่ออ่านทั้งหมด]`
       );
@@ -368,9 +383,13 @@ export function formatDealContextSections(
   options?: {
     activityInlineLimit?: number;
     externalInlineLimit?: number;
+    gmailSnippetLimit?: number;
+    suppressToolCallHints?: boolean;
   }
 ): { staticPrefix: string; dynamicTail: string } {
   const { deal, timing } = ctx;
+  const suppressHints = Boolean(options?.suppressToolCallHints);
+  const gmailSnippetLimit = options?.gmailSnippetLimit ?? (suppressHints ? 550 : 180);
 
   const dealTypeLabel =
     deal.type === 'INTERNAL_TASK'
@@ -415,23 +434,29 @@ export function formatDealContextSections(
       ? 'ยังไม่มีบันทึกกิจกรรม'
       : [
           ...activitiesOrdered.map((a) =>
-            formatActivityIndexLine(a, { inlineLimit: options?.activityInlineLimit })
+            formatActivityIndexLine(a, {
+              inlineLimit: options?.activityInlineLimit,
+              suppressToolCallHints: suppressHints,
+            })
           ),
-          ...(ctx.activities.length >= 25
+          ...(!suppressHints && ctx.activities.length >= 25
             ? [
                 '[หมายเหตุ: ดัชนีนี้แสดง 25 รายการล่าสุด — หากต้องตรวจประวัติเก่ากว่านี้ ให้เรียก get_activity_details({ offset: 25 })]',
               ]
             : []),
         ].join('\n');
 
+  const noteInlineCap = suppressHints ? 700 : 350;
   const notesText =
     ctx.notes.length === 0
       ? 'ไม่มี To-Do / Note'
       : ctx.notes
           .map((n) => {
             const body =
-              n.content.length > 350
-                ? `${n.content.slice(0, 350)}... [TRUNCATED +${n.content.length - 350} chars — call search_deal_messages()]`
+              n.content.length > noteInlineCap
+                ? suppressHints
+                  ? `${n.content.slice(0, noteInlineCap)}... (+${n.content.length - noteInlineCap} chars)`
+                  : `${n.content.slice(0, noteInlineCap)}... [TRUNCATED +${n.content.length - noteInlineCap} chars — call search_deal_messages()]`
                 : n.content;
             return `- [${n.isCompleted ? 'เสร็จแล้ว' : 'ค้างอยู่'}${n.isPinned ? '/ปักหมุด' : ''}] ${body}`;
           })
@@ -443,13 +468,20 @@ export function formatDealContextSections(
       : ctx.teamChat
           .slice()
           .reverse()
-          .map((m) => formatTeamChatIndexLine(m))
+          .map((m) =>
+            formatTeamChatIndexLine(m, {
+              inlineLimit: suppressHints ? 700 : 450,
+              suppressToolCallHints: suppressHints,
+            })
+          )
           .join('\n');
 
   const quotationsText =
     ctx.quotations.length === 0
       ? 'ยังไม่มีใบเสนอราคา'
-      : ctx.quotations.map((q) => formatQuotationIndexLine(q)).join('\n');
+      : ctx.quotations
+          .map((q) => formatQuotationIndexLine(q, { suppressToolCallHints: suppressHints }))
+          .join('\n');
 
   const flowText = deal.progressFlow
     ? `สถานะ ${deal.progressFlow.status}: ` +
@@ -463,7 +495,10 @@ export function formatDealContextSections(
           .slice()
           .reverse()
           .map((m) =>
-            formatExternalMessageIndexLine(m, { inlineLimit: options?.externalInlineLimit })
+            formatExternalMessageIndexLine(m, {
+              inlineLimit: options?.externalInlineLimit,
+              suppressToolCallHints: suppressHints,
+            })
           )
           .join('\n');
 
@@ -495,11 +530,11 @@ export function formatDealContextSections(
               `- [${d.status}] ${d.topic}${d.value ? ` (${d.value.toLocaleString()} ${d.currency || 'THB'})` : ''}`
           )
           .join('\n')}${
-          deal.company?.id
+          !suppressHints && deal.company?.id
             ? `\n- [หากต้องการตรวจรายการ SKU ที่เคยสั่งซื้อ/ใบเสนอราคาย้อนหลังข้ามการ์ด หรือวิเคราะห์รอบสั่งซ้ำ ให้เรียก get_account_purchase_history()]`
             : ''
         }`
-      : deal.company?.id
+      : !suppressHints && deal.company?.id
       ? `\n=== ประวัติการซื้อระดับบริษัท (On-Demand) ===\n- [หากถูกถามว่าลูกค้าเคยซื้อสินค้าอะไร กี่ลัง หรือควรเสนอสินค้าไหนเพิ่ม ให้เรียก get_account_purchase_history()]`
       : null,
     ctx.accountCustomPrices.length > 0
@@ -523,15 +558,17 @@ export function formatDealContextSections(
     ctx.recentGmailThreads && ctx.recentGmailThreads.length > 0
       ? [
           ``,
-          `=== อีเมลล่าสุดระดับบริษัท (Account-Shared Gmail Metadata — อ่านเฉพาะเรื่องที่เกี่ยวกับ "${deal.topic}" ห้ามนำอีเมลของโปรเจกต์/การ์ดอื่นมาปน! หากต้องอ่านเนื้อหาเต็มให้เรียก search_account_gmail()) ===`,
+          suppressHints
+            ? `=== อีเมลล่าสุดระดับบริษัท (Account-Shared Gmail — อ่านเฉพาะเรื่องที่เกี่ยวกับ "${deal.topic}" ห้ามนำอีเมลของโปรเจกต์/การ์ดอื่นมาปน!) ===`
+            : `=== อีเมลล่าสุดระดับบริษัท (Account-Shared Gmail Metadata — อ่านเฉพาะเรื่องที่เกี่ยวกับ "${deal.topic}" ห้ามนำอีเมลของโปรเจกต์/การ์ดอื่นมาปน! หากต้องอ่านเนื้อหาเต็มให้เรียก search_account_gmail()) ===`,
           ...ctx.recentGmailThreads.slice(0, 5).map((t) => {
             const d = new Date(t.dateIso);
             const dateStr = Number.isNaN(d.getTime()) ? '' : formatThaiTimestamp(d);
             const dirLabel = t.direction === 'RECEIVED' ? 'ลูกค้าส่งมา' : `เราส่งออก (${t.mailboxEmail})`;
-            return `- [${dateStr} · ${dirLabel}] Subject: "${t.subject}" | From: ${t.from} | Snippet: ${t.snippet.slice(0, 120)}`;
+            return `- [${dateStr} · ${dirLabel}] Subject: "${t.subject}" | From: ${t.from} | Body: ${t.snippet.slice(0, gmailSnippetLimit)}`;
           }),
         ].join('\n')
-      : deal.company?.id
+      : !suppressHints && deal.company?.id
       ? `- [หากถูกถามเกี่ยวกับอีเมล/Gmail ที่โต้ตอบกับบริษัทนี้ (เช่น export@ / salesexport@ / PI / Packing List / ใบเสนอราคาทางเมล) ให้เรียก search_account_gmail()]`
       : null,
     ``,
@@ -584,6 +621,8 @@ export function formatDealContextForPrompt(
   options?: {
     activityInlineLimit?: number;
     externalInlineLimit?: number;
+    gmailSnippetLimit?: number;
+    suppressToolCallHints?: boolean;
   }
 ): string {
   const { staticPrefix, dynamicTail } = formatDealContextSections(ctx, options);

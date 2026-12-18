@@ -334,10 +334,14 @@ export function DealAiAdvisorDrawer({
     void runAsk(trimmed);
   };
 
-  const handleApproveDraft = async (turn: AiAdvisorTurn) => {
+  const handleApproveDraft = async (
+    turn: AiAdvisorTurn,
+    options?: { saveAsGmailDraft?: boolean }
+  ) => {
     if (!canDecide || !turn.draftAction || turn.actionStatus === 'EXECUTING') return;
     const finalText = (turn.editedDraftText ?? turn.draftAction.draftText).trim();
     if (!finalText) return;
+    const saveAsDraft = Boolean(options?.saveAsGmailDraft);
 
     setTurns((prev) =>
       prev.map((t) => (t.id === turn.id ? { ...t, actionStatus: 'EXECUTING' } : t))
@@ -380,6 +384,7 @@ export function DealAiAdvisorDrawer({
         emailThreadId: turn.draftAction.emailThreadId ?? null,
         emailInReplyTo: turn.draftAction.emailInReplyTo ?? null,
         emailReferences: turn.draftAction.emailReferences ?? null,
+        saveAsGmailDraft: saveAsDraft,
         grade: turn.draftAction.grade,
         dueDateIso: turn.draftAction.dueDateIso,
         dueDateReason: turn.draftAction.dueDateReason,
@@ -411,7 +416,7 @@ export function DealAiAdvisorDrawer({
         createdNote: res.createdNote,
         updatedDeal: res.updatedDeal,
       });
-      if (turn.draftAction.actionType === 'SEND_EXTERNAL_REPLY') {
+      if (turn.draftAction.actionType === 'SEND_EXTERNAL_REPLY' && !saveAsDraft) {
         if (turn.draftAction.channel === 'EMAIL') {
           clearPipelineCardChannelAlert(globalMutate, 'gmail', companyId, dealId);
         } else if (turn.draftAction.channel === 'WHATSAPP_COEX') {
@@ -692,6 +697,14 @@ export function DealAiAdvisorDrawer({
                     doneNote={turn.actionNote}
                     approveLabel={approveButtonLabel(turn.draftAction)}
                     onApprove={() => void handleApproveDraft(turn)}
+                    secondaryAction={
+                      isEmailDraft
+                        ? {
+                            label: 'Save to Gmail Drafts',
+                            onClick: () => void handleApproveDraft(turn, { saveAsGmailDraft: true }),
+                          }
+                        : undefined
+                    }
                     onDismiss={() =>
                       setTurns((prev) =>
                         prev.map((t) =>

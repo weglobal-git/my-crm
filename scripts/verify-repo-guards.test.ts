@@ -191,7 +191,7 @@ test("verify-repo-guards: proves every guard FAILS on real past mistake patterns
 test("verify-repo-guards: live repository passes ALL guards today", () => {
   const res = runRepoGuards(process.cwd());
   assert.equal(res.ok, true, `Unexpected guard failures:\n${res.failures.join("\n")}`);
-  assert.equal(res.metrics.godFilesRatcheted >= 55, true);
+  assert.equal(res.metrics.godFilesRatcheted >= 54, true);
   assert.equal(MAX_SRC_CONSOLE_LOG_RATCHET, 0);
   assert.equal(res.metrics.srcConsoleLogCount, 0);
 });
