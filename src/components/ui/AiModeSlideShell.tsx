@@ -108,6 +108,8 @@ export interface AiModeDraftActionCardProps {
   draftText: string;
   onChangeDraftText: (val: string) => void;
   draftTextTh?: string | null;
+  customEditor?: React.ReactNode;
+  approveDisabled?: boolean;
   emailConfig?: AiModeDraftEmailConfig;
   rows?: number;
   canApprove: boolean;
@@ -132,6 +134,8 @@ export function AiModeDraftActionCard({
   draftText,
   onChangeDraftText,
   draftTextTh,
+  customEditor,
+  approveDisabled = false,
   emailConfig,
   rows = 5,
   canApprove,
@@ -168,7 +172,7 @@ export function AiModeDraftActionCard({
       <div className="flex items-center justify-between gap-2 px-0.5">
         <span className="text-[11px] font-semibold text-[#BDC1C6]">{badgeLabel}</span>
         <div className="flex items-center gap-2">
-          {hasThaiPreview && (
+          {hasThaiPreview && !customEditor && (
             <div
               role="tablist"
               aria-label="Draft language preview"
@@ -278,7 +282,9 @@ export function AiModeDraftActionCard({
         </div>
       )}
 
-      {showingThaiPreview ? (
+      {customEditor ? (
+        customEditor
+      ) : showingThaiPreview ? (
         <div className="w-full rounded-xl bg-[#1F2023] border border-[#323438] px-3.5 py-2.5 text-[13px] text-[#D8DBE0] leading-relaxed whitespace-pre-wrap">
           {draftTextTh}
         </div>
@@ -320,7 +326,7 @@ export function AiModeDraftActionCard({
             {secondaryAction && (
               <button
                 type="button"
-                disabled={isExecuting}
+                disabled={isExecuting || approveDisabled}
                 onClick={secondaryAction.onClick}
                 className="px-2.5 py-1.5 rounded-full text-[11px] text-[#BDC1C6] hover:text-white hover:bg-[#303134] transition-colors cursor-pointer disabled:opacity-40"
               >
@@ -340,7 +346,7 @@ export function AiModeDraftActionCard({
             </button>
             <button
               type="button"
-              disabled={isExecuting}
+              disabled={isExecuting || approveDisabled}
               onClick={onApprove}
               className="px-4 py-1.5 rounded-full text-[11px] font-semibold bg-[#C7F33C] hover:bg-[#b0d635] text-black inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >

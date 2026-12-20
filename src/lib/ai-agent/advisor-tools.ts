@@ -200,6 +200,11 @@ export const ADVISOR_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
               type: 'STRING',
               description: 'ข้อความที่ร่างขึ้นมาโดยเฉพาะให้เหมาะกับประเภทงานนั้น',
             },
+            draftTextTh: {
+              type: 'STRING',
+              description:
+                'คำแปลภาษาไทยแบบตรงตัวของ draftText สำหรับให้ทีมขายอ่านตรวจก่อนส่ง (ใส่เสมอเมื่อ draftText เป็นภาษาอังกฤษ/ต่างประเทศ ห้ามใส่คำเกริ่นอย่าง "ระบบได้ร่างข้อความ..." ส่ง null หาก draftText เป็นภาษาไทยอยู่แล้ว)',
+            },
             channel: {
               type: 'STRING',
               enum: ['EMAIL', 'WHATSAPP_COEX', 'LINE_GROUP'],
@@ -213,6 +218,10 @@ export const ADVISOR_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
             emailSubject: {
               type: 'STRING',
               description: 'หัวข้ออีเมล (Subject) เฉพาะเมื่อ channel = EMAIL',
+            },
+            emailSubjectTh: {
+              type: 'STRING',
+              description: 'คำแปลภาษาไทยของ emailSubject เฉพาะเมื่อหัวข้อเป็นภาษาอังกฤษ (มิฉะนั้นเว้นไว้)',
             },
             grade: {
               type: 'STRING',

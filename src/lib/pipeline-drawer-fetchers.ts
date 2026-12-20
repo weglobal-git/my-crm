@@ -264,6 +264,10 @@ export async function fetchPipelineAiQueueGet(): Promise<PipelineAiQueueResponse
   return fetchDrawerJson<PipelineAiQueueResponseDTO>("/api/pipeline/drawer/ai-queue");
 }
 
+export async function fetchPipelineAiQueueDetailGet(): Promise<PipelineAiQueueResponseDTO> {
+  return fetchDrawerJson<PipelineAiQueueResponseDTO>("/api/pipeline/drawer/ai-queue?detail=1");
+}
+
 export function patchProgressFlowFromOpportunityUpdate(
   current: DealProgressResponse | undefined,
   incomingDeal: {

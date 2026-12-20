@@ -4,7 +4,10 @@ import React, { useState } from "react";
 import dynamic from "next/dynamic";
 import useSWR, { preload } from "swr";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
-import { fetchPipelineAiQueueGet } from "@/lib/pipeline-drawer-fetchers";
+import {
+  fetchPipelineAiQueueDetailGet,
+  fetchPipelineAiQueueGet,
+} from "@/lib/pipeline-drawer-fetchers";
 import { PIPELINE_CARD_COLORS } from "@/lib/pipeline/card-status-tokens";
 import type { PipelineAiQueueResponseDTO } from "@/lib/pipeline/ai-queue/ai-queue-core";
 
@@ -41,6 +44,7 @@ export function PipelineAiQueueTrigger({
   const handlePrefetch = () => {
     void loadPipelineAiQueueDrawer();
     void preload("pipeline-ai-queue", fetchPipelineAiQueueGet);
+    void preload(["pipeline-ai-queue", "detail"], fetchPipelineAiQueueDetailGet);
   };
 
   return (

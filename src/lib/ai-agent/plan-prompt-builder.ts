@@ -9,6 +9,10 @@ import { isDuplicateAdviceTodo } from './learning-policy';
 import { formatDealContextForPrompt, type DealIntelligenceContext } from './context-formatter';
 import { parseHumanAdvice, type GeneratedPlanLlmResponse } from './plan-serialization';
 import {
+  isPredominantlyThaiText,
+  normalizeMultilineDraftText,
+} from './bilingual-draft-core';
+import {
   classifyStepRiskTier,
   type EvidenceVerificationResult,
   type MultiCardRoutingDecision,
@@ -29,6 +33,8 @@ export interface PlanPromptBuildParams {
   rollingTranscript: string;
   rollingCount: number;
   newChatInput: string;
+  userInstruction?: string;
+  upcomingCalendarHint?: string;
 }
 
 /**
@@ -67,8 +73,9 @@ export function buildPlanGenerationPrompt(params: PlanPromptBuildParams): {
        : `- ไม่มีแชทหรือเหตุการณ์ใหม่เข้ามา (เป็นการตรวจการ์ดเดิม): ต้องส่ง activitySummary = null และ activityGrade = null เสมอ! ห้ามเขียนว่า "การ์ดค้าง X วัน ควรโทรตาม" ลง Activity Log เพราะจะทำให้เหมือนมีการทำงานแล้วทั้งที่ยังไม่ได้ทำ`
    }
 4. กฎ Due Date (dueDateIso — วันนี้คือ ${ctx.timing.todayBangkokIso}):
-   - ส่ง dueDateIso เฉพาะเมื่อมี "วันนัดหมายหรือกำหนดส่งในอนาคตที่ชัดเจน" ระบุในแชท/บันทึกจริงเท่านั้น (ต้องมากกว่า ${ctx.timing.todayBangkokIso})
-   - ห้ามตั้ง Due Date เป็นวันนี้ (${ctx.timing.todayBangkokIso}) เพียงเพราะการ์ดค้างนาน ถ้าไม่มีวันนัดจริงให้ส่ง null เสมอ
+${params.upcomingCalendarHint ? `ปฏิทิน 10 วันข้างหน้า (เวลาไทย — ใช้แปลงชื่อวันเช่น "วันจันทร์"/"วันพุธ" ให้ตรงวันที่จริงและหลีกเลี่ยงวันหยุด):\n${params.upcomingCalendarHint}\n` : ''}   - ส่ง dueDateIso เมื่อมี "วันนัดหมาย/กำหนดส่งในอนาคตที่ชัดเจน" ในแชท/บันทึกจริง **หรือเมื่อคำสั่งโดยตรงจากทีมงานระบุให้ตั้งเตือน/เลื่อนกำหนดติดตาม** (ต้องมากกว่า ${ctx.timing.todayBangkokIso} และหลีกเลี่ยงวันหยุด/วันอาทิตย์)
+   - ห้ามตั้ง Due Date เป็นวันนี้ (${ctx.timing.todayBangkokIso}) เพียงเพราะการ์ดค้างนาน ถ้าไม่มีวันนัดหรือคำสั่งตั้งเตือนให้ส่ง null เสมอ
+   - หมายเหตุ: หน้าการ์ดปิดแท็บ To-Do/Notes ไปแล้ว ดังนั้นถ้าผู้ใช้ขอ "แจ้งเตือนให้ทัก/โทรวัน..." ให้ใช้ dueDateIso (SET_DUE_DATE) แทน todoContent เสมอ!
 5. กฎการย้าย Stage (moveToStageId):
    ${
      params.canSuggestStageMove
@@ -79,10 +86,11 @@ export function buildPlanGenerationPrompt(params: PlanPromptBuildParams): {
 7. กฎช่องทางสื่อสาร & การแยก AI Action ออกจากคำแนะนำให้ทีม (CRITICAL):
    ${
      params.allowExternalReplyStep
-       ? `- การ์ดนี้ผูกช่องทางแชท "${params.activeInteractiveChannel}" ไว้: หากมีคำถามจากลูกค้าหรือควรตอบแชทลูกค้า ให้ร่าง suggestedCustomerReply ด้วยภาษาเดียวกับลูกค้า (ไทยหรืออังกฤษ) อย่างสุภาพและมืออาชีพ ห้ามรับปากราคา/วันส่งมอบที่ยังไม่ได้ยืนยัน
-   - สำหรับคำแนะนำที่ต้องให้คนทำเองนอกแชท (เช่น โทรสายด่วน/คุยกับโรงงาน) ให้ใส่ใน humanAdvice แยกออกมา (ถ้าไม่มีให้ส่ง humanAdvice = null)`
+       ? `- การ์ดนี้ผูกช่องทางแชท "${params.activeInteractiveChannel}" ไว้: หากมีคำถามจากลูกค้าหรือควรตอบแชทลูกค้า ให้ร่าง suggestedCustomerReply ด้วยภาษาเดียวกับลูกค้าแบบ **แชตสั้นเป็นธรรมชาติ (2–3 ประโยค 1 ย่อหน้า, ห้ามใช้รูปแบบอีเมลอย่าง Dear Mr./Ms., Good day!, Best regards, Export Team)** และห้ามรับปากราคา/วันส่งมอบที่ยังไม่ได้ยืนยัน
+   - สำหรับคำแนะนำที่ต้องให้คนทำเองนอกแชท (เช่น โทรสายด่วน/คุยกับโรงงาน) ให้ใส่ใน humanAdvice แยกออกมา (ถ้าไม่มีให้ส่ง humanAdvice = null)
+   - ทุกครั้งที่ suggestedCustomerReply เป็นภาษาอังกฤษหรือภาษาต่างประเทศ ต้องแปลเป็นไทยตรงตัวใส่ suggestedCustomerReplyTh ด้วย (ส่ง null หากเป็นภาษาไทยอยู่แล้ว)`
        : params.draftEmailRecipient
-       ? `- การ์ดนี้ไม่ได้ผูกแชท LINE/WhatsApp แต่มีอีเมลลูกค้า (${params.draftEmailRecipient}) หากควรส่งอีเมลตอบกลับหรือติดตามลูกค้า ให้ร่างข้อความอีเมลใน suggestedCustomerReply (ภาษาเดียวกับลูกค้า สุภาพ ชัดเจน — ระบบจะบันทึกเป็น Gmail Drafts เท่านั้นเมื่อคนกดอนุมัติ ไม่ส่งออกอัตโนมัติ!)
+       ? `- การ์ดนี้ไม่ได้ผูกแชท LINE/WhatsApp แต่มีอีเมลลูกค้า (${params.draftEmailRecipient}) หากควรส่งอีเมลตอบกลับหรือติดตามลูกค้า ให้ร่างข้อความอีเมลใน suggestedCustomerReply (ภาษาเดียวกับลูกค้า สุภาพ ชัดเจน — ระบบจะบันทึกเป็น Gmail Drafts เท่านั้นเมื่อคนกดอนุมัติ ไม่ส่งออกอัตโนมัติ!) และหากร่างเป็นภาษาอังกฤษให้แปลไทยตรงตัวใส่ suggestedCustomerReplyTh ด้วย
    - สำหรับคำแนะนำที่ต้องให้คนทำเองเพิ่มเติม (เช่น โทรประสานงาน) ให้ใส่ใน humanAdvice แยกออกมา และเมื่อใส่ humanAdvice แล้วให้ส่ง todoContent = null เพื่อไม่ให้ซ้ำซ้อนกัน`
        : `- การ์ดนี้ไม่ได้ผูกช่องทางแชทลูกค้า (เป็นงานโทรคุย/ประสานงาน/อีเมล) -> AI ทำแทนเองไม่ได้!
      1) ต้องส่ง suggestedCustomerReply = null เสมอ
@@ -91,7 +99,16 @@ export function buildPlanGenerationPrompt(params: PlanPromptBuildParams): {
    }
 8. ปฏิบัติตามทั้ง "กฎที่ทีมสอนและยืนยันแล้ว" และ "สิ่งที่ทีมเคยตัดออก/ปฏิเสธ (ห้ามทำซ้ำ!)" อย่างเคร่งครัด`;
 
-  const incomingBlock = params.isRollingMergeUpdate
+  const incomingBlock = params.userInstruction
+    ? `คำสั่งโดยตรงจากทีมงานสำหรับการ์ดนี้:
+"""
+${params.userInstruction.slice(0, 1500)}
+"""
+กรุณาสร้างแผนงานให้ตรงตามคำสั่งนี้โดยยึดข้อเท็จจริงจากบริบทเต็มของการ์ดด้านบน (Activity, Gmail, WhatsApp, LINE, Quotation) เท่านั้น:
+- ห้ามแต่งราคา ตัวเลข หรือวันส่งมอบที่ไม่มีในคำสั่งหรือในบริบทจริง หากคำสั่งขาดข้อมูลสำคัญให้ระบุไว้ใน humanAdvice แทนการเดา
+- หากคำสั่งระบุข้อเท็จจริงใหม่ที่เพิ่งเกิดขึ้นนอกระบบ (เช่น โทรคุยแล้ว) ให้สรุปลง activitySummary ได้
+- ห้ามส่ง shouldSkipPlan = true เพราะผู้ใช้งานสั่งให้เตรียมแผนโดยตรง`
+    : params.isRollingMergeUpdate
     ? `โหมดผสานแผนต่อเนื่อง (Rolling Merge — มีแผนที่ยังรอ Approve อยู่เดิม: "${params.existingPendingHeadline || ''}"):
 ข้อความทั้งหมดตั้งแต่รอบ Approve ล่าสุด (${params.rollingCount} ข้อความ รวมของเดิมที่ยังไม่ Approve + ข้อความใหม่):
 """
@@ -268,6 +285,10 @@ export function buildVerifiedPlanSteps(params: {
     parsed.suggestedCustomerReply &&
     parsed.suggestedCustomerReply.trim()
   ) {
+    const cleanReply = normalizeMultilineDraftText(parsed.suggestedCustomerReply);
+    const replyTextTh = !isPredominantlyThaiText(cleanReply)
+      ? normalizeMultilineDraftText(parsed.suggestedCustomerReplyTh) || null
+      : null;
     stepsToCreate.push({
       stepOrder: order++,
       actionType: 'SEND_EXTERNAL_REPLY',
@@ -275,7 +296,8 @@ export function buildVerifiedPlanSteps(params: {
       title: 'ร่างข้อความตอบกลับลูกค้า (ส่งเมื่อกด Approve)',
       proposedPayloadJson: {
         channel: params.activeInteractiveChannel ?? 'LINE_GROUP',
-        replyText: parsed.suggestedCustomerReply.trim(),
+        replyText: cleanReply,
+        ...(replyTextTh ? { replyTextTh } : {}),
         language: parsed.suggestedReplyLanguage || 'TH',
       },
       appliedRuleIds,
@@ -286,6 +308,12 @@ export function buildVerifiedPlanSteps(params: {
     parsed.suggestedCustomerReply &&
     parsed.suggestedCustomerReply.trim()
   ) {
+    const cleanReply = normalizeMultilineDraftText(parsed.suggestedCustomerReply, {
+      isEmail: true,
+    });
+    const replyTextTh = !isPredominantlyThaiText(cleanReply)
+      ? normalizeMultilineDraftText(parsed.suggestedCustomerReplyTh, { isEmail: true }) || null
+      : null;
     const cleanLatestSubj = (params.latestGmailSubject || '').trim();
     const draftSubject = cleanLatestSubj
       ? /^re:/i.test(cleanLatestSubj)
@@ -302,7 +330,8 @@ export function buildVerifiedPlanSteps(params: {
         to: params.draftEmailRecipient,
         subject: draftSubject,
         mailboxSlot: 'primary',
-        replyText: parsed.suggestedCustomerReply.trim(),
+        replyText: cleanReply,
+        ...(replyTextTh ? { replyTextTh } : {}),
         language: parsed.suggestedReplyLanguage || 'EN',
       },
       appliedRuleIds,

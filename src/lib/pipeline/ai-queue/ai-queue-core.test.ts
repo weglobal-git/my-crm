@@ -2,8 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildPipelineAiQueueResponse,
+  findSameAccountExternalReplyConflicts,
   type PipelineAiQueueCandidate,
+  type PipelineAiQueueItemDTO,
 } from "./ai-queue-core";
+import {
+  buildDealDecisionOptions,
+  buildUpcomingBangkokCalendarHint,
+  buildWorkingDayDueDatePresets,
+} from "./decision-options";
 import { extractCachedOverviewHeadline } from "@/lib/ai-agent/overview/snapshot-codec";
 
 function makeCandidate(
@@ -61,6 +68,7 @@ test("ai-queue-core: ranks Pending AI Plan & Unreplied Channels ahead of overdue
   assert.equal(res.actionRequiredCount, 3);
   assert.equal(res.criticalCount, 2);
   assert.equal(res.unrepliedChannelCount, 2);
+  assert.equal(res.pendingPlanCount, 1);
 
   assert.deepEqual(
     res.items.map((i) => i.id),
@@ -99,4 +107,197 @@ test("snapshot-codec: extractCachedOverviewHeadline prefers holistic all scope o
   assert.equal(extracted.scope, "all");
   assert.match(extracted.headline || "", /Customer confirmed PO via Gmail/);
   assert.equal(extracted.closingNote, "Reply Gmail with final PI");
+});
+
+test("findSameAccountExternalReplyConflicts blocks accidental duplicate replies on same customer while ignoring General/Internal", () => {
+  const makeReadyItem = (
+    id: string,
+    topic: string,
+    companyId: string,
+    companyName: string,
+    hasExternalReply: boolean
+  ): PipelineAiQueueItemDTO => ({
+    ...buildPipelineAiQueueResponse([
+      makeCandidate({ id, topic, companyId, companyName, hasPendingAiPlan: true }),
+    ]).items[0],
+    pendingPlan: {
+      id: `plan-${id}`,
+      opportunityId: id,
+      threadId: null,
+      triggerSource: "AI_MANAGER_BATCH",
+      sourceMessageIds: [],
+      sourcePreviews: [],
+      humanAdvice: null,
+      summaryHeadline: "Draft reply",
+      status: "PENDING",
+      confidence: 0.9,
+      decidedById: null,
+      decidedByName: null,
+      decidedAt: null,
+      cancelReasonTag: null,
+      createdAt: "2026-12-18T03:00:00.000Z",
+      steps: [
+        {
+          id: `step-${id}`,
+          planId: `plan-${id}`,
+          stepOrder: 1,
+          actionType: hasExternalReply ? "SEND_EXTERNAL_REPLY" : "CREATE_TODO",
+          requiresHumanConfirm: true,
+          title: "Step 1",
+          proposedPayload: hasExternalReply
+            ? { channel: "WHATSAPP_COEX", replyText: "Hi Humphrey" }
+            : { content: "Call buyer" },
+          finalPayload: null,
+          status: "PENDING",
+          feedbackScore: null,
+          appliedRuleIds: [],
+          executedResult: null,
+          errorMessage: null,
+        },
+      ],
+    },
+  });
+
+  const conflicts = findSameAccountExternalReplyConflicts([
+    makeReadyItem("d1", "Order 12/26 (ตู้7)", "comp-h", "Humphrey", true),
+    makeReadyItem("d2", "Order 12/26 (ตู้8)", "comp-h", "Humphrey", true),
+    makeReadyItem("d3", "Task 1", "comp-gen", "General", true),
+    makeReadyItem("d4", "Task 2", "comp-gen", "General", true),
+    makeReadyItem("d5", "Internal Note", "comp-other", "JNV", false),
+    makeReadyItem("d6", "Internal Note 2", "comp-other", "JNV", false),
+  ]);
+
+  assert.equal(conflicts.length, 1);
+  assert.equal(conflicts[0].companyName, "Humphrey");
+  assert.deepEqual(conflicts[0].dealTopics, ["Order 12/26 (ตู้7)", "Order 12/26 (ตู้8)"]);
+});
+
+test("decision-options: skips Sundays, company holidays, and owner leave days for Due Date presets", () => {
+  // Friday 2026-12-18 (Bangkok); Sat 19 is company holiday, Sun 20 is Sunday, Mon 21 is owner leave -> next workday MUST be Tue 2026-12-22!
+  const now = new Date("2026-12-18T04:00:00.000Z");
+  const presets = buildWorkingDayDueDatePresets(
+    now,
+    new Set(["2026-12-19", "2026-12-21"])
+  );
+  assert.equal(presets[0].dateIso, "2026-12-22");
+  assert.equal(presets[1].dateIso, "2026-12-24");
+  assert.equal(presets[2].dateIso, "2026-12-26");
+
+  const calHint = buildUpcomingBangkokCalendarHint(now, ["2026-12-19"]);
+  assert.match(calHint, /จันทร์\/Mon 2026-12-21/);
+  assert.match(calHint, /2026-12-19 \(วันหยุดบริษัท\)/);
+});
+
+test("decision-options: Sales-First ranking prioritizes closing actions (WhatsApp/Gmail/Call) ahead of postponing Due Dates", () => {
+  const now = new Date("2026-12-18T05:00:00.000Z");
+
+  // Case 1: Offline/Thai-phone card (DITP / JNV) -> Update Activity is #1 Recommended (NOT Call overseas / NOT Set Due Date!)
+  const jnvOptions = buildDealDecisionOptions({
+    dealTopic: "ทักทายหลัง Visit (JNV)",
+    cachedClosingNote: "โทรตามคุณฝน 065-9855733",
+    cachedHeadline: null,
+    lastActivityAt: "2026-11-20T05:00:00.000Z",
+    siblingOpenDealCount: 1,
+    whatsapp: null,
+    gmail: null,
+    companyHolidays: [],
+    ownerLeaveDates: [],
+    now,
+  });
+  assert.deepEqual(
+    jnvOptions.map((o) => o.kind),
+    ["LOG_UPDATE", "SET_DUE_DATE"]
+  );
+  assert.equal(jnvOptions[0].recommended, true);
+  assert.equal(jnvOptions[0].label, "Update Activity");
+  assert.match(jnvOptions[0].evidenceHint || "", /065-9855733/);
+
+  // Case 2: Pinned WhatsApp payment deal (Humphrey ตู้7) -> Follow up payment on WhatsApp is #1 Recommended!
+  const waOptions = buildDealDecisionOptions({
+    dealTopic: "Order 12/26 (ตู้7)",
+    cachedClosingNote: "ติดตามผลการชำระเงินมัดจำ 30% จากลูกค้า Humphrey",
+    cachedHeadline: null,
+    lastActivityAt: "2026-12-17T05:00:00.000Z",
+    siblingOpenDealCount: 4,
+    whatsapp: {
+      lastMessageAt: "2026-12-17T08:00:00.000Z",
+      lastCustomerMessageAt: "2026-12-16T08:00:00.000Z",
+      isUnanswered: false,
+      isPinnedToDeal: true,
+    },
+    gmail: null,
+    companyHolidays: [],
+    ownerLeaveDates: [],
+    now,
+  });
+  assert.equal(waOptions[0].kind, "REPLY_WHATSAPP");
+  assert.equal(waOptions[0].recommended, true);
+  assert.equal(waOptions[0].label, "Follow up payment on WhatsApp");
+
+  // Case 3: Unreplied Gmail matching card topic -> Reply via Gmail is #1 Recommended!
+  const vitaminOptions = buildDealDecisionOptions({
+    dealTopic: "#OEM Vitamin E Cream",
+    cachedClosingNote: null,
+    cachedHeadline: "ลูกค้าขอปรับกลิ่นตัวอย่าง Vitamin E Cream",
+    lastActivityAt: "2026-12-15T05:00:00.000Z",
+    siblingOpenDealCount: 2,
+    whatsapp: null,
+    gmail: {
+      latestDateIso: "2026-12-18T02:00:00.000Z",
+      latestSubject: "Re: Vitamin E Cream sample adjustment",
+      isUnanswered: true,
+      customerEmail: "john@nordiccare.dk",
+      threadId: "th-1",
+      mailboxSlot: "primary",
+    },
+    companyHolidays: [],
+    ownerLeaveDates: [],
+    now,
+  });
+  assert.equal(vitaminOptions[0].kind, "REPLY_GMAIL");
+  assert.equal(vitaminOptions[0].recommended, true);
+  assert.match(vitaminOptions[0].evidenceHint || "", /Vitamin E Cream/);
+  assert.equal(vitaminOptions[0].sharedWarning, null);
+
+  // Case 4: Multi-deal account where latest Gmail is about a DIFFERENT product (Banana Cream vs Body Lotion) -> Gmail demoted with sharedWarning!
+  const mismatchOptions = buildDealDecisionOptions({
+    dealTopic: "#OEM Body Lotion&Cream",
+    cachedClosingNote: null,
+    cachedHeadline: "รอเคลียร์ออร์เดอร์ Body Lotion",
+    lastActivityAt: "2026-12-15T05:00:00.000Z",
+    siblingOpenDealCount: 4,
+    whatsapp: null,
+    gmail: {
+      latestDateIso: "2026-12-18T02:00:00.000Z",
+      latestSubject: "Banana Cream PI confirmation",
+      isUnanswered: true,
+      customerEmail: "ahmed@client.com",
+      threadId: "th-2",
+      mailboxSlot: "primary",
+    },
+    companyHolidays: [],
+    ownerLeaveDates: [],
+    now,
+  });
+  assert.notEqual(mismatchOptions[0].kind, "REPLY_GMAIL");
+  const gmOpt = mismatchOptions.find((o) => o.kind === "REPLY_GMAIL");
+  assert.ok(gmOpt);
+  assert.equal(gmOpt.recommended, false);
+  assert.ok(gmOpt.sharedWarning);
+
+  // Case 5: Up-to-date (WATCHING) card has NO pushy Recommended badge
+  const watchingOptions = buildDealDecisionOptions({
+    dealTopic: "Order 11/26",
+    cachedClosingNote: "รอโหลด 24 ธ.ค.",
+    cachedHeadline: null,
+    lastActivityAt: "2026-12-18T01:00:00.000Z",
+    siblingOpenDealCount: 1,
+    whatsapp: null,
+    gmail: null,
+    isWatchingOnly: true,
+    companyHolidays: [],
+    ownerLeaveDates: [],
+    now,
+  });
+  assert.equal(watchingOptions.some((o) => o.recommended), false);
 });

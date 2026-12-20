@@ -32,6 +32,10 @@ import type {
 } from '../types';
 import { loadPlaybookAndFewShot, loadSharedProductBrain } from './product-brain-loader';
 import { parseCachedSnapshot, sanitizeSources } from './snapshot-codec';
+import {
+  isPredominantlyThaiText,
+  normalizeMultilineDraftText,
+} from '../bilingual-draft-core';
 
 export function runOverviewBackgroundJob(task: () => Promise<void> | void) {
   try {
@@ -54,10 +58,12 @@ interface AdvisorAskLlmResponse {
     actionType: AiAdvisorActionType;
     title: string;
     draftText: string;
+    draftTextTh?: string | null;
     channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | 'EMAIL' | null;
     emailTo?: string | null;
     emailCc?: string | null;
     emailSubject?: string | null;
+    emailSubjectTh?: string | null;
     grade?: 'PROGRESS_27H' | 'OUTREACH_27H' | null;
     dueDateIso?: string | null;
     dueDateReason?: string | null;
@@ -88,7 +94,10 @@ const ADVISOR_STATIC_SYSTEM_INSTRUCTION = `คุณคือ "SB Interlab AI Se
 5. รูปแบบคำตอบและการส่งผลลัพธ์:
    - ห้ามเขียนคำถามถามต่อซ้ำลงใน \`replyText\` หากใส่ไว้ใน \`clarifyingQuestions\` แล้ว
    - ใส่ \`unknownProducts\` เฉพาะชื่อสินค้าที่ลูกค้าเอ่ยถึงแต่ไม่พบใน Catalog ตามคำต้นฉบับ (สูงสุด 2 รายการ)
-   - เมื่อร่างข้อความตอบกลับ (\`actionType = SEND_EXTERNAL_REPLY\`): เลือก \`channel\` ให้ตรงช่องทางจริง (\`EMAIL\` พร้อม \`emailTo\` + \`emailSubject\` สำหรับตอบเมล, \`WHATSAPP_COEX\` สำหรับ WhatsApp, หรือ \`LINE_GROUP\` สำหรับร่างคัดลอกไปวางใน LINE) และสำหรับอีเมล (\`EMAIL\`) ต้องจัดย่อหน้าเว้นบรรทัดว่างให้สวยงามเสมอ
+   - เมื่อร่างข้อความตอบกลับ (\`actionType = SEND_EXTERNAL_REPLY\`): เลือก \`channel\` ให้ตรงช่องทางจริง และ **แยกโทนภาษาตามช่องทางอย่างเคร่งครัด**:
+     * **WhatsApp / LINE (\`WHATSAPP_COEX\` / \`LINE_GROUP\`):** ต้องเป็น **ภาษาแชตสั้น เป็นธรรมชาติเหมือนคนพิมพ์คุยกันจริง (2–3 ประโยค 1 ย่อหน้าสั้นๆ)** โดยดูสไตล์การคุยจริงของทีมในประวัติแชตเก่าเป็นหลัก **ห้าม**เขียนแบบอีเมลเด็ดขาด (ห้ามขึ้นต้นด้วย \`Dear Mr./Ms.\`, \`Good day!\`, \`I hope this finds you well\` และห้ามลงท้ายด้วย \`Best regards,\` หรือ \`Export Team\`) ใช้ภาษาแชตที่เป็นกันเอง เช่น \`Hi Humphrey, just checking in on...\` หรือภาษาไทยสุภาพแบบแชตจริง
+     * **Gmail (\`EMAIL\`):** ใส่ \`emailTo\` + \`emailSubject\` จัดย่อหน้าเว้นบรรทัดว่างให้อ่านง่าย ใช้โทน B2B ที่เป็นธรรมชาติเหมือนคนเขียนจริง (ใช้ contractions ได้ เช่น \`I'm\`, \`we're\`, ห้ามใช้ em dash \`—\`, ห้ามใช้สำนวน AI แข็งๆ และห้ามลงชื่อกลางๆ ว่า \`Export Team\`)
+     * **คำแปลไทยตรงตัว (\`draftTextTh\` / \`emailSubjectTh\`):** ทุกครั้งที่ \`draftText\` เป็นภาษาอังกฤษหรือภาษาต่างประเทศ **ต้องใส่คำแปลภาษาไทยแบบตรงตัว 100% ลงใน \`draftTextTh\`** โดยเว้นบรรทัดและแบ่งย่อหน้าให้ตรงกับ \`draftText\` ทุกย่อหน้า (ใช้การขึ้นบรรทัดจริง ห้ามพิมพ์ \`\\n\`) และแปลหัวข้อเมลใส่ \`emailSubjectTh\` เมื่อเป็น Gmail — ห้ามใส่คำเกริ่นอย่าง "ระบบได้ร่างข้อความให้แล้ว" เด็ดขาด (ถ้า \`draftText\` เป็นภาษาไทยอยู่แล้วไม่ต้องใส่)
    - เมื่อตรวจสอบข้อมูลครบถ้วนแล้ว ให้เรียกเครื่องมือ \`submit_advisor_response\` เป็นขั้นตอนสุดท้ายเสมอ`;
 
 export async function askDealAiAdvisorForActor(
@@ -243,22 +252,39 @@ export async function askDealAiAdvisorForActor(
 
       const normalizedDraftText =
         inferredChannel === 'EMAIL'
-          ? formatEmailDraftParagraphs(parsed.draftAction.draftText)
-          : parsed.draftAction.draftText.trim();
+          ? formatEmailDraftParagraphs(
+              normalizeMultilineDraftText(parsed.draftAction.draftText, { isEmail: true })
+            )
+          : normalizeMultilineDraftText(parsed.draftAction.draftText);
+      const draftAlreadyThai = isPredominantlyThaiText(normalizedDraftText);
+      const rawDraftTh =
+        normalizeMultilineDraftText(parsed.draftAction.draftTextTh, {
+          isEmail: inferredChannel === 'EMAIL',
+        }) || null;
+      const normalizedSubject =
+        inferredChannel === 'EMAIL'
+          ? parsed.draftAction.emailSubject?.trim() || `Re: ${ctx.deal.topic}`
+          : null;
+      const normalizedSubjectTh =
+        inferredChannel === 'EMAIL' &&
+        normalizedSubject &&
+        !isPredominantlyThaiText(normalizedSubject)
+          ? parsed.draftAction.emailSubjectTh?.trim() || null
+          : null;
 
       draftAction = {
         actionType: type,
         title: parsed.draftAction.title?.trim() || type,
         draftText: normalizedDraftText,
+        draftTextTh:
+          type === 'SEND_EXTERNAL_REPLY' && !draftAlreadyThai ? rawDraftTh : null,
         channel: inferredChannel,
         emailTo:
           inferredChannel === 'EMAIL'
             ? parsed.draftAction.emailTo?.trim() || fallbackEmail
             : null,
-        emailSubject:
-          inferredChannel === 'EMAIL'
-            ? parsed.draftAction.emailSubject?.trim() || `Re: ${ctx.deal.topic}`
-            : null,
+        emailSubject: normalizedSubject,
+        emailSubjectTh: normalizedSubjectTh,
         emailMailboxSlot: inferredChannel === 'EMAIL' ? 'primary' : null,
         grade:
           parsed.draftAction.grade === 'OUTREACH_27H' ? 'OUTREACH_27H' : 'PROGRESS_27H',

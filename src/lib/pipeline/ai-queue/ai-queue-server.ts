@@ -4,22 +4,30 @@ import prisma from "@/lib/prisma";
 import { buildOpportunityAccessWhere } from "@/lib/access/pipeline-policy";
 import type { PipelineActor } from "@/lib/pipeline-security";
 import { fetchPipelineBoardGmailAlertCompanyIds } from "@/lib/gmail/account-gmail";
+import { fetchRecentGmailSignalsByCompanyIds } from "@/lib/gmail/account-gmail-signals";
 import { formatDateToDateKey } from "@/lib/business-days";
 import { extractCachedOverviewHeadline } from "@/lib/ai-agent/overview/snapshot-codec";
+import { serializePlan } from "@/lib/ai-agent/plan-serialization";
+import { getCompanyHolidaysAction, getUserLeavesAction } from "@/lib/actions/holiday";
 import {
   buildPipelineAiQueueResponse,
   type PipelineAiQueueCandidate,
   type PipelineAiQueueResponseDTO,
 } from "./ai-queue-core";
+import {
+  buildDealDecisionOptions,
+  type ChannelRecencySignal,
+} from "./decision-options";
 
 /**
- * 0-Token RBAC-Scoped Pipeline AI Action Queue:
- * Queries only OPEN deals visible to `actor` with `aiEnabled = true` OR `hasPendingAiPlan = true`,
- * combines deterministic DB signals (overdue, channel alerts, SLA, pending AI plan) with cached
- * DealIntelligenceState summaries (never invokes Gemini on open).
+ * 0-Token RBAC-Scoped Pipeline AI Manager Queue:
+ * - Default (`includeDetail = false`): fast lean payload for the top-bar badge trigger.
+ * - Detail (`includeDetail = true`, on Drawer open): attaches active PENDING Action Plans
+ *   for inline 1-click triage plus holiday/leave flags (respecting company_day_offs & user_leaves).
  */
 export async function getPipelineAiQueueForActor(
-  actor: PipelineActor
+  actor: PipelineActor,
+  options?: { includeDetail?: boolean }
 ): Promise<PipelineAiQueueResponseDTO> {
   const accessWhere = buildOpportunityAccessWhere(actor);
   const now = new Date();
@@ -50,7 +58,18 @@ export async function getPipelineAiQueueForActor(
       updatedAt: true,
       ownerId: true,
       company: {
-        select: { id: true, name: true, displayName: true },
+        select: {
+          id: true,
+          name: true,
+          displayName: true,
+          phone: true,
+          email: true,
+          contacts: {
+            where: { isActive: true },
+            take: 1,
+            select: { phone: true, email: true },
+          },
+        },
       },
       stage: {
         select: { name: true },
@@ -71,9 +90,17 @@ export async function getPipelineAiQueueForActor(
         },
         select: {
           platform: true,
+          pinnedOpportunityId: true,
+          lastMessageAt: true,
           lastCustomerMessageAt: true,
           lastStaffMessageAt: true,
         },
+      },
+      activityLogs: {
+        where: { parentId: null, type: "COMMENT" },
+        orderBy: { createdAt: "desc" },
+        take: 1,
+        select: { createdAt: true },
       },
     },
   });
@@ -82,7 +109,6 @@ export async function getPipelineAiQueueForActor(
     new Set(deals.map((d) => d.company?.id).filter((id): id is string => Boolean(id)))
   );
 
-  // Also check company-level active WA/LINE threads + 2-minute cached Gmail unread detector in parallel
   const [companyThreads, gmailAlertCompanyIds] = await Promise.all([
     companyIds.length > 0
       ? prisma.channelThread.findMany({
@@ -94,6 +120,8 @@ export async function getPipelineAiQueueForActor(
           select: {
             companyId: true,
             platform: true,
+            pinnedOpportunityId: true,
+            lastMessageAt: true,
             lastCustomerMessageAt: true,
             lastStaffMessageAt: true,
           },
@@ -109,6 +137,8 @@ export async function getPipelineAiQueueForActor(
     string,
     Array<{
       platform: string;
+      pinnedOpportunityId: string | null;
+      lastMessageAt: Date | null;
       lastCustomerMessageAt: Date | null;
       lastStaffMessageAt: Date | null;
     }>
@@ -142,7 +172,6 @@ export async function getPipelineAiQueueForActor(
     }
 
     const unansweredGmail = Boolean(d.company?.id && gmailAlertSet.has(d.company.id));
-
     const dueKey = d.dueDate ? formatDateToDateKey(d.dueDate) : null;
     const isDueToday = dueKey !== null && dueKey === todayKey;
     const isOverdueDueDate = dueKey !== null && dueKey < todayKey;
@@ -154,7 +183,6 @@ export async function getPipelineAiQueueForActor(
       d.aiIntelligence?.commercialSnapshotJson,
       d.aiIntelligence?.summaryText
     );
-
     const riskLevel =
       d.aiRiskLevel === "CRITICAL" || d.aiRiskLevel === "WARNING" ? d.aiRiskLevel : null;
 
@@ -184,9 +212,166 @@ export async function getPipelineAiQueueForActor(
       cachedClosingNote: cachedMeta.closingNote,
       cachedOverviewAt: cachedMeta.generatedAt,
       cachedOverviewScope: cachedMeta.scope,
+      lastActivityAt: d.activityLogs[0]?.createdAt
+        ? d.activityLogs[0].createdAt.toISOString()
+        : null,
       updatedAt: d.updatedAt.toISOString(),
     };
   });
 
-  return buildPipelineAiQueueResponse(candidates, now);
+  const baseResponse = buildPipelineAiQueueResponse(candidates, now);
+  if (!options?.includeDetail) {
+    return baseResponse;
+  }
+
+  const pendingDealIds = baseResponse.items
+    .filter((i) => i.hasPendingAiPlan)
+    .map((i) => i.id);
+
+  const [pendingPlanRows, companyHolidays, userLeaves, gmailSignalsByCompany, siblingDealGroups] =
+    await Promise.all([
+      pendingDealIds.length > 0
+        ? prisma.agentActionPlan.findMany({
+            where: {
+              opportunityId: { in: pendingDealIds },
+              status: "PENDING",
+            },
+            orderBy: { createdAt: "desc" },
+            include: {
+              decidedBy: { select: { name: true } },
+              steps: { orderBy: { stepOrder: "asc" } },
+            },
+          })
+        : Promise.resolve([]),
+      getCompanyHolidaysAction().catch(() => [] as string[]),
+      getUserLeavesAction().catch(() => []),
+      companyIds.length > 0
+        ? fetchRecentGmailSignalsByCompanyIds(companyIds).catch(() => new Map())
+        : Promise.resolve(new Map()),
+      companyIds.length > 0
+        ? prisma.opportunity.groupBy({
+            by: ["companyId"],
+            where: { status: "OPEN", companyId: { in: companyIds } },
+            _count: { _all: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+  const pendingPlanByDealId = new Map<string, ReturnType<typeof serializePlan>>();
+  for (const row of pendingPlanRows) {
+    if (!pendingPlanByDealId.has(row.opportunityId)) {
+      pendingPlanByDealId.set(row.opportunityId, serializePlan(row));
+    }
+  }
+
+  const siblingCountByCompany = new Map<string, number>();
+  for (const grp of siblingDealGroups) {
+    if (grp.companyId) siblingCountByCompany.set(grp.companyId, grp._count._all);
+  }
+
+  const dealById = new Map(deals.map((d) => [d.id, d]));
+  const leaveDatesByUserId = new Map<string, string[]>();
+  const onLeaveTodayUserIds = new Set<string>();
+  for (const leave of userLeaves) {
+    const list = leaveDatesByUserId.get(leave.userId) ?? [];
+    list.push(leave.dateStr);
+    leaveDatesByUserId.set(leave.userId, list);
+    if (leave.dateStr === todayKey) onLeaveTodayUserIds.add(leave.userId);
+  }
+
+  const enrichedItems = baseResponse.items.map((item) => {
+    const dealRow = dealById.get(item.id);
+    const allThreads = [
+      ...(dealRow?.pinnedChannelThreads ?? []),
+      ...(item.companyId ? companyThreadsByCompany.get(item.companyId) ?? [] : []),
+    ];
+
+    // Pick freshest WhatsApp thread (preferring pinned thread on this deal)
+    const waThreads = allThreads
+      .filter((t) => t.platform === "WHATSAPP_COEX" && (t.lastMessageAt || t.lastCustomerMessageAt))
+      .sort((a, b) => {
+        const aPinned = a.pinnedOpportunityId === item.id ? 1 : 0;
+        const bPinned = b.pinnedOpportunityId === item.id ? 1 : 0;
+        if (bPinned !== aPinned) return bPinned - aPinned;
+        const aMs = (a.lastMessageAt || a.lastCustomerMessageAt)?.getTime() ?? 0;
+        const bMs = (b.lastMessageAt || b.lastCustomerMessageAt)?.getTime() ?? 0;
+        return bMs - aMs;
+      });
+    const bestWa = waThreads[0];
+    const whatsappSignal: ChannelRecencySignal | null = bestWa
+      ? {
+          lastMessageAt: (bestWa.lastMessageAt || bestWa.lastCustomerMessageAt)?.toISOString() ?? null,
+          lastCustomerMessageAt: bestWa.lastCustomerMessageAt?.toISOString() ?? null,
+          isUnanswered: Boolean(
+            bestWa.lastCustomerMessageAt &&
+              bestWa.lastCustomerMessageAt.getTime() >
+                (bestWa.lastStaffMessageAt?.getTime() ?? 0)
+          ),
+          isPinnedToDeal: bestWa.pinnedOpportunityId === item.id,
+        }
+      : null;
+
+    const ownerLeaveDates = leaveDatesByUserId.get(item.ownerId) ?? [];
+    const liveGmailSignal = item.companyId
+      ? gmailSignalsByCompany.get(item.companyId) ?? null
+      : null;
+
+    // Fallback: if this card's cached AI snapshot already recorded real Gmail overview data, honor it
+    const snapObj = dealRow?.aiIntelligence?.commercialSnapshotJson as
+      | { scopedOverviews?: { gmail?: { generatedAt?: string; highlightedPhrase?: string } } }
+      | null
+      | undefined;
+    const cachedGmailMeta = snapObj?.scopedOverviews?.gmail;
+    const fallbackCustomerEmail =
+      dealRow?.company?.email || dealRow?.company?.contacts?.[0]?.email || null;
+    const gmailSignal =
+      liveGmailSignal ??
+      (cachedGmailMeta?.generatedAt && fallbackCustomerEmail
+        ? {
+            latestDateIso: cachedGmailMeta.generatedAt,
+            latestSubject: item.topic,
+            isUnanswered: false,
+            customerEmail: fallbackCustomerEmail,
+            threadId: null,
+            mailboxSlot: "primary" as const,
+          }
+        : null);
+
+    const siblingOpenDealCount = item.companyId
+      ? siblingCountByCompany.get(item.companyId) ?? 1
+      : 1;
+    const companyPhone =
+      dealRow?.company?.phone || dealRow?.company?.contacts?.[0]?.phone || null;
+
+    const decisionOptions = buildDealDecisionOptions({
+      dealTopic: item.topic,
+      cachedClosingNote: item.cachedClosingNote,
+      cachedHeadline: item.cachedHeadline,
+      lastActivityAt: item.lastActivityAt ?? null,
+      siblingOpenDealCount,
+      whatsapp: whatsappSignal,
+      gmail: gmailSignal,
+      companyPhone,
+      isWatchingOnly: item.urgency === "WATCHING",
+      companyHolidays,
+      ownerLeaveDates,
+      now,
+    });
+
+    return {
+      ...item,
+      pendingPlan: pendingPlanByDealId.get(item.id) ?? null,
+      ownerOnLeaveToday: onLeaveTodayUserIds.has(item.ownerId),
+      ownerLeaveDates,
+      decisionOptions,
+    };
+  });
+
+  return {
+    ...baseResponse,
+    isCompanyHolidayToday: companyHolidays.includes(todayKey),
+    viewerOnLeaveToday: onLeaveTodayUserIds.has(actor.id),
+    companyHolidays,
+    items: enrichedItems,
+  };
 }

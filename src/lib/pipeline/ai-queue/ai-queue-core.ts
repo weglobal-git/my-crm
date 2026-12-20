@@ -1,4 +1,5 @@
-import type { AiOverviewScope } from "@/lib/ai-agent/types";
+import type { AgentActionPlanDTO, AiOverviewScope } from "@/lib/ai-agent/types";
+import type { AiDecisionOptionDTO } from "./decision-options";
 
 export type AiQueueUrgency = "CRITICAL" | "ACTION_NEEDED" | "WATCHING";
 
@@ -45,6 +46,7 @@ export interface PipelineAiQueueCandidate {
   cachedClosingNote: string | null;
   cachedOverviewAt: string | null;
   cachedOverviewScope: AiOverviewScope | null;
+  lastActivityAt?: string | null;
   updatedAt: string;
 }
 
@@ -72,7 +74,13 @@ export interface PipelineAiQueueItemDTO {
   cachedClosingNote: string | null;
   cachedOverviewAt: string | null;
   cachedOverviewScope: AiOverviewScope | null;
+  lastActivityAt?: string | null;
   updatedAt: string;
+  /** Loaded on-demand when AI Manager drawer opens (?detail=1) */
+  pendingPlan?: AgentActionPlanDTO | null;
+  ownerOnLeaveToday?: boolean;
+  ownerLeaveDates?: string[];
+  decisionOptions?: AiDecisionOptionDTO[];
 }
 
 export interface PipelineAiQueueResponseDTO {
@@ -81,6 +89,10 @@ export interface PipelineAiQueueResponseDTO {
   actionRequiredCount: number;
   criticalCount: number;
   unrepliedChannelCount: number;
+  pendingPlanCount: number;
+  isCompanyHolidayToday?: boolean;
+  viewerOnLeaveToday?: boolean;
+  companyHolidays?: string[];
   items: PipelineAiQueueItemDTO[];
 }
 
@@ -167,7 +179,6 @@ export function scorePipelineAiQueueCandidate(
     });
   }
 
-  // Deterministic tie-breaker for higher-value deals (capped at +15 so urgency always wins)
   if (c.value > 0) {
     score += Math.min(15, Math.floor(Math.log10(c.value + 1) * 2));
   }
@@ -211,6 +222,7 @@ export function scorePipelineAiQueueCandidate(
     cachedClosingNote: c.cachedClosingNote,
     cachedOverviewAt: c.cachedOverviewAt,
     cachedOverviewScope: c.cachedOverviewScope,
+    lastActivityAt: c.lastActivityAt ?? null,
     updatedAt: c.updatedAt,
   };
 }
@@ -229,10 +241,12 @@ export function buildPipelineAiQueueResponse(
   let actionRequiredCount = 0;
   let criticalCount = 0;
   let unrepliedChannelCount = 0;
+  let pendingPlanCount = 0;
 
   for (const item of items) {
     if (item.urgency !== "WATCHING") actionRequiredCount += 1;
     if (item.urgency === "CRITICAL") criticalCount += 1;
+    if (item.hasPendingAiPlan) pendingPlanCount += 1;
     if (
       item.reasons.some(
         (r) =>
@@ -251,6 +265,40 @@ export function buildPipelineAiQueueResponse(
     actionRequiredCount,
     criticalCount,
     unrepliedChannelCount,
+    pendingPlanCount,
     items,
   };
+}
+
+const INTERNAL_PLACEHOLDER_ACCOUNTS = new Set(["general", "internal"]);
+
+/**
+ * Guards batch approval against accidentally sending duplicate external customer messages
+ * when 2+ ready plans belong to the same customer Account (e.g., Humphrey ตู้7 & ตู้8).
+ */
+export function findSameAccountExternalReplyConflicts(
+  items: ReadonlyArray<PipelineAiQueueItemDTO>
+): Array<{ companyId: string; companyName: string; dealTopics: string[] }> {
+  const byCompany = new Map<string, { companyName: string; dealTopics: string[] }>();
+  for (const item of items) {
+    if (!item.companyId || !item.companyName || !item.pendingPlan) continue;
+    if (INTERNAL_PLACEHOLDER_ACCOUNTS.has(item.companyName.trim().toLowerCase())) continue;
+    const hasPendingExternal = item.pendingPlan.steps.some(
+      (s) => s.status === "PENDING" && s.actionType === "SEND_EXTERNAL_REPLY"
+    );
+    if (!hasPendingExternal) continue;
+    const entry = byCompany.get(item.companyId) ?? {
+      companyName: item.companyName,
+      dealTopics: [],
+    };
+    entry.dealTopics.push(item.topic);
+    byCompany.set(item.companyId, entry);
+  }
+  return Array.from(byCompany.entries())
+    .filter(([, entry]) => entry.dealTopics.length >= 2)
+    .map(([companyId, entry]) => ({
+      companyId,
+      companyName: entry.companyName,
+      dealTopics: entry.dealTopics,
+    }));
 }

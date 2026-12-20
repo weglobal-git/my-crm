@@ -238,6 +238,12 @@ export const AI_ACTION_PLAN_SCHEMA = {
       nullable: true,
       description: 'ร่างข้อความตอบกลับลูกค้า (ภาษาเดียวกับลูกค้า สุภาพ มืออาชีพ ไม่แต่งราคาเอง — จะรอคนกด Confirm เสมอ)',
     },
+    suggestedCustomerReplyTh: {
+      type: 'string',
+      nullable: true,
+      description:
+        'คำแปลภาษาไทยแบบตรงตัวของ suggestedCustomerReply สำหรับให้ทีมขายตรวจความหมายก่อนส่ง (ใส่เสมอเมื่อข้อความตอบกลับเป็นภาษาอังกฤษ/ต่างประเทศ ส่ง null หากเป็นภาษาไทยอยู่แล้ว)',
+    },
     suggestedReplyLanguage: {
       type: 'string',
       enum: ['TH', 'EN', 'MIXED'],
@@ -291,6 +297,7 @@ export interface GeneratedPlanLlmResponse {
   moveToStageReason?: string | null;
   draftQuotationOrderText?: string | null;
   suggestedCustomerReply?: string | null;
+  suggestedCustomerReplyTh?: string | null;
   suggestedReplyLanguage?: 'TH' | 'EN' | 'MIXED' | null;
   humanAdvice?: {
     recommendedAction: string;

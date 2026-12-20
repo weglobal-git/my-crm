@@ -381,7 +381,8 @@ export async function GET(
       case "ai-queue": {
         const actor = await requirePipelineActor();
         await requireAnyMenuPermission(actor.id, actor.role, ["pipeline.activity"]);
-        const queue = await getPipelineAiQueueForActor(actor);
+        const includeDetail = sp.get("detail") === "1";
+        const queue = await getPipelineAiQueueForActor(actor, { includeDetail });
         return NextResponse.json(queue, { headers: NO_STORE_HEADERS });
       }
 

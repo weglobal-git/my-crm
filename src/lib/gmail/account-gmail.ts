@@ -795,6 +795,26 @@ export async function sendAccountGmailMessage(params: {
   };
 }
 
+export async function getConnectedGmailClientEntries(): Promise<
+  Array<{
+    slot: GmailMailboxSlot;
+    emailAddress: string;
+    gmail: ReturnType<typeof createCachedSlotGmailClient>;
+  }>
+> {
+  const allSlots = await loadAllMailboxConfigs();
+  return allSlots
+    .filter(
+      (entry): entry is { slot: GmailMailboxSlot; cfg: StoredGmailMailboxConfig } =>
+        Boolean(entry.cfg?.refreshToken && entry.cfg?.emailAddress)
+    )
+    .map(({ slot, cfg }) => ({
+      slot,
+      emailAddress: cfg.emailAddress.trim().toLowerCase(),
+      gmail: createCachedSlotGmailClient(slot, cfg.refreshToken),
+    }));
+}
+
 /**
  * Lightweight 2-minute-cached check for unanswered inbound Gmail threads across
  * connected shared mailboxes. Returns the list of Pipeline `companyId`s whose

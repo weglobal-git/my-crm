@@ -147,6 +147,8 @@ export interface DraftQuotationStepPayload {
 export interface SendExternalReplyStepPayload {
   channel: 'WHATSAPP_COEX' | 'LINE_GROUP' | 'LINE_1TO1_STAFF';
   replyText: string;
+  replyTextTh?: string | null;
+  subjectTh?: string | null;
   language?: 'TH' | 'EN' | 'MIXED';
 }
 
@@ -417,10 +419,12 @@ export interface AiAdvisorDraftAction {
   actionType: AiAdvisorActionType;
   title: string;
   draftText: string;
+  draftTextTh?: string | null;
   channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | 'EMAIL' | null;
   emailTo?: string | null;
   emailCc?: string | null;
   emailSubject?: string | null;
+  emailSubjectTh?: string | null;
   emailMailboxSlot?: 'primary' | 'secondary' | null;
   emailThreadId?: string | null;
   emailInReplyTo?: string | null;

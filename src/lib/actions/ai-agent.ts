@@ -33,6 +33,11 @@ import {
   markDealAiHandledForActor,
   resolveDealUnknownProductForActor,
 } from '@/lib/ai-agent/overview';
+import {
+  syncBilingualExternalDraftWithGemini,
+  type SyncBilingualDraftInput,
+} from '@/lib/ai-agent/bilingual-draft-service';
+import type { BilingualSyncResult } from '@/lib/ai-agent/bilingual-draft-core';
 import type {
   AgentActionPlanDTO,
   AgentLearningRuleDTO,
@@ -487,6 +492,106 @@ export async function undoAiAutoActivityLog(
     return {
       success: false,
       error: err instanceof Error ? err.message : 'Failed to undo AI auto-logged activity',
+    };
+  }
+}
+
+export interface BatchAiPlanItemResult {
+  dealId: string;
+  success: boolean;
+  plan?: AgentActionPlanDTO;
+  error?: string;
+}
+
+/**
+ * Prepares isolated, full-context AI Action Plans for multiple deals from the AI Manager drawer.
+ * Runs 1 card = 1 full context (never mixes cards in one prompt) with bounded concurrency (2)
+ * and always returns PENDING plans for human review before any execution.
+ */
+export async function prepareBatchDealAiPlans(
+  requests: Array<{ dealId: string; instruction: string }>
+): Promise<{
+  success: boolean;
+  results: BatchAiPlanItemResult[];
+  error?: string;
+}> {
+  const cleanRequests = requests
+    .map((r) => ({ dealId: (r.dealId || '').trim(), instruction: (r.instruction || '').trim() }))
+    .filter((r) => r.dealId && r.instruction)
+    .slice(0, 6);
+
+  if (cleanRequests.length === 0) {
+    return { success: false, results: [], error: 'Add at least one instruction first.' };
+  }
+
+  try {
+    const context = await resolveAccessContext();
+    const results: BatchAiPlanItemResult[] = new Array(cleanRequests.length);
+    let cursor = 0;
+
+    const runWorker = async () => {
+      while (cursor < cleanRequests.length) {
+        const idx = cursor++;
+        const item = cleanRequests[idx];
+        try {
+          const { actor } = await requireOpportunityAccess(item.dealId, {
+            context,
+            capability: 'deal:decide_ai_plan',
+          });
+          await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+          const res = await generateDealAiActionPlanForActor(actor, item.dealId, {
+            userInstruction: item.instruction,
+            triggerSource: 'AI_MANAGER_BATCH',
+          });
+          results[idx] = {
+            dealId: item.dealId,
+            success: res.success,
+            plan: res.plan,
+            error: res.error,
+          };
+        } catch (err) {
+          results[idx] = {
+            dealId: item.dealId,
+            success: false,
+            error: err instanceof Error ? err.message : 'Failed to prepare plan',
+          };
+        }
+      }
+    };
+
+    const workerCount = Math.min(2, cleanRequests.length);
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    return {
+      success: results.some((r) => r.success),
+      results,
+    };
+  } catch (err) {
+    return {
+      success: false,
+      results: [],
+      error: err instanceof Error ? err.message : 'Failed to prepare batch plans',
+    };
+  }
+}
+
+export async function syncBilingualExternalDraft(
+  input: SyncBilingualDraftInput & { dealId: string }
+): Promise<{ success: boolean; data?: BilingualSyncResult; error?: string }> {
+  try {
+    const context = await resolveAccessContext();
+    const { actor, opportunity } = await requireOpportunityAccess(input.dealId, {
+      context,
+      capability: 'deal:view',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    return await syncBilingualExternalDraftWithGemini({
+      ...input,
+      dealTopic: input.dealTopic ?? opportunity.topic,
+    });
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to translate draft',
     };
   }
 }

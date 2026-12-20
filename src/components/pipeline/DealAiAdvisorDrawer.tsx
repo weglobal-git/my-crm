@@ -23,6 +23,7 @@ import { expandThaiCosmeticSearchText } from '@/lib/ai-agent/product-brain-polic
 import { FlatSelect } from '@/components/ui/FormControls';
 import { GeminiIcon } from '@/components/ui/GeminiIcon';
 import { DrawerChatDock } from '@/components/ui/DrawerChatDock';
+import { BilingualDraftEditor } from '@/components/pipeline/BilingualDraftEditor';
 import {
   AiModeDraftActionCard,
   AiModeFormattedText,
@@ -56,10 +57,13 @@ export interface AiAdvisorTurn {
   suggestedNextCommand?: AdvisorSlashCommandName | null;
   draftAction?: AiAdvisorDraftAction | null;
   editedDraftText?: string;
+  editedDraftTextTh?: string | null;
   editedEmailTo?: string;
   editedEmailCc?: string;
   editedEmailSubject?: string;
+  editedEmailSubjectTh?: string | null;
   editedEmailMailboxSlot?: 'primary' | 'secondary';
+  isThaiDirty?: boolean;
   actionStatus?: 'IDLE' | 'EXECUTING' | 'DONE' | 'DISMISSED';
   actionNote?: string | null;
   unknownProducts?: AiOverviewUnknownProduct[];
@@ -652,6 +656,59 @@ export function DealAiAdvisorDrawer({
                           t.id === turn.id ? { ...t, editedDraftText: val } : t
                         )
                       )
+                    }
+                    approveDisabled={Boolean(turn.isThaiDirty)}
+                    customEditor={
+                      turn.draftAction.actionType === 'SEND_EXTERNAL_REPLY' ? (
+                        <BilingualDraftEditor
+                          dealId={dealId}
+                          dealTopic={dealTopic}
+                          channel={
+                            isEmailDraft
+                              ? 'EMAIL'
+                              : turn.draftAction.channel === 'WHATSAPP_COEX'
+                                ? 'WHATSAPP_COEX'
+                                : 'LINE_GROUP'
+                          }
+                          draftText={turn.editedDraftText ?? turn.draftAction.draftText}
+                          onChangeDraftText={(val) =>
+                            setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, editedDraftText: val } : t)))
+                          }
+                          draftTextTh={
+                            turn.editedDraftTextTh !== undefined
+                              ? turn.editedDraftTextTh
+                              : turn.draftAction.draftTextTh ?? null
+                          }
+                          onChangeDraftTextTh={(val) =>
+                            setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, editedDraftTextTh: val } : t)))
+                          }
+                          emailSubject={isEmailDraft ? turn.editedEmailSubject ?? turn.draftAction.emailSubject ?? '' : null}
+                          onChangeEmailSubject={
+                            isEmailDraft
+                              ? (val) =>
+                                  setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, editedEmailSubject: val } : t)))
+                              : undefined
+                          }
+                          emailSubjectTh={
+                            isEmailDraft
+                              ? turn.editedEmailSubjectTh !== undefined
+                                ? turn.editedEmailSubjectTh
+                                : turn.draftAction.emailSubjectTh ?? null
+                              : null
+                          }
+                          onChangeEmailSubjectTh={
+                            isEmailDraft
+                              ? (val) =>
+                                  setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, editedEmailSubjectTh: val } : t)))
+                              : undefined
+                          }
+                          rows={isEmailDraft ? 7 : 5}
+                          disabled={turn.actionStatus === 'DONE' || !canDecide || turn.actionStatus === 'EXECUTING'}
+                          onSyncDirtyChange={(dirty) =>
+                            setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, isThaiDirty: dirty } : t)))
+                          }
+                        />
+                      ) : undefined
                     }
                     emailConfig={
                       isEmailDraft

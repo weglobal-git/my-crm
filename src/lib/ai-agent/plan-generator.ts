@@ -34,6 +34,8 @@ import {
 } from './automation/automation-policy';
 import { getAiAutomationPolicy } from './automation/automation-config-server';
 import { autoExecuteTier1ActivityLog } from './automation/tier1-auto-executor';
+import { getCompanyHolidaysAction } from '@/lib/actions/holiday';
+import { buildUpcomingBangkokCalendarHint } from '@/lib/pipeline/ai-queue/decision-options';
 
 aiGateway.registerAdapter('GOOGLE_GEMINI', new GoogleGeminiAdapter());
 
@@ -47,6 +49,7 @@ export async function generateDealAiActionPlanForActor(
   dealId: string,
   options?: {
     pastedChatText?: string;
+    userInstruction?: string;
     triggerSource?: string;
     threadId?: string | null;
     sourceMessageIds?: string[];
@@ -63,13 +66,14 @@ export async function generateDealAiActionPlanForActor(
     return { success: false, error: 'ยังไม่ได้ตั้งค่า GOOGLE_GEMINI_API_KEY ในระบบ' };
   }
 
-  const [ctx, stages, automationPolicy] = await Promise.all([
+  const [ctx, stages, automationPolicy, companyHolidays] = await Promise.all([
     buildDealIntelligenceContext(dealId, { gmailTimeoutMs: 3500, gmailBodyLimit: 600 }),
     prisma.pipelineStage.findMany({
       orderBy: { order: 'asc' },
       select: { id: true, name: true, order: true },
     }),
     getAiAutomationPolicy(),
+    getCompanyHolidaysAction().catch(() => [] as string[]),
   ]);
 
   if (!ctx) {
@@ -83,7 +87,10 @@ export async function generateDealAiActionPlanForActor(
     .reverse();
 
   const newChatInput = (options?.pastedChatText || '').trim();
-  const hasNewEventInput = Boolean(newChatInput || pendingExtMessages.length > 0);
+  const userInstruction = (options?.userInstruction || '').trim();
+  const hasNewEventInput = Boolean(
+    newChatInput || userInstruction || pendingExtMessages.length > 0
+  );
   const activeInteractiveChannel =
     options?.channelHint === 'LINE_GROUP' || options?.channelHint === 'WHATSAPP_COEX'
       ? options.channelHint
@@ -91,9 +98,13 @@ export async function generateDealAiActionPlanForActor(
           (ch) => ch.platform === 'LINE_GROUP' || ch.platform === 'WHATSAPP_COEX'
         )?.platform ?? null;
   const allowExternalReplyStep = Boolean(activeInteractiveChannel);
-  const draftEmailRecipient = !allowExternalReplyStep
-    ? resolvePrimaryCustomerEmailForDraft(deal.company)
-    : null;
+  const hasRealGmailOrEmailRequest =
+    (ctx.recentGmailThreads?.length ?? 0) > 0 ||
+    /(?:email|gmail|เมล|อีเมล)/i.test(userInstruction);
+  const draftEmailRecipient =
+    !allowExternalReplyStep && hasRealGmailOrEmailRequest
+      ? resolvePrimaryCustomerEmailForDraft(deal.company)
+      : null;
   const latestGmailSubject = ctx.recentGmailThreads?.[0]?.subject ?? null;
 
   const scopeKeys: string[] = ['GLOBAL'];
@@ -187,28 +198,10 @@ export async function generateDealAiActionPlanForActor(
   >();
 
   for (const row of priorUnapprovedRows) {
-    mergedById.set(row.id, {
-      id: row.id,
-      threadId: row.threadId,
-      platform: row.thread.platform as AiChannelPlatform,
-      senderType: row.senderType,
-      senderDisplayName: row.senderDisplayName,
-      textContent: row.textContent,
-      transcriptOrOcr: row.transcriptOrOcr,
-      occurredAt: row.occurredAt,
-    });
+    mergedById.set(row.id, { ...row, platform: row.thread.platform as AiChannelPlatform });
   }
   for (const m of pendingExtMessages) {
-    mergedById.set(m.id, {
-      id: m.id,
-      threadId: m.threadId,
-      platform: m.platform,
-      senderType: m.senderType,
-      senderDisplayName: m.senderDisplayName,
-      textContent: m.textContent,
-      transcriptOrOcr: m.transcriptOrOcr,
-      occurredAt: m.occurredAt,
-    });
+    mergedById.set(m.id, { ...m });
   }
 
   const rollingWindowMessages = Array.from(mergedById.values())
@@ -283,6 +276,8 @@ export async function generateDealAiActionPlanForActor(
     rollingTranscript,
     rollingCount: rollingWindowMessages.length,
     newChatInput,
+    userInstruction: userInstruction || undefined,
+    upcomingCalendarHint: buildUpcomingBangkokCalendarHint(new Date(), companyHolidays),
   });
 
   const adapter = aiGateway.getAdapter('GOOGLE_GEMINI');
@@ -321,7 +316,7 @@ export async function generateDealAiActionPlanForActor(
   const appliedRuleIds = activeRules.map((r) => r.id);
   const validStageMap = new Map(stages.map((s) => [s.id, s.name]));
 
-  if (hasNewEventInput && parsed.shouldSkipPlan) {
+  if (hasNewEventInput && !userInstruction && parsed.shouldSkipPlan) {
     const idsToSkip =
       existingPendingPlan && newPendingMessageIds.length > 0
         ? newPendingMessageIds
@@ -351,6 +346,7 @@ export async function generateDealAiActionPlanForActor(
     evidenceQuote: parsed.evidenceQuote,
     corpusTexts: [
       newChatInput,
+      userInstruction,
       rollingTranscript,
       ...ctx.activities.map((a) => a.content),
       ...ctx.notes.map((n) => n.content),
@@ -478,7 +474,10 @@ export async function generateDealAiActionPlanForActor(
   let autoUpdatedDeal: unknown | null = null;
   let hasPendingAfterAuto = true;
 
-  const logStep = createdPlan.steps.find((s) => s.actionType === 'LOG_ACTIVITY');
+  // Never auto-execute when a human explicitly typed a directive — always show for review first
+  const logStep = !userInstruction
+    ? createdPlan.steps.find((s) => s.actionType === 'LOG_ACTIVITY')
+    : undefined;
   if (logStep) {
     const logPayload = parseJsonObject(logStep.proposedPayloadJson);
     const summaryText = String(logPayload.summaryText || '').trim();

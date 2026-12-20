@@ -2,66 +2,37 @@
 
 import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import {
-  ArrowUpRight,
+  AlertTriangle,
+  Check,
   ChevronDown,
   ChevronUp,
+  Loader2,
   RefreshCw,
-  Search,
-  X,
 } from "lucide-react";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import { SlideOverPanel } from "@/components/ui/overlays";
+import { useDialog } from "@/providers/DialogProvider";
+import {
+  approveDealAiActionPlan,
+  prepareBatchDealAiPlans,
+} from "@/lib/actions/ai-agent";
 import {
   fetchDealAiOverview,
-  fetchPipelineAiQueueGet,
+  fetchPipelineAiQueueDetailGet,
 } from "@/lib/pipeline-drawer-fetchers";
-import type { DealAiOverviewDTO } from "@/lib/ai-agent/types";
-import type {
-  AiQueueReason,
-  PipelineAiQueueItemDTO,
-  PipelineAiQueueResponseDTO,
+import type { AgentActionPlanDTO, DealAiOverviewDTO } from "@/lib/ai-agent/types";
+import {
+  findSameAccountExternalReplyConflicts,
+  type PipelineAiQueueItemDTO,
+  type PipelineAiQueueResponseDTO,
 } from "@/lib/pipeline/ai-queue/ai-queue-core";
+import { AiQueueDealRow } from "./AiQueueDealRow";
 
 export interface PipelineAiQueueDrawerProps {
   isOpen: boolean;
   onClose: () => void;
-}
-
-type QueueFilterTab = "all" | "action" | "unreplied" | "watching";
-
-const FILTER_TABS: Array<{ id: QueueFilterTab; label: string }> = [
-  { id: "all", label: "All" },
-  { id: "action", label: "Action Required" },
-  { id: "unreplied", label: "Unreplied" },
-  { id: "watching", label: "Watching" },
-];
-
-function reasonPillClass(reason: AiQueueReason): string {
-  if (reason.code === "PENDING_AI_PLAN") {
-    return "bg-[#A78BFA]/15 border-[#A78BFA]/45 text-[#DDD6FE]";
-  }
-  if (reason.severity === "critical") {
-    return "bg-[#E05A5A]/15 border-[#E05A5A]/45 text-[#FCA5A5]";
-  }
-  if (reason.severity === "warning") {
-    return "bg-[#E5B84B]/15 border-[#E5B84B]/45 text-[#F3D06B]";
-  }
-  return "bg-[#3A3B3C] border-[#4E4F50] text-slate-300";
-}
-
-function formatCompactValue(value: number, currency: string): string | null {
-  if (!value || value <= 0) return null;
-  try {
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency: currency || "THB",
-      maximumFractionDigits: 0,
-    }).format(value);
-  } catch {
-    return `${currency || "THB"} ${value.toLocaleString()}`;
-  }
 }
 
 export function PipelineAiQueueDrawer({
@@ -69,8 +40,10 @@ export function PipelineAiQueueDrawer({
   onClose,
 }: PipelineAiQueueDrawerProps) {
   const router = useRouter();
-  const [activeFilter, setActiveFilter] = useState<QueueFilterTab>("action");
-  const [searchQuery, setSearchQuery] = useState("");
+  const { toast } = useDialog();
+  const { mutate: globalMutate } = useSWRConfig();
+
+  const [showCaughtUp, setShowCaughtUp] = useState(false);
   const [expandedDealId, setExpandedDealId] = useState<string | null>(null);
   const [briefByDealId, setBriefByDealId] = useState<
     Record<string, DealAiOverviewDTO | null>
@@ -80,40 +53,59 @@ export function PipelineAiQueueDrawer({
     Record<string, string | null>
   >({});
 
+  const [instructionsByDealId, setInstructionsByDealId] = useState<
+    Record<string, string>
+  >({});
+  const [batchErrorByDealId, setBatchErrorByDealId] = useState<
+    Record<string, string | null>
+  >({});
+  const [isPreparingBatch, setIsPreparingBatch] = useState(false);
+  const [isApprovingAll, setIsApprovingAll] = useState(false);
+
   const { data, isLoading, isValidating, mutate } =
     useSWR<PipelineAiQueueResponseDTO>(
-      isOpen ? "pipeline-ai-queue" : null,
-      fetchPipelineAiQueueGet,
+      isOpen ? ["pipeline-ai-queue", "detail"] : null,
+      fetchPipelineAiQueueDetailGet,
       {
         revalidateOnFocus: false,
-        dedupingInterval: 20_000,
+        dedupingInterval: 15_000,
       }
     );
 
-  const filteredItems = useMemo(() => {
-    const items = data?.items ?? [];
-    const byTab = items.filter((item) => {
-      if (activeFilter === "action") return item.urgency !== "WATCHING";
-      if (activeFilter === "unreplied") {
-        return item.reasons.some(
-          (r) =>
-            r.code === "UNREPLIED_GMAIL" ||
-            r.code === "UNREPLIED_WHATSAPP" ||
-            r.code === "UNREPLIED_LINE"
-        );
-      }
-      if (activeFilter === "watching") return item.urgency === "WATCHING";
-      return true;
-    });
+  const allItems = data?.items ?? [];
+  const priorityItems = useMemo(
+    () => allItems.filter((item) => item.urgency !== "WATCHING" || Boolean(item.pendingPlan)),
+    [allItems]
+  );
+  const caughtUpItems = useMemo(
+    () => allItems.filter((item) => item.urgency === "WATCHING" && !item.pendingPlan),
+    [allItems]
+  );
 
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return byTab;
-    return byTab.filter((item) =>
-      `${item.topic} ${item.companyName || ""} ${item.stageName || ""} ${item.ownerName || ""} ${item.cachedHeadline || ""}`
-        .toLowerCase()
-        .includes(q)
-    );
-  }, [data?.items, activeFilter, searchQuery]);
+  const pendingInstructions = useMemo(
+    () =>
+      Object.entries(instructionsByDealId)
+        .map(([dealId, instruction]) => ({ dealId, instruction: instruction.trim() }))
+        .filter((entry) => entry.instruction.length > 0),
+    [instructionsByDealId]
+  );
+
+  const readyPlanItems = useMemo(
+    () =>
+      allItems.filter(
+        (item): item is PipelineAiQueueItemDTO & { pendingPlan: AgentActionPlanDTO } =>
+          Boolean(
+            item.pendingPlan &&
+              item.pendingPlan.steps.some((s) => s.status === "PENDING")
+          )
+      ),
+    [allItems]
+  );
+
+  const sameAccountReplyConflicts = useMemo(
+    () => findSameAccountExternalReplyConflicts(readyPlanItems),
+    [readyPlanItems]
+  );
 
   const loadAllChannelBrief = async (dealId: string, forceRefresh = false) => {
     setBriefLoadingId(dealId);
@@ -126,7 +118,7 @@ export function PipelineAiQueueDrawer({
       if (!res.success || !res.data) {
         setBriefErrorByDealId((prev) => ({
           ...prev,
-          [dealId]: res.error || "Unable to generate card brief.",
+          [dealId]: res.error || "Unable to load summary.",
         }));
         return;
       }
@@ -134,14 +126,14 @@ export function PipelineAiQueueDrawer({
     } catch (err) {
       setBriefErrorByDealId((prev) => ({
         ...prev,
-        [dealId]: err instanceof Error ? err.message : "Failed to load brief.",
+        [dealId]: err instanceof Error ? err.message : "Failed to load summary.",
       }));
     } finally {
       setBriefLoadingId((curr) => (curr === dealId ? null : curr));
     }
   };
 
-  const handleToggleBrief = (dealId: string) => {
+  const handleToggleDetails = (dealId: string) => {
     if (expandedDealId === dealId) {
       setExpandedDealId(null);
       return;
@@ -159,293 +151,362 @@ export function PipelineAiQueueDrawer({
     );
   };
 
+  const handlePlanResolved = (dealId: string) => {
+    void mutate(
+      (curr) => {
+        if (!curr) return curr;
+        const nextItems = curr.items.map((item) => {
+          if (item.id !== dealId) return item;
+          const nextReasons = item.reasons.filter((r) => r.code !== "PENDING_AI_PLAN");
+          const hasCritical = nextReasons.some((r) => r.severity === "critical");
+          return {
+            ...item,
+            hasPendingAiPlan: false,
+            pendingPlan: null,
+            reasons: nextReasons,
+            urgency: hasCritical
+              ? ("CRITICAL" as const)
+              : nextReasons.length > 0
+              ? ("ACTION_NEEDED" as const)
+              : ("WATCHING" as const),
+          };
+        });
+        return {
+          ...curr,
+          pendingPlanCount: Math.max(0, (curr.pendingPlanCount ?? 1) - 1),
+          actionRequiredCount: nextItems.filter((i) => i.urgency !== "WATCHING").length,
+          criticalCount: nextItems.filter((i) => i.urgency === "CRITICAL").length,
+          items: nextItems,
+        };
+      },
+      { revalidate: true }
+    );
+    void globalMutate("pipeline-ai-queue");
+    void globalMutate((key) => Array.isArray(key) && key[0] === "pipeline-deals");
+  };
+
+  const handlePrepareBatchPlans = async () => {
+    if (isPreparingBatch || pendingInstructions.length === 0) return;
+    setIsPreparingBatch(true);
+    setBatchErrorByDealId({});
+    try {
+      const res = await prepareBatchDealAiPlans(pendingInstructions);
+      const planMap = new Map<string, AgentActionPlanDTO>();
+      const errMap: Record<string, string | null> = {};
+      const succeededIds = new Set<string>();
+
+      for (const itemRes of res.results) {
+        if (itemRes.success && itemRes.plan) {
+          planMap.set(itemRes.dealId, itemRes.plan);
+          succeededIds.add(itemRes.dealId);
+        } else if (itemRes.error) {
+          errMap[itemRes.dealId] = itemRes.error;
+        }
+      }
+
+      if (Object.keys(errMap).length > 0) setBatchErrorByDealId(errMap);
+
+      if (planMap.size > 0) {
+        setInstructionsByDealId((prev) => {
+          const next = { ...prev };
+          for (const id of succeededIds) delete next[id];
+          return next;
+        });
+
+        void mutate(
+          (curr) => {
+            if (!curr) return curr;
+            const nextItems = curr.items.map((item) => {
+              const createdPlan = planMap.get(item.id);
+              if (!createdPlan) return item;
+              return { ...item, hasPendingAiPlan: true, pendingPlan: createdPlan };
+            });
+            return {
+              ...curr,
+              pendingPlanCount: nextItems.filter((i) => Boolean(i.pendingPlan)).length,
+              items: nextItems,
+            };
+          },
+          { revalidate: false }
+        );
+        void globalMutate("pipeline-ai-queue");
+        toast({
+          title: `Prepared ${planMap.size} plan${planMap.size === 1 ? "" : "s"} for review`,
+          description: "Review each draft below, then click Approve.",
+          type: "success",
+        });
+      } else {
+        toast({
+          title: "Could not prepare plans",
+          description: res.error || "Check instructions and try again.",
+          type: "error",
+        });
+      }
+    } catch (err) {
+      toast({
+        title: "Batch prepare failed",
+        description: err instanceof Error ? err.message : "Unexpected error",
+        type: "error",
+      });
+    } finally {
+      setIsPreparingBatch(false);
+    }
+  };
+
+  const handleApproveAllReady = async () => {
+    if (isApprovingAll || readyPlanItems.length === 0) return;
+    setIsApprovingAll(true);
+    let approvedPlans = 0;
+    let failedPlans = 0;
+
+    try {
+      for (const item of readyPlanItems) {
+        const pendingSteps = item.pendingPlan.steps.filter((s) => s.status === "PENDING");
+        if (pendingSteps.length === 0) continue;
+        const res = await approveDealAiActionPlan({
+          planId: item.pendingPlan.id,
+          decisions: pendingSteps.map((s) => ({ stepId: s.id, approved: true })),
+        });
+        if (res.success) approvedPlans += 1;
+        else failedPlans += 1;
+      }
+
+      await mutate();
+      void globalMutate("pipeline-ai-queue");
+      void globalMutate((key) => Array.isArray(key) && key[0] === "pipeline-deals");
+
+      if (approvedPlans > 0) {
+        toast({
+          title: `Executed ${approvedPlans} plan${approvedPlans === 1 ? "" : "s"}`,
+          description:
+            failedPlans > 0 ? `${failedPlans} plan(s) need manual review.` : undefined,
+          type: failedPlans > 0 ? "info" : "success",
+        });
+      } else {
+        toast({ title: "No plans could be executed", type: "error" });
+      }
+    } finally {
+      setIsApprovingAll(false);
+    }
+  };
+
+  const handleDirectActionCompleted = () => {
+    void mutate();
+    void globalMutate("pipeline-ai-queue");
+    void globalMutate((key) => Array.isArray(key) && key[0] === "pipeline-deals");
+  };
+
+  const renderRow = (item: PipelineAiQueueItemDTO, priorityRank: number | null) => (
+    <AiQueueDealRow
+      key={item.id}
+      item={item}
+      priorityRank={priorityRank}
+      companyHolidays={data?.companyHolidays ?? []}
+      isExpanded={expandedDealId === item.id}
+      brief={briefByDealId[item.id]}
+      isBriefLoading={briefLoadingId === item.id}
+      briefError={briefErrorByDealId[item.id]}
+      instruction={instructionsByDealId[item.id] ?? ""}
+      batchError={batchErrorByDealId[item.id]}
+      isPreparingBatch={isPreparingBatch}
+      onOpenDeal={handleOpenDeal}
+      onToggleDetails={handleToggleDetails}
+      onRefreshBrief={(id) => void loadAllChannelBrief(id, true)}
+      onChangeInstruction={(id, val) =>
+        setInstructionsByDealId((prev) => ({ ...prev, [id]: val }))
+      }
+      onClearInstruction={(id) =>
+        setInstructionsByDealId((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        })
+      }
+      onSubmitShortcut={() => void handlePrepareBatchPlans()}
+      onPlanResolved={handlePlanResolved}
+      onDirectActionCompleted={handleDirectActionCompleted}
+    />
+  );
+
+  const hasBottomBar = pendingInstructions.length > 0 || readyPlanItems.length >= 2;
+
   return (
     <SlideOverPanel
       isOpen={isOpen}
       onClose={onClose}
       size="default"
       noBodyPadding
-      ariaLabel="Pipeline AI Action Queue"
+      ariaLabel="Pipeline AI Manager"
       title={
         <div className="flex items-center gap-2 min-w-0">
           <GeminiIcon
-            thinking={isValidating || Boolean(briefLoadingId)}
+            thinking={isValidating || isPreparingBatch || Boolean(briefLoadingId)}
             className="w-4 h-4 text-[#A78BFA] shrink-0"
           />
-          <span className="text-sm font-bold text-slate-100 truncate">
-            AI Action Queue
-          </span>
-          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#3A3B3C] text-slate-300 tabular-nums shrink-0">
-            {data?.totalTracked ?? 0} tracked
-          </span>
+          <span className="text-sm font-bold text-slate-100 truncate">AI Manager</span>
+          {priorityItems.length > 0 && (
+            <span className="text-xs text-slate-400 tabular-nums shrink-0">
+              · {priorityItems.length} to do
+            </span>
+          )}
         </div>
       }
       headerRight={
         <button
           type="button"
           onClick={() => void mutate()}
-          disabled={isValidating}
-          className="h-8 px-2.5 rounded-full border border-[#4E4F50] hover:bg-[#3A3B3C] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          title="Refresh queue (0 AI tokens)"
+          disabled={isValidating || isPreparingBatch}
+          className="h-8 w-8 rounded-full hover:bg-[#3A3B3C] text-slate-400 hover:text-slate-100 inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
+          title="Refresh list"
+          aria-label="Refresh list"
         >
           <RefreshCw
             className={`w-3.5 h-3.5 ${isValidating ? "animate-spin text-[#C7F33C]" : ""}`}
           />
-          <span>Refresh</span>
         </button>
       }
-      subBar={
-        <div className="h-11 px-4 border-b border-[#333538] flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-1 overflow-x-auto hide-scrollbar">
-            {FILTER_TABS.map((t) => {
-              const active = activeFilter === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setActiveFilter(t.id)}
-                  className={`px-2.5 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                    active
-                      ? "bg-[#303235] text-[#C7F33C]"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  {t.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      }
     >
-      {/* Summary Strip */}
-      <div className="px-4 py-3 border-b border-[#333538] grid grid-cols-3 gap-3 shrink-0">
-        <div>
-          <div className="text-[11px] uppercase text-center tracking-wider text-slate-400 font-semibold">
-            Action Needed
-          </div>
-          <div className="text-lg font-bold text-center text-[#C7F33C] tabular-nums">
-            {data?.actionRequiredCount ?? 0}
-          </div>
+      {(data?.isCompanyHolidayToday || data?.viewerOnLeaveToday) && (
+        <div className="px-5 py-2 border-b border-[#333538] bg-[#1F2023] text-[11px] text-slate-300 shrink-0">
+          {data.viewerOnLeaveToday
+            ? "You are marked on leave today."
+            : "Company holiday today — scheduled alerts are paused."}
         </div>
-        <div>
-          <div className="text-[11px] uppercase text-center tracking-wider text-slate-400 font-semibold">
-            Critical
-          </div>
-          <div className="text-lg font-bold text-center text-[#F07171] tabular-nums">
-            {data?.criticalCount ?? 0}
-          </div>
-        </div>
-        <div>
-          <div className="text-[11px] uppercase text-center tracking-wider text-slate-400 font-semibold">
-            Unreplied Inbox
-          </div>
-          <div className="text-lg font-bold text-center text-[#F3D06B] tabular-nums">
-            {data?.unrepliedChannelCount ?? 0}
-          </div>
-        </div>
-      </div>
+      )}
 
-      {/* Search Input */}
-      <div className="px-4 py-2.5 border-b border-[#333538] shrink-0">
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Filter AI-tracked deals by topic, account, or owner..."
-            className="w-full h-8 pl-8 pr-8 rounded-lg bg-[#2C2E30] border border-[#3A3B3C]/80 focus:outline-none focus:border-[#C7F33C] text-xs text-slate-200 placeholder-slate-500"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery("")}
-              aria-label="Clear filter"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
+      <div className="flex-1 overflow-y-auto custom-scrollbar">
+        {isLoading && !data ? (
+          <div className="py-16 flex flex-col items-center justify-center gap-2.5 text-slate-400 text-xs">
+            <GeminiIcon thinking className="w-6 h-6 text-[#A78BFA]" />
+            <span>Loading your priorities...</span>
+          </div>
+        ) : allItems.length === 0 ? (
+          <div className="py-16 px-6 text-center space-y-1.5">
+            <p className="text-sm font-medium text-slate-200">No AI-tracked cards yet</p>
+            <p className="text-xs text-slate-400">
+              Turn on AI on any Pipeline card to see recommended next actions here.
+            </p>
+          </div>
+        ) : (
+          <>
+            {priorityItems.length === 0 ? (
+              <div className="px-5 py-8 text-center space-y-1 border-b border-[#333538]">
+                <p className="text-sm font-medium text-slate-100">All caught up</p>
+                <p className="text-xs text-slate-400">
+                  No urgent items need action right now.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-[#333538]">
+                {priorityItems.map((item, idx) => renderRow(item, idx + 1))}
+              </div>
+            )}
 
-      {/* Queue Body */}
-      <div className="flex-1 overflow-y-auto custom-scrollbar divide-y divide-[#3A3B3C]/60">
-          {isLoading && !data ? (
-            <div className="py-16 flex flex-col items-center justify-center gap-2.5 text-slate-400 text-xs">
-              <GeminiIcon thinking className="w-6 h-6 text-[#A78BFA]" />
-              <span>Scanning AI-tracked deals...</span>
-            </div>
-          ) : filteredItems.length === 0 ? (
-            <div className="py-16 px-6 text-center space-y-1.5">
-              <p className="text-sm font-medium text-slate-200">
-                No matching AI-tracked deals
-              </p>
-              <p className="text-xs text-slate-400">
-                Enable AI Overview on any Pipeline deal card to track actions and cross-channel briefings here.
-              </p>
-            </div>
-          ) : (
-            filteredItems.map((item) => {
-              const isExpanded = expandedDealId === item.id;
-              const brief = briefByDealId[item.id];
-              const isBriefLoading = briefLoadingId === item.id;
-              const briefError = briefErrorByDealId[item.id];
-              const formattedVal = formatCompactValue(item.value, item.currency);
+            {caughtUpItems.length > 0 && (
+              <div className="border-t border-[#333538]">
+                <button
+                  type="button"
+                  onClick={() => setShowCaughtUp((v) => !v)}
+                  className="w-full px-5 py-3 flex items-center justify-between text-xs text-slate-400 hover:text-slate-200 hover:bg-[#2C2E30]/50 transition-colors cursor-pointer"
+                >
+                  <span>Up to date ({caughtUpItems.length})</span>
+                  {showCaughtUp ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
 
-              return (
-                <div key={item.id} className="px-4 py-3.5 space-y-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            item.urgency === "CRITICAL"
-                              ? "bg-[#E05A5A]"
-                              : item.urgency === "ACTION_NEEDED"
-                              ? "bg-[#E5B84B]"
-                              : "bg-slate-500"
-                          }`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleOpenDeal(item)}
-                          className="text-xs font-semibold text-slate-100 hover:text-[#C7F33C] truncate text-left cursor-pointer"
-                        >
-                          {item.topic}
-                        </button>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
-                        {item.companyName && (
-                          <span className="text-slate-300 font-medium truncate max-w-[200px]">
-                            {item.companyName}
-                          </span>
-                        )}
-                        {item.stageName && <span>· {item.stageName}</span>}
-                        {item.ownerName && <span>· {item.ownerName}</span>}
-                        {formattedVal && (
-                          <span className="text-[#C7F33C] font-semibold tabular-nums">
-                            · {formattedVal}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleBrief(item.id)}
-                        className="h-7 px-2.5 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 hover:bg-[#C7F33C]/20 text-[11px] font-medium text-[#C7F33C] inline-flex items-center gap-1 cursor-pointer"
-                        title="Generate or view All-Channel AI Brief for this card"
-                      >
-                        <GeminiIcon
-                          thinking={isBriefLoading}
-                          className="w-3.5 h-3.5 shrink-0"
-                        />
-                        <span>Brief</span>
-                        {isExpanded ? (
-                          <ChevronUp className="w-3 h-3" />
-                        ) : (
-                          <ChevronDown className="w-3 h-3" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleOpenDeal(item)}
-                        className="h-7 px-2.5 rounded-full border border-[#4E4F50] hover:bg-[#3A3B3C] text-[11px] font-medium text-slate-200 inline-flex items-center gap-1 cursor-pointer"
-                        title={`Open card (${item.primaryTab})`}
-                      >
-                        <span>Open</span>
-                        <ArrowUpRight className="w-3 h-3" />
-                      </button>
-                    </div>
+                {showCaughtUp && (
+                  <div className="divide-y divide-[#333538] border-t border-[#333538]/70">
+                    {caughtUpItems.map((item) => renderRow(item, null))}
                   </div>
-
-                  {/* Reason Pills */}
-                  {item.reasons.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {item.reasons.map((r) => (
-                        <span
-                          key={r.code}
-                          className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold ${reasonPillClass(r)}`}
-                        >
-                          {r.label}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* 0-Token Cached Summary Preview */}
-                  {item.cachedHeadline && !isExpanded && (
-                    <p className="text-xs text-slate-300 line-clamp-2 leading-relaxed">
-                      {item.cachedHeadline}
-                    </p>
-                  )}
-
-                  {/* On-Demand All-Channel Card Briefing Surface */}
-                  {isExpanded && (
-                    <div className="rounded-2xl bg-[#1F2023] border border-[#323438] px-4 py-3.5 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#C7F33C]">
-                          <GeminiIcon thinking={isBriefLoading} className="w-4 h-4 shrink-0" />
-                          <span>All-Channel Card Brief</span>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={isBriefLoading}
-                          onClick={() => void loadAllChannelBrief(item.id, true)}
-                          className="text-[11px] text-slate-400 hover:text-slate-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                        >
-                          <RefreshCw
-                            className={`w-3 h-3 ${isBriefLoading ? "animate-spin" : ""}`}
-                          />
-                          <span>Refresh</span>
-                        </button>
-                      </div>
-
-                      {isBriefLoading && !brief ? (
-                        <div className="py-4 flex items-center gap-2.5 text-xs text-slate-400">
-                          <GeminiIcon thinking className="w-4 h-4 text-[#A78BFA] shrink-0" />
-                          <span>Synthesizing Activity, Gmail, WhatsApp &amp; LINE...</span>
-                        </div>
-                      ) : briefError ? (
-                        <p className="text-xs text-rose-400">{briefError}</p>
-                      ) : brief ? (
-                        <div className="space-y-2 text-xs text-slate-200 leading-relaxed">
-                          <p>
-                            {brief.leadBeforeHighlight}{" "}
-                            <span className="px-1 py-0.5 rounded bg-[#23437D]/70 text-[#E8F0FE] font-medium">
-                              {brief.highlightedPhrase}
-                            </span>{" "}
-                            {brief.leadAfterHighlight}
-                          </p>
-                          {brief.bullets.length > 0 && (
-                            <ul className="space-y-1.5 pt-1 border-t border-[#323438]">
-                              {brief.bullets.map((b, idx) => (
-                                <li key={idx} className="text-slate-300">
-                                  <span className="font-semibold text-slate-100">
-                                    {b.label}:{" "}
-                                  </span>
-                                  <span>{b.text}</span>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                          {brief.closingNote && (
-                            <p className="pt-1 border-t border-[#323438] text-[11px] text-[#C7F33C]">
-                              {brief.closingNote}
-                            </p>
-                          )}
-                        </div>
-                      ) : null}
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
+                )}
+              </div>
+            )}
+          </>
+        )}
       </div>
+
+      {hasBottomBar && (
+        <div className="px-5 py-3 border-t border-[#333538] bg-[#1F2023] space-y-2 shrink-0">
+          {pendingInstructions.length === 0 && sameAccountReplyConflicts.length > 0 && (
+            <div className="flex items-start gap-2 rounded-lg bg-[#E5B84B]/12 border border-[#E5B84B]/35 px-2.5 py-1.5 text-[11px] text-[#F3D06B]">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>
+                Multiple replies ready for{" "}
+                <strong>{sameAccountReplyConflicts.map((c) => c.companyName).join(", ")}</strong> —
+                review individually to avoid sending duplicate messages.
+              </span>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-3">
+            {pendingInstructions.length > 0 ? (
+              <>
+                <div className="flex items-center gap-2 text-xs text-slate-300">
+                  <span>
+                    {pendingInstructions.length} instruction
+                    {pendingInstructions.length === 1 ? "" : "s"} queued
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isPreparingBatch}
+                    onClick={() => setInstructionsByDealId({})}
+                    className="text-slate-500 hover:text-slate-200 cursor-pointer disabled:opacity-40"
+                  >
+                    Clear
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isPreparingBatch}
+                  onClick={() => void handlePrepareBatchPlans()}
+                  className="h-8 px-4 rounded-full bg-[#C7F33C] hover:bg-[#b5df32] text-black text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {isPreparingBatch ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Preparing...</span>
+                    </>
+                  ) : (
+                    <>
+                      <GeminiIcon className="w-3.5 h-3.5" />
+                      <span>Prepare Plans ({pendingInstructions.length})</span>
+                    </>
+                  )}
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="text-xs text-slate-300">
+                  {readyPlanItems.length} plan{readyPlanItems.length === 1 ? "" : "s"} ready to run
+                </span>
+
+                <button
+                  type="button"
+                  disabled={isApprovingAll || sameAccountReplyConflicts.length > 0}
+                  onClick={() => void handleApproveAllReady()}
+                  className="h-8 px-4 rounded-full bg-[#C7F33C] hover:bg-[#b5df32] text-black text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                >
+                  {isApprovingAll ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Executing...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Approve All ({readyPlanItems.length})</span>
+                    </>
+                  )}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </SlideOverPanel>
   );
 }
