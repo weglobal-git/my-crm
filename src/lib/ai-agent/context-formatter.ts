@@ -5,6 +5,7 @@ import {
   type AccountLivingProfile,
   type DealWorkingMemory,
 } from './memory-profile';
+import { formatProductionFlowForAiPrompt } from '@/lib/pipeline/ai-queue/production-flow-signals';
 import type { AiChannelPlatform } from './types';
 
 export interface SilenceMetrics {
@@ -140,6 +141,8 @@ export interface DealIntelligenceContext {
         title: string;
         status: string;
         slaDueAt: Date | null;
+        dataJson?: unknown;
+        ownerDepartment?: { name: string } | null;
       }>;
     } | null;
   };
@@ -484,8 +487,20 @@ export function formatDealContextSections(
           .join('\n');
 
   const flowText = deal.progressFlow
-    ? `สถานะ ${deal.progressFlow.status}: ` +
-      deal.progressFlow.steps.map((s) => `${s.order}.${s.title}[${s.status}]`).join(' -> ')
+    ? formatProductionFlowForAiPrompt({
+        flowStatus: deal.progressFlow.status,
+        factoryConfirmedReadyDate: deal.factoryConfirmedReadyDate,
+        goodsLoadingDate: deal.goodsLoadingDate,
+        steps: deal.progressFlow.steps.map((s) => ({
+          order: s.order,
+          code: s.code,
+          title: s.title,
+          status: s.status,
+          slaDueAt: s.slaDueAt,
+          dataJson: s.dataJson,
+          ownerDepartmentName: s.ownerDepartment?.name ?? null,
+        })),
+      })
     : 'ยังไม่เริ่ม Production Flow';
 
   const extMessagesText =

@@ -151,6 +151,11 @@ export function PipelineAiQueueDrawer({
     );
   };
 
+  const handleOpenDealProgress = (item: PipelineAiQueueItemDTO) => {
+    onClose();
+    router.push(`/pipeline?dealId=${encodeURIComponent(item.id)}&tab=progress`);
+  };
+
   const handlePlanResolved = (dealId: string) => {
     void mutate(
       (curr) => {
@@ -310,6 +315,7 @@ export function PipelineAiQueueDrawer({
       batchError={batchErrorByDealId[item.id]}
       isPreparingBatch={isPreparingBatch}
       onOpenDeal={handleOpenDeal}
+      onOpenDealProgress={handleOpenDealProgress}
       onToggleDetails={handleToggleDetails}
       onRefreshBrief={(id) => void loadAllChannelBrief(id, true)}
       onChangeInstruction={(id, val) =>

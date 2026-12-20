@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { Check, Loader2, X } from "lucide-react";
+import { ArrowUpRight, Check, Loader2, X } from "lucide-react";
 import {
   AiQueueChannelDraftBox,
   type ActiveChannelDraftState,
@@ -29,6 +29,7 @@ export interface AiQueueDecisionPanelProps {
   onClearOtherInstruction: (dealId: string) => void;
   onSubmitOtherShortcut: () => void;
   onPlanResolved?: (dealId: string) => void;
+  onOpenDealProgress?: () => void;
   onActionCompleted: (dealId: string) => void;
 }
 
@@ -51,6 +52,7 @@ export function AiQueueDecisionPanel({
   onClearOtherInstruction,
   onSubmitOtherShortcut,
   onPlanResolved,
+  onOpenDealProgress,
   onActionCompleted,
 }: AiQueueDecisionPanelProps) {
   const { toast } = useDialog();
@@ -96,9 +98,11 @@ export function AiQueueDecisionPanel({
       emailMailboxSlot: opt.gmailContext?.mailboxSlot ?? "primary",
     });
 
-    const question = isGmail
-      ? "Read the full deal context and recent Gmail conversation for THIS deal specifically. If the latest email belongs to a different deal/product, warn me clearly in your reply instead of inventing a wrong reply. Otherwise draft a natural, human B2B email reply (no robotic AI phrasing, no em dashes, never sign as 'Export Team') ready to send or save to Gmail Drafts, and include literal Thai translation in draftTextTh and emailSubjectTh if written in English."
-      : "Read the full deal context and recent WhatsApp conversation for THIS deal specifically. If the latest WhatsApp chat belongs to a different deal/product, warn me clearly in your reply instead of inventing a wrong reply. Otherwise draft a SHORT, natural WhatsApp chat message (2-3 casual polite sentences max, mirroring how our team actually texts — NEVER email format: NO 'Dear Mr.', NO 'Good day!', NO 'Best regards', NO 'Export Team'), and include literal Thai translation in draftTextTh if written in English.";
+    const question =
+      opt.draftPromptHint?.trim() ||
+      (isGmail
+        ? "Read the full deal context and recent Gmail conversation for THIS deal specifically. If the latest email belongs to a different deal/product, warn me clearly in your reply instead of inventing a wrong reply. Otherwise draft a natural, human B2B email reply (no robotic AI phrasing, no em dashes, never sign as 'Export Team') ready to send or save to Gmail Drafts, and include literal Thai translation in draftTextTh and emailSubjectTh if written in English."
+        : "Read the full deal context and recent WhatsApp conversation for THIS deal specifically. If the latest WhatsApp chat belongs to a different deal/product, warn me clearly in your reply instead of inventing a wrong reply. Otherwise draft a SHORT, natural WhatsApp chat message (2-3 casual polite sentences max, mirroring how our team actually texts — NEVER email format: NO 'Dear Mr.', NO 'Good day!', NO 'Best regards', NO 'Export Team'), and include literal Thai translation in draftTextTh if written in English.");
 
     try {
       const res = await askDealAiAdvisor({
@@ -138,12 +142,16 @@ export function AiQueueDecisionPanel({
 
   const handleSelectChoice = (choiceId: string) => {
     setIsDraftThaiDirty(false);
+    const opt = options.find((o) => o.id === choiceId);
+    if (opt?.kind === "OPEN_PROGRESS") {
+      onOpenDealProgress?.();
+      return;
+    }
     if (selectedId === choiceId) {
       setSelectedId(null);
       return;
     }
     setSelectedId(choiceId);
-    const opt = options.find((o) => o.id === choiceId);
     if (opt?.kind === "LOG_UPDATE" && !logText.trim() && opt.defaultReason) {
       setLogText(opt.defaultReason);
     }
@@ -311,8 +319,11 @@ export function AiQueueDecisionPanel({
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className={`text-xs font-medium ${active ? "text-[#C7F33C]" : "text-slate-100"}`}>
-                    {opt.label}
+                  <span className={`text-xs font-medium inline-flex items-center gap-1 ${active ? "text-[#C7F33C]" : "text-slate-100"}`}>
+                    <span>{opt.label}</span>
+                    {opt.kind === "OPEN_PROGRESS" && (
+                      <ArrowUpRight className="w-3 h-3 text-slate-400 shrink-0" />
+                    )}
                   </span>
                   {opt.recommended && !hasPendingPlan && (
                     <span className="px-1.5 py-0.5 rounded-full bg-[#C7F33C]/12 text-[#C7F33C] text-[10px] font-semibold leading-none">

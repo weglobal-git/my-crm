@@ -45,6 +45,7 @@ export interface AiQueueDealRowProps {
   batchError: string | null | undefined;
   isPreparingBatch: boolean;
   onOpenDeal: (item: PipelineAiQueueItemDTO) => void;
+  onOpenDealProgress: (item: PipelineAiQueueItemDTO) => void;
   onToggleDetails: (dealId: string) => void;
   onRefreshBrief: (dealId: string) => void;
   onChangeInstruction: (dealId: string, val: string) => void;
@@ -66,6 +67,7 @@ export function AiQueueDealRow({
   batchError,
   isPreparingBatch,
   onOpenDeal,
+  onOpenDealProgress,
   onToggleDetails,
   onRefreshBrief,
   onChangeInstruction,
@@ -118,6 +120,33 @@ export function AiQueueDealRow({
                 {metaParts.join(" · ")}
                 {replyHint && <span className="text-[#F3D06B]"> · {replyHint}</span>}
               </div>
+            )}
+
+            {item.productionFlow && (
+              <button
+                type="button"
+                onClick={() => onOpenDealProgress(item)}
+                className="mt-1 inline-flex items-center gap-1 text-[11px] text-left max-w-full hover:underline cursor-pointer"
+              >
+                <span
+                  className={`font-medium shrink-0 ${
+                    item.productionFlow.slaOverdue
+                      ? "text-[#F07171]"
+                      : item.productionFlow.waitingOn === "SALE"
+                      ? "text-[#C7F33C]"
+                      : item.productionFlow.blockedByInternalOps
+                      ? "text-[#F3D06B]"
+                      : "text-slate-300"
+                  }`}
+                >
+                  {item.productionFlow.statusLabel}
+                </span>
+                {item.productionFlow.detailHint && (
+                  <span className="text-slate-400 truncate">
+                    · {item.productionFlow.detailHint}
+                  </span>
+                )}
+              </button>
             )}
           </div>
         </div>
@@ -221,6 +250,7 @@ export function AiQueueDealRow({
           onClearOtherInstruction={onClearInstruction}
           onSubmitOtherShortcut={onSubmitShortcut}
           onPlanResolved={onPlanResolved}
+          onOpenDealProgress={() => onOpenDealProgress(item)}
           onActionCompleted={onDirectActionCompleted}
         />
       </div>

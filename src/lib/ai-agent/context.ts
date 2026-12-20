@@ -264,7 +264,15 @@ export async function buildDealIntelligenceContext(
             status: true,
             steps: {
               orderBy: { order: 'asc' },
-              select: { order: true, code: true, title: true, status: true, slaDueAt: true },
+              select: {
+                order: true,
+                code: true,
+                title: true,
+                status: true,
+                slaDueAt: true,
+                dataJson: true,
+                ownerDepartment: { select: { name: true } },
+              },
             },
           },
         },

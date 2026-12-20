@@ -4,12 +4,14 @@ import {
   formatDateToDateKey,
   toBangkokDateParts,
 } from "@/lib/business-days";
+import type { ProductionFlowSignalDTO } from "./production-flow-signals";
 
 export type AiDecisionActionKind =
   | "SET_DUE_DATE"
   | "REPLY_WHATSAPP"
   | "REPLY_GMAIL"
-  | "LOG_UPDATE";
+  | "LOG_UPDATE"
+  | "OPEN_PROGRESS";
 
 export interface AiDueDatePresetDTO {
   label: string;
@@ -37,6 +39,8 @@ export interface AiDecisionOptionDTO {
     threadId: string | null;
     mailboxSlot: "primary" | "secondary";
   };
+  /** Optional production-grounded directive injected when drafting a WhatsApp/Gmail customer update */
+  draftPromptHint?: string | null;
 }
 
 export interface ChannelRecencySignal {
@@ -253,6 +257,7 @@ export function buildDealDecisionOptions(params: {
   whatsapp: ChannelRecencySignal | null;
   gmail: GmailRecencySignal | null;
   companyPhone?: string | null;
+  productionFlow?: ProductionFlowSignalDTO | null;
   isWatchingOnly?: boolean;
   companyHolidays: ReadonlyArray<string>;
   ownerLeaveDates: ReadonlyArray<string>;
@@ -277,7 +282,30 @@ export function buildDealDecisionOptions(params: {
   const waitingOnFutureSchedule = isExplicitlyWaitingForFutureDate(contextBlob);
 
   const isMultiDealAccount = params.siblingOpenDealCount >= 2;
+  const prod = params.productionFlow ?? null;
+  const prodNotifyReady =
+    prod?.actionTrigger === "NOTIFY_CUSTOMER_READY_DATE" ||
+    prod?.actionTrigger === "NOTIFY_CUSTOMER_RESCHEDULED";
+  const prodFactoryDelay = prod?.actionTrigger === "NOTIFY_CUSTOMER_FACTORY_DELAY";
+  const prodBlockedByOps = Boolean(prod?.blockedByInternalOps);
   const candidates: Array<{ score: number; option: AiDecisionOptionDTO }> = [];
+
+  const buildProdPromptHint = (isEmail: boolean): string | null => {
+    if (!prod) return null;
+    const channelNote = isEmail
+      ? "Write a clear, natural human B2B Gmail email (no robotic AI phrasing, no em dashes, never sign as Export Team)"
+      : "Write a SHORT, natural WhatsApp chat message (2-3 casual polite sentences max, NEVER email format: NO Dear Mr., NO Good day!, NO Best regards, NO Export Team)";
+    if (prod.actionTrigger === "NOTIFY_CUSTOMER_READY_DATE") {
+      return `Production Flow confirms Factory ready date (${prod.detailHint || prod.confirmedReadyDateIso || "confirmed"}). ${channelNote} notifying the customer of this confirmed ready schedule and asking to confirm their loading/shipping plan. Include literal Thai translation in draftTextTh${isEmail ? " and emailSubjectTh" : ""} if written in English.`;
+    }
+    if (prod.actionTrigger === "NOTIFY_CUSTOMER_RESCHEDULED") {
+      return `Production Flow updated the customer postponement round (${prod.detailHint || "updated schedule"}). ${channelNote} confirming this updated production/loading schedule clearly with the customer. Include literal Thai translation in draftTextTh${isEmail ? " and emailSubjectTh" : ""} if written in English.`;
+    }
+    if (prod.actionTrigger === "NOTIFY_CUSTOMER_FACTORY_DELAY") {
+      return `Production Flow shows a Factory pending material / delay status (${prod.detailHint || prod.pendingReason || "revised ETA"}). ${channelNote} politely updating the customer on the latest estimated ready date and assuring them we are following up closely. Include literal Thai translation in draftTextTh${isEmail ? " and emailSubjectTh" : ""} if written in English.`;
+    }
+    return null;
+  };
 
   // 1. Evaluate WhatsApp (ONLY if real conversation history exists within 120 days)
   if (params.whatsapp?.lastMessageAt) {
@@ -299,26 +327,46 @@ export function buildDealDecisionOptions(params: {
       const ageLabel = formatRelativeAgeShort(params.whatsapp.lastMessageAt, now);
 
       let score = 68;
-      if (
+      if (prodNotifyReady && topicMatched) {
+        score = 102;
+      } else if (
         params.whatsapp.isUnanswered &&
         ageDays <= MAX_UNREPLIED_FRESH_DAYS &&
         isFresherThanActivity &&
         topicMatched
       ) {
         score = 100;
+      } else if (prodFactoryDelay && topicMatched) {
+        score = 82;
+      } else if (prodBlockedByOps) {
+        // Anti-nag guard: order is sitting in Warehouse/Factory queue — do not push Sale to nag customer
+        score = 50;
       } else if (topicMatched && ageDays <= 30) {
         score = 92;
       } else if (!topicMatched && ageDays <= 30) {
         score = 78;
       }
 
-      const waLabel = params.whatsapp.isUnanswered
+      const waLabel = prod?.actionTrigger === "NOTIFY_CUSTOMER_READY_DATE"
+        ? "Notify ready date on WhatsApp"
+        : prod?.actionTrigger === "NOTIFY_CUSTOMER_RESCHEDULED"
+        ? "Confirm new schedule on WhatsApp"
+        : prodFactoryDelay && !params.whatsapp.isUnanswered
+        ? "Update customer on delay (WhatsApp)"
+        : params.whatsapp.isUnanswered
         ? "Reply on WhatsApp"
         : salesIntent === "PAYMENT"
         ? "Follow up payment on WhatsApp"
         : salesIntent === "SAMPLE_QUOTE"
         ? "Follow up quote / specs on WhatsApp"
         : "Follow up on WhatsApp";
+
+      const waEvidence =
+        (prodNotifyReady || prodFactoryDelay) && prod?.detailHint
+          ? [prod.detailHint, ageLabel ? `last chat ${ageLabel}` : null].filter(Boolean).join(" · ")
+          : ageLabel
+          ? `last chat ${ageLabel}`
+          : null;
 
       candidates.push({
         score,
@@ -327,10 +375,14 @@ export function buildDealDecisionOptions(params: {
           kind: "REPLY_WHATSAPP",
           label: waLabel,
           recommended: false,
-          evidenceHint: ageLabel ? `last chat ${ageLabel}` : null,
+          evidenceHint: waEvidence,
           sharedWarning:
             !params.whatsapp.isPinnedToDeal && isMultiDealAccount
               ? `Shared WhatsApp across ${params.siblingOpenDealCount} open deals`
+              : null,
+          draftPromptHint:
+            prodNotifyReady || (prodFactoryDelay && !params.whatsapp.isUnanswered)
+              ? buildProdPromptHint(false)
               : null,
         },
       });
@@ -356,13 +408,19 @@ export function buildDealDecisionOptions(params: {
         : null;
 
       let score = 65;
-      if (
+      if (prodNotifyReady && topicMatched) {
+        score = 101;
+      } else if (
         params.gmail.isUnanswered &&
         ageDays <= MAX_UNREPLIED_FRESH_DAYS &&
         isFresherThanActivity &&
         topicMatched
       ) {
         score = 98;
+      } else if (prodFactoryDelay && topicMatched) {
+        score = 80;
+      } else if (prodBlockedByOps) {
+        score = 48;
       } else if (topicMatched && ageDays <= 45) {
         score = 90;
       } else if (topicMatched) {
@@ -371,13 +429,24 @@ export function buildDealDecisionOptions(params: {
         score = 42; // Unrelated multi-deal email stays below action/due date
       }
 
-      const gmailLabel = params.gmail.isUnanswered
+      const gmailLabel = prod?.actionTrigger === "NOTIFY_CUSTOMER_READY_DATE"
+        ? "Notify ready date via Gmail"
+        : prod?.actionTrigger === "NOTIFY_CUSTOMER_RESCHEDULED"
+        ? "Confirm new schedule via Gmail"
+        : prodFactoryDelay && !params.gmail.isUnanswered
+        ? "Update customer on delay (Gmail)"
+        : params.gmail.isUnanswered
         ? "Reply via Gmail"
         : salesIntent === "PAYMENT"
         ? "Follow up payment via Gmail"
         : salesIntent === "SAMPLE_QUOTE"
         ? "Follow up quote / specs via Gmail"
         : "Draft / Follow up via Gmail";
+
+      const gmailEvidence =
+        (prodNotifyReady || prodFactoryDelay) && prod?.detailHint
+          ? [prod.detailHint, ageLabel].filter(Boolean).join(" · ")
+          : [shortSubject ? `"${shortSubject}"` : null, ageLabel].filter(Boolean).join(" · ");
 
       candidates.push({
         score,
@@ -386,9 +455,7 @@ export function buildDealDecisionOptions(params: {
           kind: "REPLY_GMAIL",
           label: gmailLabel,
           recommended: false,
-          evidenceHint: [shortSubject ? `"${shortSubject}"` : null, ageLabel]
-            .filter(Boolean)
-            .join(" · "),
+          evidenceHint: gmailEvidence,
           sharedWarning:
             isMultiDealAccount && !topicMatched
               ? `Account email may belong to another deal (${params.siblingOpenDealCount} open)`
@@ -399,17 +466,60 @@ export function buildDealDecisionOptions(params: {
             threadId: params.gmail.threadId,
             mailboxSlot: params.gmail.mailboxSlot,
           },
+          draftPromptHint:
+            prodNotifyReady || (prodFactoryDelay && !params.gmail.isUnanswered)
+              ? buildProdPromptHint(true)
+              : null,
         },
       });
     }
   }
 
+  // 2.5 Production Flow Closed-Loop Shortcut (Sale <-> Warehouse <-> Factory)
+  if (prod?.actionTrigger) {
+    const isStartOrPostpone =
+      prod.actionTrigger === "SALE_OPEN_RESERVE_BOOKING" ||
+      prod.actionTrigger === "CUSTOMER_POSTPONE_SIGNAL";
+    const prodScore = isStartOrPostpone
+      ? 94
+      : prodBlockedByOps
+      ? 88
+      : prodNotifyReady
+      ? 76
+      : 70;
+    const prodLabel =
+      prod.actionTrigger === "SALE_OPEN_RESERVE_BOOKING"
+        ? prod.hasActiveFlow
+          ? "Complete Reserve Booking (Production Flow)"
+          : "Start Production Flow (Reserve Booking)"
+        : prod.actionTrigger === "CUSTOMER_POSTPONE_SIGNAL"
+        ? "Update schedule in Production Flow"
+        : prodNotifyReady
+        ? "Confirm loading date in Production Flow"
+        : prod.waitingOn === "WAREHOUSE"
+        ? "Check Warehouse plan (Production Flow)"
+        : "Check Factory status (Production Flow)";
+
+    candidates.push({
+      score: prodScore,
+      option: {
+        id: "open-progress",
+        kind: "OPEN_PROGRESS",
+        label: prodLabel,
+        recommended: false,
+        evidenceHint: prod.detailHint || prod.statusLabel,
+      },
+    });
+  }
+
   // 3. Direct Activity Update (core daily CRM action after LINE, offline call, or internal work)
-  const hasRealChannel = candidates.length > 0;
+  const hasRealChannel = candidates.some(
+    (c) => c.option.kind === "REPLY_WHATSAPP" || c.option.kind === "REPLY_GMAIL"
+  );
   const logHint = summaryPhoneHint
     ? `Post update directly to this card · ${summaryPhoneHint}`
     : "Post update directly to this card";
-  const logScore = !hasRealChannel ? 84 : 62;
+  const logScore = !hasRealChannel && !prod?.actionTrigger ? 84 : 62;
 
   candidates.push({
     score: logScore,

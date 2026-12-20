@@ -301,3 +301,132 @@ test("decision-options: Sales-First ranking prioritizes closing actions (WhatsAp
   });
   assert.equal(watchingOptions.some((o) => o.recommended), false);
 });
+
+test("decision-options Phase 3: Production Flow closed-loop prioritizes Factory ready-date notification and prevents nagging customer while waiting on Factory/Warehouse", () => {
+  const now = new Date("2026-12-20T10:00:00+07:00");
+
+  // 1. Factory confirmed ready date -> Sale's turn to notify customer on WhatsApp #1 with production prompt hint!
+  const readyOptions = buildDealDecisionOptions({
+    dealTopic: "Order 12/26 (ตู้8)",
+    cachedClosingNote: "รอวันผลิตเสร็จ",
+    cachedHeadline: "Factory ยืนยันแผนผลิตแล้ว",
+    lastActivityAt: "2026-12-19T05:00:00.000Z",
+    siblingOpenDealCount: 1,
+    whatsapp: {
+      lastMessageAt: "2026-12-19T08:00:00.000Z",
+      lastCustomerMessageAt: "2026-12-18T08:00:00.000Z",
+      isUnanswered: false,
+      isPinnedToDeal: true,
+    },
+    gmail: null,
+    productionFlow: {
+      hasActiveFlow: true,
+      boardBucket: "READY_CONFIRMED",
+      currentStepCode: "SALE_CONFIRM_LOADING",
+      currentStepTitle: "รับทราบและแจ้งลูกค้า",
+      waitingOn: "SALE",
+      statusLabel: "Your turn · Notify customer (Ready)",
+      detailHint: "Factory ready: 18 Jan 2027",
+      slaOverdue: false,
+      slaDueDateIso: null,
+      confirmedReadyDateIso: "2027-01-18",
+      estimatedReadyDateIso: null,
+      pendingReason: null,
+      pendingMaterialNames: [],
+      actionTrigger: "NOTIFY_CUSTOMER_READY_DATE",
+      blockedByInternalOps: false,
+    },
+    companyHolidays: [],
+    ownerLeaveDates: [],
+    now,
+  });
+
+  assert.equal(readyOptions[0].kind, "REPLY_WHATSAPP");
+  assert.equal(readyOptions[0].recommended, true);
+  assert.match(readyOptions[0].label, /Notify ready date/i);
+  assert.match(readyOptions[0].draftPromptHint || "", /18 Jan 2027/);
+  assert.ok(readyOptions.some((o) => o.kind === "OPEN_PROGRESS"));
+
+  // 2. Waiting on Warehouse (blockedByInternalOps=true, no unanswered chat) -> Anti-nag guard puts Open Production Flow #1 instead of chasing customer!
+  const waitingWarehouseOptions = buildDealDecisionOptions({
+    dealTopic: "Order 12/26 (ตู้9)",
+    cachedClosingNote: "รอคลังลงแผนผลิต",
+    cachedHeadline: "เปิดใบจองแล้ว ส่งต่อให้คลังลงแผนผลิต",
+    lastActivityAt: "2026-12-19T05:00:00.000Z",
+    siblingOpenDealCount: 1,
+    whatsapp: {
+      lastMessageAt: "2026-12-19T08:00:00.000Z",
+      lastCustomerMessageAt: "2026-12-18T08:00:00.000Z",
+      isUnanswered: false,
+      isPinnedToDeal: true,
+    },
+    gmail: null,
+    productionFlow: {
+      hasActiveFlow: true,
+      boardBucket: "WAITING_PLAN",
+      currentStepCode: "WAREHOUSE_PLAN",
+      currentStepTitle: "ลงแผนผลิตสินค้า",
+      waitingOn: "WAREHOUSE",
+      statusLabel: "Waiting on Warehouse · Production plan",
+      detailHint: "SLA due 23 Dec 2026",
+      slaOverdue: false,
+      slaDueDateIso: "2026-12-23",
+      confirmedReadyDateIso: null,
+      estimatedReadyDateIso: null,
+      pendingReason: null,
+      pendingMaterialNames: [],
+      actionTrigger: "WAITING_WAREHOUSE",
+      blockedByInternalOps: true,
+    },
+    companyHolidays: [],
+    ownerLeaveDates: [],
+    now,
+  });
+
+  assert.equal(waitingWarehouseOptions[0].kind, "OPEN_PROGRESS");
+  assert.match(waitingWarehouseOptions[0].label, /Warehouse/i);
+
+  // 3. Pending Materials at Factory -> surfaces BOTH Check Factory status & Update customer on delay
+  const delayOptions = buildDealDecisionOptions({
+    dealTopic: "#OEM Cream 88",
+    cachedClosingNote: "รอขวดจากโรงงาน",
+    cachedHeadline: "โรงงานรอขวดบรรจุภัณฑ์",
+    lastActivityAt: "2026-12-19T05:00:00.000Z",
+    siblingOpenDealCount: 1,
+    whatsapp: null,
+    gmail: {
+      latestDateIso: "2026-12-19T08:00:00.000Z",
+      latestSubject: "Re: #OEM Cream 88",
+      isUnanswered: false,
+      customerEmail: "buyer@client.com",
+      threadId: "th-9",
+      mailboxSlot: "primary",
+    },
+    productionFlow: {
+      hasActiveFlow: true,
+      boardBucket: "PENDING_MATERIAL",
+      currentStepCode: "FACTORY_CONFIRM",
+      currentStepTitle: "ยืนยันแผนเข้าคลัง",
+      waitingOn: "FACTORY",
+      statusLabel: "Waiting on Factory · Pending Materials",
+      detailHint: "Est. 28 Jan 2027 · Waiting: Orange Jar 50g",
+      slaOverdue: false,
+      slaDueDateIso: null,
+      confirmedReadyDateIso: null,
+      estimatedReadyDateIso: "2027-01-28",
+      pendingReason: "Waiting on supplier",
+      pendingMaterialNames: ["Orange Jar 50g"],
+      actionTrigger: "NOTIFY_CUSTOMER_FACTORY_DELAY",
+      blockedByInternalOps: true,
+    },
+    companyHolidays: [],
+    ownerLeaveDates: [],
+    now,
+  });
+
+  assert.equal(delayOptions[0].kind, "OPEN_PROGRESS");
+  const delayGmail = delayOptions.find((o) => o.kind === "REPLY_GMAIL");
+  assert.ok(delayGmail);
+  assert.match(delayGmail.label, /Update customer on delay/i);
+  assert.match(delayGmail.draftPromptHint || "", /Orange Jar 50g/);
+});

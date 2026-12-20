@@ -1,10 +1,12 @@
 import type { AgentActionPlanDTO, AiOverviewScope } from "@/lib/ai-agent/types";
 import type { AiDecisionOptionDTO } from "./decision-options";
+import type { ProductionFlowSignalDTO } from "./production-flow-signals";
 
 export type AiQueueUrgency = "CRITICAL" | "ACTION_NEEDED" | "WATCHING";
 
 export type AiQueueReasonCode =
   | "PENDING_AI_PLAN"
+  | "PRODUCTION_SALE_TURN"
   | "UNREPLIED_GMAIL"
   | "UNREPLIED_WHATSAPP"
   | "UNREPLIED_LINE"
@@ -42,6 +44,7 @@ export interface PipelineAiQueueCandidate {
   dueDate: string | null;
   progressCurrentStepTitle: string | null;
   progressSlaOverdue: boolean;
+  productionFlow?: ProductionFlowSignalDTO | null;
   cachedHeadline: string | null;
   cachedClosingNote: string | null;
   cachedOverviewAt: string | null;
@@ -70,6 +73,7 @@ export interface PipelineAiQueueItemDTO {
   dueDate: string | null;
   latestCustomerMsgAt: string | null;
   progressCurrentStepTitle: string | null;
+  productionFlow?: ProductionFlowSignalDTO | null;
   cachedHeadline: string | null;
   cachedClosingNote: string | null;
   cachedOverviewAt: string | null;
@@ -170,6 +174,32 @@ export function scorePipelineAiQueueCandidate(
     });
   }
 
+  if (
+    c.productionFlow?.actionTrigger === "NOTIFY_CUSTOMER_READY_DATE" ||
+    c.productionFlow?.actionTrigger === "NOTIFY_CUSTOMER_RESCHEDULED"
+  ) {
+    score += 85;
+    reasons.push({
+      code: "PRODUCTION_SALE_TURN",
+      label: c.productionFlow.statusLabel,
+      severity: "critical",
+    });
+  } else if (c.productionFlow?.actionTrigger === "CUSTOMER_POSTPONE_SIGNAL") {
+    score += 75;
+    reasons.push({
+      code: "PRODUCTION_SALE_TURN",
+      label: "Customer Schedule Change",
+      severity: "warning",
+    });
+  } else if (c.productionFlow?.actionTrigger === "SALE_OPEN_RESERVE_BOOKING") {
+    score += 62;
+    reasons.push({
+      code: "PRODUCTION_SALE_TURN",
+      label: "Start Production Flow",
+      severity: "warning",
+    });
+  }
+
   if (c.progressSlaOverdue) {
     score += 55;
     reasons.push({
@@ -218,6 +248,7 @@ export function scorePipelineAiQueueCandidate(
     dueDate: c.dueDate,
     latestCustomerMsgAt: c.latestCustomerMsgAt,
     progressCurrentStepTitle: c.progressCurrentStepTitle,
+    productionFlow: c.productionFlow ?? null,
     cachedHeadline: c.cachedHeadline,
     cachedClosingNote: c.cachedClosingNote,
     cachedOverviewAt: c.cachedOverviewAt,

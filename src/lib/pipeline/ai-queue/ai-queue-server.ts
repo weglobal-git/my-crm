@@ -18,6 +18,7 @@ import {
   buildDealDecisionOptions,
   type ChannelRecencySignal,
 } from "./decision-options";
+import { extractProductionFlowSignal } from "./production-flow-signals";
 
 /**
  * 0-Token RBAC-Scoped Pipeline AI Manager Queue:
@@ -38,7 +39,14 @@ export async function getPipelineAiQueueForActor(
         accessWhere,
         {
           status: "OPEN",
-          OR: [{ aiEnabled: true }, { hasPendingAiPlan: true }],
+          OR: [
+            { aiEnabled: true },
+            { hasPendingAiPlan: true },
+            {
+              progressFlow: { is: { status: "ACTIVE" } },
+              progressBoardBucket: { not: "COMPLETED" },
+            },
+          ],
         },
       ],
     },
@@ -53,10 +61,32 @@ export async function getPipelineAiQueueForActor(
       aiEnabled: true,
       hasPendingAiPlan: true,
       aiRiskLevel: true,
+      progressBoardBucket: true,
       progressCurrentStepTitle: true,
       progressSlaDueAt: true,
+      factoryConfirmedReadyDate: true,
+      factoryReadyDateAcknowledgedAt: true,
+      goodsLoadingDate: true,
       updatedAt: true,
       ownerId: true,
+      progressFlow: {
+        select: {
+          status: true,
+          steps: {
+            orderBy: { order: "asc" },
+            select: {
+              order: true,
+              code: true,
+              title: true,
+              status: true,
+              boardBucket: true,
+              slaDueAt: true,
+              dataJson: true,
+              ownerDepartment: { select: { name: true } },
+            },
+          },
+        },
+      },
       company: {
         select: {
           id: true,
@@ -183,6 +213,29 @@ export async function getPipelineAiQueueForActor(
       d.aiIntelligence?.commercialSnapshotJson,
       d.aiIntelligence?.summaryText
     );
+    const productionFlow = extractProductionFlowSignal({
+      progressBoardBucket: d.progressBoardBucket,
+      progressCurrentStepTitle: d.progressCurrentStepTitle,
+      progressSlaDueAt: d.progressSlaDueAt,
+      factoryConfirmedReadyDate: d.factoryConfirmedReadyDate,
+      factoryReadyDateAcknowledgedAt: d.factoryReadyDateAcknowledgedAt,
+      goodsLoadingDate: d.goodsLoadingDate,
+      flowStatus: d.progressFlow?.status ?? null,
+      steps: d.progressFlow?.steps.map((s) => ({
+        order: s.order,
+        code: s.code,
+        title: s.title,
+        status: s.status,
+        boardBucket: s.boardBucket,
+        slaDueAt: s.slaDueAt,
+        dataJson: s.dataJson,
+        ownerDepartmentName: s.ownerDepartment?.name ?? null,
+      })),
+      recentContextText: [cachedMeta.headline, cachedMeta.closingNote]
+        .filter(Boolean)
+        .join(" "),
+      now,
+    });
     const riskLevel =
       d.aiRiskLevel === "CRITICAL" || d.aiRiskLevel === "WARNING" ? d.aiRiskLevel : null;
 
@@ -208,6 +261,7 @@ export async function getPipelineAiQueueForActor(
       dueDate: d.dueDate ? d.dueDate.toISOString() : null,
       progressCurrentStepTitle: d.progressCurrentStepTitle ?? null,
       progressSlaOverdue,
+      productionFlow,
       cachedHeadline: cachedMeta.headline,
       cachedClosingNote: cachedMeta.closingNote,
       cachedOverviewAt: cachedMeta.generatedAt,
@@ -352,6 +406,7 @@ export async function getPipelineAiQueueForActor(
       whatsapp: whatsappSignal,
       gmail: gmailSignal,
       companyPhone,
+      productionFlow: item.productionFlow ?? null,
       isWatchingOnly: item.urgency === "WATCHING",
       companyHolidays,
       ownerLeaveDates,
