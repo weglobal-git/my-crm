@@ -52,7 +52,9 @@ import {
 import {
   ALLOWED_COMPANY_GMAIL_DOMAIN,
   isAllowedCompanyGmailEmail,
+  resolveHybridReplySafetyHeaders,
   resolveSafeGmailThreadId,
+  type GmailSenderMode,
 } from "@/lib/gmail/user-gmail-core";
 import { deduplicateEntityGmailMessages } from "@/lib/gmail/account-gmail-core";
 
@@ -199,6 +201,7 @@ export async function sendTrackedPitchEmail(params: {
   signatureText?: string | null;
   attachments?: GmailOutgoingAttachment[] | null;
   userId: string;
+  senderMode?: GmailSenderMode | null;
   followUpDays?: number;
   threadId?: string | null;
   threadOwnerEmail?: string | null;
@@ -213,7 +216,7 @@ export async function sendTrackedPitchEmail(params: {
   nextStage: string;
   nextFollowUpAt: string | null;
 }> {
-  const myAccount = await requireUserGmailClientForSend(params.userId);
+  const myAccount = await requireUserGmailClientForSend(params.userId, params.senderMode);
   const myEmail = myAccount.emailAddress;
   const parsedTo = parseEmailAddressList(params.to);
   if (parsedTo.length === 0) {
@@ -226,9 +229,17 @@ export async function sendTrackedPitchEmail(params: {
     );
   }
   const toSet = new Set(externalTo);
-  const externalCc = parseEmailAddressList(params.cc).filter(
+  const baseCc = parseEmailAddressList(params.cc).filter(
     (addr) => addr !== myEmail && !toSet.has(addr)
   );
+  const hybridHeaders = resolveHybridReplySafetyHeaders({
+    senderMode: myAccount.senderMode,
+    senderEmail: myEmail,
+    teamInboxEmail: myAccount.teamInboxEmail,
+    existingTo: externalTo,
+    existingCc: baseCc,
+  });
+  const externalCc = hybridHeaders.cc;
   const ccSet = new Set(externalCc);
   const externalBcc = parseEmailAddressList(params.bcc).filter(
     (addr) => addr !== myEmail && !toSet.has(addr) && !ccSet.has(addr)
@@ -239,6 +250,7 @@ export async function sendTrackedPitchEmail(params: {
     to: externalTo.join(", "),
     cc: externalCc.length > 0 ? externalCc.join(", ") : null,
     bcc: externalBcc.length > 0 ? externalBcc.join(", ") : null,
+    replyTo: hybridHeaders.replyTo,
     subject: params.subject.trim(),
     body: params.body.trim(),
     quotedText: params.quotedText?.trim() || null,

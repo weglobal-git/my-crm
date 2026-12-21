@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import { sendTrackedPitchEmail } from "@/lib/plan/gmail-client";
 import type { GmailOutgoingAttachment } from "@/lib/gmail/gmail-mime-core";
+import { normalizeGmailSenderMode } from "@/lib/gmail/user-gmail-core";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +19,7 @@ export async function POST(request: NextRequest) {
       signatureHtml?: string | null;
       signatureText?: string | null;
       attachments?: GmailOutgoingAttachment[] | null;
+      senderMode?: string | null;
       followUpDays?: number;
       threadId?: string | null;
       threadOwnerEmail?: string | null;
@@ -51,6 +53,7 @@ export async function POST(request: NextRequest) {
       signatureText: typeof body.signatureText === "string" ? body.signatureText : null,
       attachments: Array.isArray(body.attachments) ? body.attachments : null,
       userId: actor.userId,
+      senderMode: normalizeGmailSenderMode(body.senderMode),
       followUpDays: typeof body.followUpDays === "number" ? body.followUpDays : 5,
       threadId: typeof body.threadId === "string" ? body.threadId : null,
       threadOwnerEmail:

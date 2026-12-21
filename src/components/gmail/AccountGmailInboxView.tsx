@@ -432,6 +432,7 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
       const res = await sendAccountGmailAction({
         companyId,
         dealId,
+        senderMode: extras?.senderMode ?? null,
         mailboxSlot: composerMailboxSlot,
         threadOwnerEmail: composerTargetMsg?.mailboxEmail ?? null,
         to: replyTo.trim(),
@@ -488,6 +489,7 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
     const res = await saveAccountGmailDraftAction({
       companyId,
       dealId,
+      senderMode: extras?.senderMode ?? null,
       mailboxSlot: composerMailboxSlot,
       threadOwnerEmail: composerTargetMsg?.mailboxEmail ?? null,
       to: replyTo.trim(),

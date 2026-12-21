@@ -330,6 +330,7 @@ export function buildRichRawMimeMessage(params: {
   to: string;
   cc?: string | null;
   bcc?: string | null;
+  replyTo?: string | null;
   subject: string;
   body: string;
   quotedText?: string | null;
@@ -376,11 +377,13 @@ export function buildRichRawMimeMessage(params: {
     `--${altBoundary}--`,
   ].join("\r\n");
 
+  const safeReplyTo = params.replyTo?.replace(/[\r\n]+/g, " ").trim() || null;
   const headers = [
     `From: ${params.from}`,
     `To: ${params.to}`,
     ...(params.cc ? [`Cc: ${params.cc}`] : []),
     ...(params.bcc ? [`Bcc: ${params.bcc}`] : []),
+    ...(safeReplyTo ? [`Reply-To: ${safeReplyTo}`] : []),
     `Subject: ${encodeMimeHeaderUtf8(params.subject)}`,
     ...(params.inReplyTo ? [`In-Reply-To: ${params.inReplyTo}`] : []),
     ...(referencesHeader ? [`References: ${referencesHeader}`] : []),

@@ -54,7 +54,9 @@ import {
 import {
   ALLOWED_COMPANY_GMAIL_DOMAIN,
   isAllowedCompanyGmailEmail,
+  resolveHybridReplySafetyHeaders,
   resolveSafeGmailThreadId,
+  type GmailSenderMode,
 } from "./user-gmail-core";
 
 export const CRM_GMAIL_SECONDARY_CONFIG_ID = "crm_gmail_oauth_secondary";
@@ -590,6 +592,7 @@ export interface PreparedAccountGmailCompose {
  */
 export async function prepareAccountGmailCompose(params: {
   senderUserId: string;
+  senderMode?: GmailSenderMode | null;
   mailboxSlot?: GmailMailboxSlot;
   threadOwnerEmail?: string | null;
   to: string;
@@ -605,7 +608,10 @@ export async function prepareAccountGmailCompose(params: {
   references?: string | null;
   quotedText?: string | null;
 }): Promise<PreparedAccountGmailCompose> {
-  const myAccount = await requireUserGmailClientForSend(params.senderUserId);
+  const myAccount = await requireUserGmailClientForSend(
+    params.senderUserId,
+    params.senderMode
+  );
   const { active } = await loadAllCompanyMailboxSnapshot();
   const connectedEmails = new Set(active.map((m) => m.emailAddress));
   const myEmail = myAccount.emailAddress;
@@ -617,7 +623,15 @@ export async function prepareAccountGmailCompose(params: {
   if (externalTo.length === 0) throw new Error(`Cannot send email to your own connected address (${myEmail}).`);
 
   const toSet = new Set(externalTo);
-  const cleanCc = parseEmailAddressList(params.cc).filter((addr) => addr !== myEmail && !toSet.has(addr));
+  const baseCc = parseEmailAddressList(params.cc).filter((addr) => addr !== myEmail && !toSet.has(addr));
+  const hybridHeaders = resolveHybridReplySafetyHeaders({
+    senderMode: myAccount.senderMode,
+    senderEmail: myEmail,
+    teamInboxEmail: myAccount.teamInboxEmail,
+    existingTo: externalTo,
+    existingCc: baseCc,
+  });
+  const cleanCc = hybridHeaders.cc;
   const ccSet = new Set(cleanCc);
   const cleanBcc = parseEmailAddressList(params.bcc).filter(
     (addr) => addr !== myEmail && !toSet.has(addr) && !ccSet.has(addr)
@@ -636,6 +650,7 @@ export async function prepareAccountGmailCompose(params: {
     to: externalTo.join(", "),
     cc: cleanCc.length > 0 ? cleanCc.join(", ") : null,
     bcc: cleanBcc.length > 0 ? cleanBcc.join(", ") : null,
+    replyTo: hybridHeaders.replyTo,
     subject: cleanSubject,
     body: cleanBody,
     quotedText: params.quotedText?.trim() || null,
@@ -667,6 +682,7 @@ export async function prepareAccountGmailCompose(params: {
 /** Sends a real outbound email via the logged-in user's own @carebeau-enjoy.com Gmail. */
 export async function sendAccountGmailMessage(params: {
   senderUserId: string;
+  senderMode?: GmailSenderMode | null;
   mailboxSlot?: GmailMailboxSlot;
   threadOwnerEmail?: string | null;
   to: string;

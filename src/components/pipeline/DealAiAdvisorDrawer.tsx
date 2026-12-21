@@ -455,6 +455,8 @@ export function DealAiAdvisorDrawer({
           turn.draftAction.channel === 'EMAIL'
             ? (turn.editedEmailMailboxSlot ?? turn.draftAction.emailMailboxSlot ?? 'primary')
             : null,
+        emailSenderMode:
+          turn.draftAction.channel === 'EMAIL' ? options?.extras?.senderMode ?? null : null,
         emailThreadId: turn.draftAction.emailThreadId ?? null,
         emailInReplyTo: turn.draftAction.emailInReplyTo ?? null,
         emailReferences: turn.draftAction.emailReferences ?? null,

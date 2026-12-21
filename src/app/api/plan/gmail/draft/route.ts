@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import { createAccountGmailDraft } from "@/lib/gmail/account-gmail-draft";
 import type { GmailOutgoingAttachment } from "@/lib/gmail/gmail-mime-core";
+import { normalizeGmailSenderMode } from "@/lib/gmail/user-gmail-core";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +18,7 @@ export async function POST(request: NextRequest) {
       signatureHtml?: string | null;
       signatureText?: string | null;
       attachments?: GmailOutgoingAttachment[] | null;
+      senderMode?: string | null;
       threadId?: string | null;
       threadOwnerEmail?: string | null;
       inReplyTo?: string | null;
@@ -36,6 +38,7 @@ export async function POST(request: NextRequest) {
 
     const result = await createAccountGmailDraft({
       senderUserId: actor.userId,
+      senderMode: normalizeGmailSenderMode(body.senderMode),
       mailboxSlot: "primary",
       threadOwnerEmail:
         typeof body.threadOwnerEmail === "string"

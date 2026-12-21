@@ -41,6 +41,7 @@ export async function executeDealAiAdvisorActionForActor(
     emailBcc?: string | null;
     emailSubject?: string | null;
     emailMailboxSlot?: 'primary' | 'secondary' | null;
+    emailSenderMode?: 'team' | 'personal' | null;
     emailThreadId?: string | null;
     emailInReplyTo?: string | null;
     emailReferences?: string | null;
@@ -174,6 +175,7 @@ export async function executeDealAiAdvisorActionForActor(
       if (input.saveAsGmailDraft) {
         const draft = await createAccountGmailDraft({
           senderUserId: actor.id,
+          senderMode: input.emailSenderMode ?? null,
           mailboxSlot: slot,
           to: toAddr,
           cc: input.emailCc?.trim() || null,
@@ -195,6 +197,7 @@ export async function executeDealAiAdvisorActionForActor(
       } else {
         const sent = await sendAccountGmailMessage({
           senderUserId: actor.id,
+          senderMode: input.emailSenderMode ?? null,
           mailboxSlot: slot,
           to: toAddr,
           cc: input.emailCc?.trim() || null,

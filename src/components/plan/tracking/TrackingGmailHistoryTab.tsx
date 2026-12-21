@@ -70,6 +70,7 @@ interface TrackingGmailHistoryTabProps {
     signatureHtml?: string | null;
     signatureText?: string | null;
     attachments?: GmailOutgoingAttachment[] | null;
+    senderMode?: "team" | "personal" | null;
     followUpDays: number;
     threadId?: string | null;
     threadOwnerEmail?: string | null;
@@ -406,6 +407,7 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
         signatureHtml: extras?.signatureHtml ?? null,
         signatureText: extras?.signatureText ?? null,
         attachments: extras?.attachments ?? null,
+        senderMode: extras?.senderMode ?? null,
         followUpDays,
         threadId: composerMode === "forward" ? null : replyThreadId,
         threadOwnerEmail: composerTargetMsg?.mailboxEmail ?? null,
@@ -438,6 +440,7 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
         signatureHtml: extras?.signatureHtml ?? null,
         signatureText: extras?.signatureText ?? null,
         attachments: extras?.attachments ?? null,
+        senderMode: extras?.senderMode ?? null,
         threadId: composerMode === "forward" ? null : replyThreadId,
         threadOwnerEmail: composerTargetMsg?.mailboxEmail ?? null,
         inReplyTo: composerMode === "forward" ? null : replyInReplyTo,

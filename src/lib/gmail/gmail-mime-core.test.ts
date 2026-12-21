@@ -22,6 +22,7 @@ test("gmail-mime-core: builds multipart/alternative with Rich HTML, Signature, a
     to: "buyer@example.com",
     cc: "colleague@example.com",
     bcc: "boss@carebeau-enjoy.com",
+    replyTo: "export@carebeau-enjoy.com",
     subject: "Quotation ใบเสนอราคา Carebeau",
     body: "Hi Mouad,\n\nHere is our **updated pricing** for [Carebeau Catalog](https://www.carebeau-enjoy.com):\n\n- Keratin 500ml\n- Hair Serum 100ml",
     signatureHtml: buildRichSignatureHtml(sig),
@@ -30,6 +31,7 @@ test("gmail-mime-core: builds multipart/alternative with Rich HTML, Signature, a
 
   const decoded = decodeBase64Url(raw);
   assert.match(decoded, /Bcc: boss@carebeau-enjoy\.com/);
+  assert.match(decoded, /Reply-To: export@carebeau-enjoy\.com/);
   assert.match(decoded, /Content-Type: multipart\/alternative/);
   assert.match(decoded, /Content-Type: text\/plain; charset="UTF-8"/);
   assert.match(decoded, /Content-Type: text\/html; charset="UTF-8"/);

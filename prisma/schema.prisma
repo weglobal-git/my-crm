@@ -47,6 +47,7 @@ model User {
   lineNotifyEnabled     Boolean                  @default(true)
   lineLinkCode          String?                  @unique
   lineLinkCodeExpiresAt DateTime?
+  gmailSignatureJson    Json?
   createdAt             DateTime                 @default(now())
   updatedAt             DateTime                 @updatedAt
   lastActive            DateTime                 @default(now())

@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import {
+  Check,
   ChevronDown,
   Forward,
   Languages,
@@ -16,6 +17,10 @@ import {
   shortMailboxTag,
   type UnifiedGmailComposeMode,
 } from "@/lib/gmail/unified-gmail-core";
+import type {
+  GmailSenderMode,
+  GmailSenderOptionDTO,
+} from "@/lib/gmail/user-gmail-core";
 import type { UnifiedGmailMailboxOption } from "./UnifiedGmailComposer";
 
 export interface UnifiedGmailRecipientHeaderProps {
@@ -27,7 +32,9 @@ export interface UnifiedGmailRecipientHeaderProps {
   onChangeMode?: (nextMode: UnifiedGmailComposeMode) => void;
   replyTo: string;
   onReplyToChange: (val: string) => void;
-  personalSenderEmail?: string | null;
+  senderOptions?: GmailSenderOptionDTO[];
+  selectedSenderMode?: GmailSenderMode;
+  onChangeSenderMode?: (mode: GmailSenderMode) => void;
   connectedMailboxes: UnifiedGmailMailboxOption[];
   selectedMailboxSlot: "primary" | "secondary";
   onChangeMailboxSlot?: (slot: "primary" | "secondary") => void;
@@ -64,7 +71,9 @@ export function UnifiedGmailRecipientHeader({
   onChangeMode,
   replyTo,
   onReplyToChange,
-  personalSenderEmail = null,
+  senderOptions = [],
+  selectedSenderMode = "team",
+  onChangeSenderMode,
   connectedMailboxes,
   selectedMailboxSlot,
   onChangeMailboxSlot,
@@ -88,9 +97,15 @@ export function UnifiedGmailRecipientHeader({
   onSelectLang,
 }: UnifiedGmailRecipientHeaderProps) {
   const [isModeMenuOpen, setIsModeMenuOpen] = useState(false);
+  const [isSenderMenuOpen, setIsSenderMenuOpen] = useState(false);
   void connectedMailboxes;
   void selectedMailboxSlot;
   void onChangeMailboxSlot;
+
+  const activeSender =
+    senderOptions.find((o) => o.mode === selectedSenderMode) ??
+    senderOptions[0] ??
+    null;
 
   return (
     <div className="px-3 py-2 border-b border-[#3A3B3C]/60 space-y-1.5">
@@ -175,15 +190,68 @@ export function UnifiedGmailRecipientHeader({
         />
 
         <div className="flex items-center gap-1.5 shrink-0 text-[11px] text-slate-400">
-          {personalSenderEmail && (
+          {activeSender && senderOptions.length > 1 && onChangeSenderMode ? (
+            <div className="relative">
+              <button
+                type="button"
+                disabled={isDone}
+                onClick={() => setIsSenderMenuOpen((v) => !v)}
+                title={`Sending from ${activeSender.emailAddress}${
+                  activeSender.routesRepliesToTeam
+                    ? " (replies route back to export@)"
+                    : " (Department Team Inbox)"
+                }`}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#252728] border border-[#3A3B3C] hover:border-[#4E4F50] text-[10.5px] text-slate-200 cursor-pointer disabled:opacity-60 max-w-[155px]"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-[#C7F33C] shrink-0" />
+                <span className="truncate">{activeSender.label}</span>
+                <ChevronDown className="w-2.5 h-2.5 text-slate-400 shrink-0" />
+              </button>
+              {isSenderMenuOpen && (
+                <div className="absolute right-0 top-7 z-40 w-64 rounded-xl bg-[#252728] border border-[#4E4F50] p-1 space-y-0.5">
+                  {senderOptions.map((opt) => (
+                    <button
+                      key={opt.mode}
+                      type="button"
+                      onClick={() => {
+                        setIsSenderMenuOpen(false);
+                        onChangeSenderMode(opt.mode);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left cursor-pointer ${
+                        opt.mode === activeSender.mode
+                          ? "bg-[#3A3B3C] text-[#C7F33C]"
+                          : "text-slate-200 hover:bg-[#303134]"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-medium truncate">
+                          {opt.emailAddress}
+                        </div>
+                        <div className="text-[10px] text-slate-400 truncate">
+                          {opt.mode === "team"
+                            ? "Export Team Inbox · Replies stay in export@"
+                            : opt.routesRepliesToTeam
+                              ? "Personal · Auto Reply-To & Cc export@"
+                              : "Personal company mailbox"}
+                        </div>
+                      </div>
+                      {opt.mode === activeSender.mode && (
+                        <Check className="w-3 h-3 shrink-0" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : activeSender ? (
             <span
-              title={`Sending as ${personalSenderEmail}`}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#252728] border border-[#3A3B3C] text-[10.5px] text-slate-300 max-w-[130px] truncate"
+              title={`Sending from ${activeSender.emailAddress}`}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#252728] border border-[#3A3B3C] text-[10.5px] text-slate-300 max-w-[150px] truncate"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-[#C7F33C] shrink-0" />
-              <span className="truncate">{shortMailboxTag(personalSenderEmail)}</span>
+              <span className="truncate">{shortMailboxTag(activeSender.emailAddress)}</span>
             </span>
-          )}
+          ) : null}
 
           {!showCc && onReplyCcChange && !isDone && (
             <button

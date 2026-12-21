@@ -141,3 +141,34 @@ export function formatForwardedMessageBlock(msg: {
     clipped,
   ].join("\n");
 }
+
+export function applyUnifiedGmailBodyFormat(params: {
+  text: string;
+  start: number;
+  end: number;
+  action: "bold" | "italic" | "bullet" | "numbered" | "link";
+  linkPayload?: { label: string; url: string };
+}): { nextText: string; caret: number } {
+  const { text, start, end, action, linkPayload } = params;
+  const selected = text.slice(start, end);
+  let replacement = selected;
+  if (action === "bold") replacement = `**${selected || "bold text"}**`;
+  else if (action === "italic") replacement = `*${selected || "italic text"}*`;
+  else if (action === "bullet") {
+    replacement = (selected || "Item")
+      .split("\n")
+      .map((l) => (l.startsWith("- ") ? l : `- ${l}`))
+      .join("\n");
+  } else if (action === "numbered") {
+    replacement = (selected || "Item")
+      .split("\n")
+      .map((l, i) => `${i + 1}. ${l.replace(/^\d+\.\s+/, "")}`)
+      .join("\n");
+  } else if (action === "link" && linkPayload) {
+    replacement = `[${selected || linkPayload.label}](${linkPayload.url})`;
+  }
+  return {
+    nextText: `${text.slice(0, start)}${replacement}${text.slice(end)}`,
+    caret: start + replacement.length,
+  };
+}

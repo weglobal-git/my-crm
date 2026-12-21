@@ -6,6 +6,7 @@ import type { GmailOutgoingAttachment } from "@/lib/gmail/gmail-mime-core";
 import {
   ALLOWED_COMPANY_GMAIL_DOMAIN,
   MY_GMAIL_NOT_CONNECTED_CODE,
+  type GmailSenderMode,
 } from "@/lib/gmail/user-gmail-core";
 
 export interface AccountGmailDraftResult {
@@ -64,6 +65,7 @@ function isMailboxNotConnectedError(err: unknown): boolean {
  */
 export async function createAccountGmailDraft(params: {
   senderUserId: string;
+  senderMode?: GmailSenderMode | null;
   mailboxSlot?: GmailMailboxSlot;
   threadOwnerEmail?: string | null;
   to: string;

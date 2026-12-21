@@ -5,14 +5,34 @@ import {
 import { sanitizeGmailReturnTo } from "./account-gmail-core";
 
 export const ALLOWED_COMPANY_GMAIL_DOMAIN = "carebeau-enjoy.com";
+export const TEAM_EXPORT_GMAIL_EMAIL = "export@carebeau-enjoy.com";
 export const MY_GMAIL_NOT_CONNECTED_CODE = "MY_GMAIL_NOT_CONNECTED";
+
+export type GmailSenderMode = "team" | "personal";
+
+export interface GmailSenderOptionDTO {
+  mode: GmailSenderMode;
+  emailAddress: string;
+  label: string;
+  /** True when sending from a personal address automatically sets Reply-To & Cc to export@ */
+  routesRepliesToTeam: boolean;
+}
 
 export interface MyGmailAccountStatusDTO {
   configured: boolean;
   allowedDomain: string;
+  /** True when user has a @carebeau-enjoy.com CRM email OR connected personal @carebeau-enjoy.com mailbox */
+  isCompanyMember: boolean;
+  /** True when user is authorized and at least one sending mailbox (Team export@ or Personal) is ready */
+  canSend: boolean;
+  teamInboxEmail: string | null;
+  teamInboxConnected: boolean;
+  /** True when user has connected their own personal @carebeau-enjoy.com mailbox */
   connected: boolean;
   keyMismatch: boolean;
   emailAddress: string | null;
+  defaultSenderMode: GmailSenderMode;
+  senderOptions: GmailSenderOptionDTO[];
   connectedAt: string | null;
   lastSyncedAt: string | null;
   signature: GmailSignatureFields | null;
@@ -21,8 +41,12 @@ export interface MyGmailAccountStatusDTO {
   connectHref: string;
 }
 
+export function normalizeGmailSenderMode(raw: unknown): GmailSenderMode {
+  return raw === "personal" ? "personal" : "team";
+}
+
 /**
- * Strictly allows ONLY company `@carebeau-enjoy.com` Gmail addresses (Model C).
+ * Strictly allows ONLY company `@carebeau-enjoy.com` Gmail addresses (Model C / Hybrid).
  * Rejects personal `@gmail.com`, subdomains, spoofing (`carebeau-enjoy.com.evil.com`),
  * or malformed strings.
  */
@@ -38,15 +62,61 @@ export function isAllowedCompanyGmailEmail(
   return domain === ALLOWED_COMPANY_GMAIL_DOMAIN;
 }
 
+export function canUserUseCompanyGmail(params: {
+  userLoginEmail?: string | null;
+  connectedPersonalEmail?: string | null;
+}): boolean {
+  return (
+    isAllowedCompanyGmailEmail(params.userLoginEmail) ||
+    isAllowedCompanyGmailEmail(params.connectedPersonalEmail)
+  );
+}
+
+/**
+ * Hybrid Team Inbox safety net:
+ * When a rep explicitly chooses to send from a personal `@carebeau-enjoy.com` address
+ * (e.g. `salesexport@`) instead of the department Team Inbox (`export@`), automatically
+ * sets `Reply-To: export@carebeau-enjoy.com` and appends `export@` to `Cc` so customer
+ * replies always return to `export@` and never bypass the department inbox.
+ */
+export function resolveHybridReplySafetyHeaders(params: {
+  senderMode: GmailSenderMode;
+  senderEmail: string;
+  teamInboxEmail?: string | null;
+  existingTo?: readonly string[];
+  existingCc?: readonly string[];
+}): { replyTo: string | null; cc: string[] } {
+  const sender = params.senderEmail.trim().toLowerCase();
+  const team = (params.teamInboxEmail || TEAM_EXPORT_GMAIL_EMAIL).trim().toLowerCase();
+  const cleanCc = [...(params.existingCc ?? [])];
+
+  if (
+    params.senderMode !== "personal" ||
+    !team ||
+    !isAllowedCompanyGmailEmail(team) ||
+    sender === team
+  ) {
+    return { replyTo: null, cc: cleanCc };
+  }
+
+  const alreadyTargeted = new Set(
+    [...(params.existingTo ?? []), ...cleanCc].map((a) => a.trim().toLowerCase())
+  );
+  if (!alreadyTargeted.has(team)) {
+    cleanCc.push(team);
+  }
+  return { replyTo: team, cc: cleanCc };
+}
+
 export function buildMyGmailAuthHref(returnTo?: string | null): string {
   const safePath = sanitizeGmailReturnTo(returnTo || "/profile?tab=gmail");
   return `/api/plan/gmail/auth?mode=user&returnTo=${encodeURIComponent(safePath)}`;
 }
 
 /**
- * Prevents Gmail 404 errors when User B replies from `salesexport@` to an email thread
- * that originally arrived in User A's `export@` mailbox (Gmail `threadId`s are mailbox-scoped,
- * while RFC `In-Reply-To` + `References` still thread conversations cleanly across mailboxes).
+ * Prevents Gmail 404 errors when replying from `export@` to a thread received in `salesexport@`
+ * (or vice versa). Gmail `threadId`s are mailbox-scoped, while RFC `In-Reply-To` + `References`
+ * thread conversations cleanly across mailboxes.
  */
 export function resolveSafeGmailThreadId(params: {
   threadId?: string | null;
@@ -62,20 +132,21 @@ export function resolveSafeGmailThreadId(params: {
 }
 
 /**
- * Builds a safe, user-specific SB Interlab Rich HTML Signature default:
+ * Builds a user-specific SB Interlab Rich HTML Signature default:
  * - Preserves `export@carebeau-enjoy.com`'s exact existing signature layout
- * - For all other `@carebeau-enjoy.com` staff, fills THEIR own name & email
- *   so sales reps never accidentally sign another manager's name or phone number.
+ * - For all other `@carebeau-enjoy.com` staff, fills THEIR own name & defaults the
+ *   reply email to `export@carebeau-enjoy.com` (department Team Inbox) unless customized.
  */
 export function buildDefaultSignatureForUser(params: {
   fullName?: string | null;
   emailAddress: string;
+  contactEmail?: string | null;
 }): GmailSignatureFields {
   const cleanEmail = params.emailAddress.trim().toLowerCase();
-  if (cleanEmail === "export@carebeau-enjoy.com") {
+  if (cleanEmail === TEAM_EXPORT_GMAIL_EMAIL) {
     return getDefaultGmailSignature(cleanEmail);
   }
-  const base = getDefaultGmailSignature(cleanEmail);
+  const base = getDefaultGmailSignature(TEAM_EXPORT_GMAIL_EMAIL);
   const displayName =
     params.fullName?.trim() ||
     cleanEmail.split("@")[0]?.replace(/[._-]+/g, " ") ||
@@ -85,7 +156,7 @@ export function buildDefaultSignatureForUser(params: {
     fullName: displayName,
     jobTitle: "Export Sales",
     mobile: "",
-    email: cleanEmail,
+    email: (params.contactEmail || TEAM_EXPORT_GMAIL_EMAIL).trim().toLowerCase(),
   };
 }
 
@@ -96,7 +167,7 @@ function asTrimmedString(value: unknown, fallback: string, maxLen = 160): string
 
 export function parseStoredUserSignature(
   raw: unknown,
-  fallback: { fullName?: string | null; emailAddress: string }
+  fallback: { fullName?: string | null; emailAddress: string; contactEmail?: string | null }
 ): GmailSignatureFields {
   const defaults = buildDefaultSignatureForUser(fallback);
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {

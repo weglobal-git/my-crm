@@ -313,6 +313,7 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
     signatureHtml?: string | null;
     signatureText?: string | null;
     attachments?: GmailOutgoingAttachment[] | null;
+    senderMode?: "team" | "personal" | null;
     followUpDays: number;
     threadId?: string | null;
     threadOwnerEmail?: string | null;

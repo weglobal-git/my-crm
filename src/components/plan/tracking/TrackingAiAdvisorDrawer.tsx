@@ -112,6 +112,7 @@ export interface TrackingAiAdvisorDrawerProps {
     signatureHtml?: string | null;
     signatureText?: string | null;
     attachments?: GmailOutgoingAttachment[] | null;
+    senderMode?: "team" | "personal" | null;
     followUpDays: number;
     threadId?: string | null;
     inReplyTo?: string | null;
@@ -426,6 +427,7 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
           signatureHtml: extras?.signatureHtml ?? null,
           signatureText: extras?.signatureText ?? null,
           attachments: extras?.attachments ?? null,
+          senderMode: extras?.senderMode ?? null,
           followUpDays: activeEmailCtx?.followUpDays ?? 5,
           threadId: turn.draftAction.emailThreadId ?? null,
           inReplyTo: turn.draftAction.emailInReplyTo ?? null,
@@ -681,6 +683,7 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
                             signatureHtml: extras.signatureHtml,
                             signatureText: extras.signatureText,
                             attachments: extras.attachments,
+                            senderMode: extras.senderMode,
                             threadId: turn.draftAction?.emailThreadId ?? null,
                             inReplyTo: turn.draftAction?.emailInReplyTo ?? null,
                             references: turn.draftAction?.emailReferences ?? null,

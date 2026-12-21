@@ -2,9 +2,10 @@
 
 import React, { useRef, useState } from "react";
 import { Loader2, Lock, MoreHorizontal, Paperclip } from "lucide-react";
-import type {
-  UnifiedGmailComposeMode,
-  UnifiedGmailRefineMode,
+import {
+  applyUnifiedGmailBodyFormat,
+  type UnifiedGmailComposeMode,
+  type UnifiedGmailRefineMode,
 } from "@/lib/gmail/unified-gmail-core";
 import {
   buildRichSignatureHtml,
@@ -14,7 +15,11 @@ import {
   type GmailOutgoingAttachment,
   type GmailSignatureFields,
 } from "@/lib/gmail/gmail-mime-core";
-import { ALLOWED_COMPANY_GMAIL_DOMAIN } from "@/lib/gmail/user-gmail-core";
+import {
+  ALLOWED_COMPANY_GMAIL_DOMAIN,
+  TEAM_EXPORT_GMAIL_EMAIL,
+  type GmailSenderMode,
+} from "@/lib/gmail/user-gmail-core";
 import { normalizeMultilineDraftText } from "@/lib/ai-agent/bilingual-draft-core";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import { UnifiedGmailAiBarAndToolbar } from "./UnifiedGmailAiBar";
@@ -40,6 +45,7 @@ export interface UnifiedGmailAiDraftResult {
 }
 
 export interface UnifiedGmailComposeExtras {
+  senderMode: GmailSenderMode;
   bcc: string;
   attachments: GmailOutgoingAttachment[];
   signatureHtml: string | null;
@@ -208,32 +214,39 @@ export const UnifiedGmailComposer = React.memo(function UnifiedGmailComposer({
   });
 
   const myGmail = useMyGmailAccount();
-  const isBlockedByStrictPersonalGmail =
-    !myGmail.isLoading && !myGmail.isConnected && !isDone;
+  const [chosenSenderMode, setChosenSenderMode] = useState<GmailSenderMode | null>(null);
+  const selectedSenderMode: GmailSenderMode =
+    chosenSenderMode && myGmail.senderOptions.some((o) => o.mode === chosenSenderMode)
+      ? chosenSenderMode
+      : myGmail.defaultSenderMode;
+  const activeSenderOption =
+    myGmail.senderOptions.find((o) => o.mode === selectedSenderMode) ??
+    myGmail.senderOptions[0] ??
+    null;
+  const isBlockedByStrictCompanyGmail =
+    !myGmail.isLoading && !myGmail.canSend && !isDone;
 
   const activeMailbox =
     connectedMailboxes.find((m) => m.slot === selectedMailboxSlot) ??
     connectedMailboxes[0] ??
     null;
-  const sigStorageKey = myGmail.myEmail || selectedMailboxSlot || "primary";
+  const sigStorageKey =
+    activeSenderOption?.emailAddress || myGmail.myEmail || selectedMailboxSlot || "primary";
   const [localSignature, setLocalSignature] = useState<GmailSignatureFields>(() =>
-    readSavedGmailSignature(sigStorageKey, myGmail.myEmail || activeMailbox?.emailAddress)
+    readSavedGmailSignature(sigStorageKey, activeSenderOption?.emailAddress || activeMailbox?.emailAddress)
   );
   const [prevSigKey, setPrevSigKey] = useState(sigStorageKey);
   if (sigStorageKey !== prevSigKey) {
     setPrevSigKey(sigStorageKey);
     setLocalSignature(
-      readSavedGmailSignature(sigStorageKey, myGmail.myEmail || activeMailbox?.emailAddress)
+      readSavedGmailSignature(sigStorageKey, activeSenderOption?.emailAddress || activeMailbox?.emailAddress)
     );
   }
   const signature = myGmail.signature ?? localSignature;
   const handleSignatureChange = (next: GmailSignatureFields) => {
     setLocalSignature(next);
-    if (myGmail.isConnected) {
-      myGmail.saveSignatureDebounced(next);
-    } else {
-      writeSavedGmailSignature(sigStorageKey, next);
-    }
+    if (myGmail.isCompanyMember) myGmail.saveSignatureDebounced(next);
+    else writeSavedGmailSignature(sigStorageKey, next);
   };
 
   const effectiveBcc = controlledBcc !== undefined ? controlledBcc : localBcc;
@@ -267,6 +280,7 @@ export const UnifiedGmailComposer = React.memo(function UnifiedGmailComposer({
     isEditingSubject || localEditSubject || mode === "forward" || mode === "new";
 
   const buildExtras = (): UnifiedGmailComposeExtras => ({
+    senderMode: selectedSenderMode,
     bcc: effectiveBcc.trim(),
     attachments,
     signatureHtml: !embedded && signature.enabled ? buildRichSignatureHtml(signature) : null,
@@ -305,30 +319,17 @@ export const UnifiedGmailComposer = React.memo(function UnifiedGmailComposer({
   ) => {
     if (previewLang === "TH") setPreviewLang("EN");
     const el = textareaRef.current;
-    const start = el?.selectionStart ?? replyBody.length;
-    const end = el?.selectionEnd ?? replyBody.length;
-    const selected = replyBody.slice(start, end);
-    let replacement = selected;
-
-    if (action === "bold") {
-      replacement = `**${selected || "bold text"}**`;
-    } else if (action === "italic") {
-      replacement = `*${selected || "italic text"}*`;
-    } else if (action === "bullet") {
-      const lines = (selected || "Item").split("\n");
-      replacement = lines.map((l) => (l.startsWith("- ") ? l : `- ${l}`)).join("\n");
-    } else if (action === "numbered") {
-      const lines = (selected || "Item").split("\n");
-      replacement = lines.map((l, i) => `${i + 1}. ${l.replace(/^\d+\.\s+/, "")}`).join("\n");
-    } else if (action === "link" && linkPayload) {
-      replacement = `[${selected || linkPayload.label}](${linkPayload.url})`;
-    }
-
-    onReplyBodyChange(`${replyBody.slice(0, start)}${replacement}${replyBody.slice(end)}`);
+    const { nextText, caret } = applyUnifiedGmailBodyFormat({
+      text: replyBody,
+      start: el?.selectionStart ?? replyBody.length,
+      end: el?.selectionEnd ?? replyBody.length,
+      action,
+      linkPayload,
+    });
+    onReplyBodyChange(nextText);
     requestAnimationFrame(() => {
       if (!el) return;
       el.focus();
-      const caret = start + replacement.length;
       el.setSelectionRange(caret, caret);
     });
   };
@@ -376,7 +377,7 @@ export const UnifiedGmailComposer = React.memo(function UnifiedGmailComposer({
   };
 
   const canSend =
-    myGmail.isConnected &&
+    myGmail.canSend &&
     !isSending &&
     !isAiDrafting &&
     !isThaiDirty &&
@@ -385,21 +386,21 @@ export const UnifiedGmailComposer = React.memo(function UnifiedGmailComposer({
 
   const innerContent = (
     <>
-      {isBlockedByStrictPersonalGmail && (
+      {isBlockedByStrictCompanyGmail && (
         <div className="px-3.5 py-2 rounded-t-2xl border-b border-[#3A3B3C]/70 bg-[#25241F]/80 flex items-center justify-between gap-2 text-[11px]">
           <div className="flex items-center gap-2 min-w-0 text-[#F3D06B]">
             <Lock className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">
-              {myGmail.keyMismatch
-                ? `Reconnect your @${ALLOWED_COMPANY_GMAIL_DOMAIN} Gmail to send`
-                : `Connect your @${ALLOWED_COMPANY_GMAIL_DOMAIN} Gmail to send emails`}
+              {myGmail.isCompanyMember
+                ? `Connect ${TEAM_EXPORT_GMAIL_EMAIL} or your @${ALLOWED_COMPANY_GMAIL_DOMAIN} Gmail`
+                : `Only @${ALLOWED_COMPANY_GMAIL_DOMAIN} accounts can send emails`}
             </span>
           </div>
           <a
             href={myGmail.getConnectHref()}
             className="inline-flex items-center px-2.5 py-1 rounded-full bg-[#C7F33C] hover:bg-[#b5dc35] text-black text-[10.5px] font-semibold transition-colors shrink-0"
           >
-            {myGmail.keyMismatch ? "Reconnect" : "Connect My Gmail"}
+            {myGmail.keyMismatch ? "Reconnect" : "Connect @carebeau"}
           </a>
         </div>
       )}
@@ -438,7 +439,9 @@ export const UnifiedGmailComposer = React.memo(function UnifiedGmailComposer({
         onChangeMode={onChangeMode}
         replyTo={replyTo}
         onReplyToChange={onReplyToChange}
-        personalSenderEmail={myGmail.myEmail}
+        senderOptions={myGmail.senderOptions}
+        selectedSenderMode={selectedSenderMode}
+        onChangeSenderMode={setChosenSenderMode}
         connectedMailboxes={connectedMailboxes}
         selectedMailboxSlot={selectedMailboxSlot}
         onChangeMailboxSlot={onChangeMailboxSlot}
@@ -537,8 +540,10 @@ export const UnifiedGmailComposer = React.memo(function UnifiedGmailComposer({
         onRunAiDraft={(refineMode) => void handleRunAiDraft(refineMode)}
         onApplyFormat={!isDone ? handleApplyFormat : undefined}
         onPickFiles={!embedded && !isDone ? (files) => void handlePickFiles(files) : undefined}
-        signature={!embedded && myGmail.isConnected ? signature : null}
-        signatureFallbackEmail={myGmail.myEmail || activeMailbox?.emailAddress}
+        signature={!embedded && myGmail.canSend ? signature : null}
+        signatureFallbackEmail={
+          activeSenderOption?.emailAddress || myGmail.myEmail || activeMailbox?.emailAddress
+        }
         onChangeSignature={handleSignatureChange}
         isSignatureOpen={isSignatureOpen}
         onToggleSignatureOpen={() => setIsSignatureOpen((v) => !v)}
@@ -548,7 +553,7 @@ export const UnifiedGmailComposer = React.memo(function UnifiedGmailComposer({
         canSend={canSend}
         isSending={isSending}
         primaryActionLabel={primaryActionLabel}
-        hasSaveDraft={Boolean(onSaveDraft && myGmail.isConnected)}
+        hasSaveDraft={Boolean(onSaveDraft && myGmail.canSend)}
         isSavingDraft={isSavingDraft}
         onSaveDraft={() => void handleSaveDraftClick()}
         canInsertPitch={canInsertPitch}

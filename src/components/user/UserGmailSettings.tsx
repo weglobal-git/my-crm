@@ -11,11 +11,13 @@ import {
   RotateCcw,
   ShieldCheck,
   Unlink,
+  Users,
 } from "lucide-react";
 import { SettingsGroup, SettingsRow } from "@/components/layout/SettingsLayout";
 import { useMyGmailAccount } from "@/components/ui/gmail/useMyGmailAccount";
 import {
   ALLOWED_COMPANY_GMAIL_DOMAIN,
+  TEAM_EXPORT_GMAIL_EMAIL,
   buildDefaultSignatureForUser,
 } from "@/lib/gmail/user-gmail-core";
 import type { GmailSignatureFields } from "@/lib/gmail/gmail-mime-core";
@@ -35,7 +37,7 @@ const SIGNATURE_FIELDS: ReadonlyArray<{
   { key: "fullName", label: "Full Name", placeholder: "Your full name" },
   { key: "jobTitle", label: "Job Title", placeholder: "Export Sales" },
   { key: "mobile", label: "Mobile", placeholder: "(+66) 8X-XXX-XXXX (WhatsApp, Line)" },
-  { key: "email", label: "Email", placeholder: `you@${ALLOWED_COMPANY_GMAIL_DOMAIN}` },
+  { key: "email", label: "Email", placeholder: TEAM_EXPORT_GMAIL_EMAIL },
   { key: "companyName", label: "Company", placeholder: "SB INTERLAB CO.,LTD" },
   { key: "addressLine1", label: "Address Line 1", placeholder: "9/1 Moo 6 Buengthonglang Lamlukka" },
   { key: "addressLine2", label: "Address Line 2", placeholder: "Pathumtanee Thailand 12150" },
@@ -45,8 +47,8 @@ const SIGNATURE_FIELDS: ReadonlyArray<{
 ];
 
 /**
- * Per-User Company Gmail (@carebeau-enjoy.com) & DB-backed Rich HTML Signature settings
- * inside Profile → My Gmail. Strictly flat dark UI (zero shadows, zero useEffect).
+ * Hybrid Team Inbox (export@ default + Personal @carebeau-enjoy.com Gmail + DB Signature)
+ * settings inside Profile → My Gmail & Signature. Strictly flat dark UI (zero shadows, zero useEffect).
  */
 export function UserGmailSettings({
   oauthStatus = null,
@@ -90,11 +92,13 @@ export function UserGmailSettings({
   };
 
   const handleResetSignature = () => {
-    if (!myGmail.myEmail) return;
+    const fallbackEmail =
+      myGmail.myEmail || myGmail.status?.userLoginEmail || TEAM_EXPORT_GMAIL_EMAIL;
     setDraftSig(
       buildDefaultSignatureForUser({
         fullName: myGmail.status?.userDisplayName,
-        emailAddress: myGmail.myEmail,
+        emailAddress: fallbackEmail,
+        contactEmail: TEAM_EXPORT_GMAIL_EMAIL,
       })
     );
   };
@@ -104,10 +108,11 @@ export function UserGmailSettings({
     setIsDisconnecting(true);
     try {
       await myGmail.disconnect();
-      setDraftSig(null);
       toast({
-        title: "Gmail disconnected",
-        description: "You can still read team email history, and reconnect anytime to send.",
+        title: "Personal Gmail disconnected",
+        description: myGmail.isCompanyMember
+          ? `You can still send via Team Inbox (${TEAM_EXPORT_GMAIL_EMAIL}) with your personal signature.`
+          : "You can still read team email history, and reconnect anytime to send.",
         type: "info",
       });
     } catch (err) {
@@ -127,7 +132,7 @@ export function UserGmailSettings({
         <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200 flex items-center gap-2.5">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           <span>
-            Your company Gmail account is connected. Emails and drafts will now send under your own identity.
+            Your company Gmail account is connected. Replies default to {TEAM_EXPORT_GMAIL_EMAIL} and personal sends automatically route replies back to {TEAM_EXPORT_GMAIL_EMAIL}.
           </span>
         </div>
       )}
@@ -142,7 +147,44 @@ export function UserGmailSettings({
         </div>
       )}
 
-      <SettingsGroup label="Company Gmail Identity">
+      <SettingsGroup label="Export Team Inbox (Default Sender)">
+        <SettingsRow>
+          <div className="flex items-start gap-3 w-full py-1.5">
+            <div className="relative w-10 h-10 rounded-full bg-[#252728] border border-[#4E4F50] flex items-center justify-center shrink-0">
+              <Users className="w-4 h-4 text-[#C7F33C]" />
+              <span
+                className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[#3A3B3C] ${
+                  myGmail.teamInboxConnected && myGmail.isCompanyMember
+                    ? "bg-emerald-400"
+                    : "bg-slate-600"
+                }`}
+              />
+            </div>
+            <div className="min-w-0 space-y-1 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-slate-100 text-[15px]">
+                  {myGmail.teamInboxEmail || TEAM_EXPORT_GMAIL_EMAIL}
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#252728] border border-[#4E4F50] text-[10.5px] font-medium text-slate-300">
+                  <ShieldCheck className="w-3 h-3 text-[#C7F33C]" />
+                  <span>@{ALLOWED_COMPANY_GMAIL_DOMAIN} team</span>
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 leading-relaxed max-w-2xl">
+                {myGmail.isLoading
+                  ? "Checking Team Inbox availability..."
+                  : myGmail.isCompanyMember && myGmail.teamInboxConnected
+                    ? `Active — outgoing CRM emails send from ${TEAM_EXPORT_GMAIL_EMAIL} with your personal signature below, so 100% of customer replies return to the department inbox.`
+                    : !myGmail.isCompanyMember
+                      ? `Read-only access — your login (${myGmail.status?.userLoginEmail || "non-company"}) is outside @${ALLOWED_COMPANY_GMAIL_DOMAIN}. Connect a @${ALLOWED_COMPANY_GMAIL_DOMAIN} Gmail below to unlock sending.`
+                      : `${TEAM_EXPORT_GMAIL_EMAIL} is not connected yet. Connect your @${ALLOWED_COMPANY_GMAIL_DOMAIN} Gmail below.`}
+              </p>
+            </div>
+          </div>
+        </SettingsRow>
+      </SettingsGroup>
+
+      <SettingsGroup label="My Personal Company Gmail (Optional Sync & Switcher)">
         <SettingsRow>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 w-full py-1.5">
             <div className="flex items-start gap-3 min-w-0">
@@ -159,25 +201,19 @@ export function UserGmailSettings({
                 />
               </div>
               <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold text-slate-100 text-[15px]">
-                    {myGmail.isLoading
-                      ? "Checking Gmail status..."
-                      : myGmail.isConnected
-                        ? myGmail.myEmail
-                        : myGmail.keyMismatch && myGmail.status?.emailAddress
-                          ? `${myGmail.status.emailAddress} (Reconnect required)`
-                          : "Not connected"}
-                  </span>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#252728] border border-[#4E4F50] text-[10.5px] font-medium text-slate-300">
-                    <ShieldCheck className="w-3 h-3 text-[#C7F33C]" />
-                    <span>@{ALLOWED_COMPANY_GMAIL_DOMAIN} only</span>
-                  </span>
-                </div>
+                <span className="font-semibold text-slate-100 text-[15px] block">
+                  {myGmail.isLoading
+                    ? "Checking personal Gmail..."
+                    : myGmail.isConnected
+                      ? myGmail.myEmail
+                      : myGmail.keyMismatch && myGmail.status?.emailAddress
+                        ? `${myGmail.status.emailAddress} (Reconnect required)`
+                        : "Not connected"}
+                </span>
                 <p className="text-xs text-slate-400 leading-relaxed max-w-xl">
                   {myGmail.isConnected
-                    ? "Outbound emails and Gmail drafts across Pipeline, Contact, Radar, and AI Manager send directly from your own company address while deal threads stay shared with the team."
-                    : `Connect your @${ALLOWED_COMPANY_GMAIL_DOMAIN} Google Workspace account to reply and send emails in CRM. Personal @gmail.com accounts are blocked; you can still read shared deal threads.`}
+                    ? `Synced for CRM customer threads only (internal & non-customer emails stay private). When sending from ${myGmail.myEmail}, CRM automatically sets Reply-To & Cc to ${TEAM_EXPORT_GMAIL_EMAIL}.`
+                    : `Connect your @${ALLOWED_COMPANY_GMAIL_DOMAIN} mailbox (e.g. salesexport@) so customer emails in your mailbox appear on CRM deals and unlock optional personal sending (with auto Reply-To ${TEAM_EXPORT_GMAIL_EMAIL}).`}
                 </p>
               </div>
             </div>
@@ -223,7 +259,7 @@ export function UserGmailSettings({
         </SettingsRow>
       </SettingsGroup>
 
-      {myGmail.isConnected && activeSig && (
+      {myGmail.isCompanyMember && activeSig && (
         <SettingsGroup label="Personal Rich HTML Signature">
           <SettingsRow>
             <div className="w-full py-2 space-y-4">
@@ -242,7 +278,7 @@ export function UserGmailSettings({
                   >
                     <span className="w-4 h-4 rounded-full bg-[#1C1C1D]" />
                   </span>
-                  <span>Append signature automatically to outgoing emails</span>
+                  <span>Append my personal signature automatically to outgoing emails</span>
                 </button>
 
                 <button

@@ -242,6 +242,7 @@ export function AiQueueDecisionPanel({
         emailSubject: isGmail ? draftState.emailSubject.trim() : null,
         emailThreadId: isGmail ? draftState.emailThreadId : null,
         emailMailboxSlot: isGmail ? draftState.emailMailboxSlot : null,
+        emailSenderMode: isGmail ? extras?.senderMode ?? null : null,
         signatureHtml: isGmail ? extras?.signatureHtml ?? null : null,
         signatureText: isGmail ? extras?.signatureText ?? null : null,
         attachments: isGmail ? extras?.attachments ?? null : null,

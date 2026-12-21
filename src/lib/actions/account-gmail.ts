@@ -26,6 +26,7 @@ import {
   type GmailMailboxSlot,
 } from "@/lib/gmail/account-gmail-core";
 import type { GmailOutgoingAttachment } from "@/lib/gmail/gmail-mime-core";
+import type { GmailSenderMode } from "@/lib/gmail/user-gmail-core";
 
 export interface AccountGmailActionResult<T> {
   success: boolean;
@@ -98,6 +99,7 @@ export async function getAccountGmailHistoryAction(input: {
 export async function sendAccountGmailAction(input: {
   companyId: string;
   dealId?: string | null;
+  senderMode?: GmailSenderMode | null;
   mailboxSlot?: GmailMailboxSlot;
   threadOwnerEmail?: string | null;
   to: string;
@@ -130,6 +132,7 @@ export async function sendAccountGmailAction(input: {
     const slot = normalizeGmailMailboxSlot(input.mailboxSlot);
     const data = await sendAccountGmailMessage({
       senderUserId: ctx.userId,
+      senderMode: input.senderMode ?? null,
       mailboxSlot: slot,
       threadOwnerEmail: input.threadOwnerEmail ?? null,
       to: input.to,
@@ -158,6 +161,7 @@ export async function sendAccountGmailAction(input: {
 export async function saveAccountGmailDraftAction(input: {
   companyId: string;
   dealId?: string | null;
+  senderMode?: GmailSenderMode | null;
   mailboxSlot?: GmailMailboxSlot;
   threadOwnerEmail?: string | null;
   to: string;
@@ -181,6 +185,7 @@ export async function saveAccountGmailDraftAction(input: {
     const slot = normalizeGmailMailboxSlot(input.mailboxSlot);
     const data = await createAccountGmailDraft({
       senderUserId: ctx.userId,
+      senderMode: input.senderMode ?? null,
       mailboxSlot: slot,
       threadOwnerEmail: input.threadOwnerEmail ?? null,
       to: input.to,

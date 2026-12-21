@@ -6,129 +6,41 @@ import prisma from "@/lib/prisma";
 import {
   decryptGmailRefreshToken,
   encryptGmailRefreshToken,
-  inspectStoredGmailConfig,
 } from "./gmail-token-codec";
-import {
-  encodeGmailOAuthState,
-  type AccountGmailMailboxStatus,
-  type GmailMailboxSlot,
-} from "./account-gmail-core";
+import { encodeGmailOAuthState } from "./account-gmail-core";
 import type { GmailSignatureFields } from "./gmail-mime-core";
+import {
+  createCachedGmailClientByKey,
+  createSharedGmailOAuthClient,
+  getSharedGmailOAuthCredentials,
+  invalidateUserGmailCaches,
+  loadAllCompanyMailboxSnapshot,
+} from "./company-gmail-pool";
 import {
   ALLOWED_COMPANY_GMAIL_DOMAIN,
   MY_GMAIL_NOT_CONNECTED_CODE,
+  TEAM_EXPORT_GMAIL_EMAIL,
   buildDefaultSignatureForUser,
   buildMyGmailAuthHref,
+  canUserUseCompanyGmail,
   isAllowedCompanyGmailEmail,
+  normalizeGmailSenderMode,
   parseStoredUserSignature,
+  type GmailSenderMode,
+  type GmailSenderOptionDTO,
   type MyGmailAccountStatusDTO,
 } from "./user-gmail-core";
 
-const SHARED_PRIMARY_CONFIG_ID = "export_plan_gmail_oauth";
-const SHARED_SECONDARY_CONFIG_ID = "crm_gmail_oauth_secondary";
-const ACTIVE_MAILBOXES_CACHE_TTL_MS = 30_000;
-
-export interface ActiveCompanyMailboxEntry {
-  /** Stable cache/display key (e.g. `user:<userId>` or `shared:primary`) */
-  key: string;
-  slot: GmailMailboxSlot;
-  emailAddress: string;
-  refreshToken: string;
-  source: "user" | "shared";
-  userId?: string | null;
-  ownerName?: string | null;
-  connectedAt?: string | null;
-  lastSyncedAt?: string | null;
-}
-
-interface MailboxLoadSnapshot {
-  active: ActiveCompanyMailboxEntry[];
-  statuses: AccountGmailMailboxStatus[];
-}
-
-const userGmailAccessTokenCache = new Map<
-  string,
-  { accessToken: string; expiryDate: number }
->();
-
-let activeCompanyMailboxesCache: {
-  expiresAt: number;
-  snapshot: MailboxLoadSnapshot;
-} | null = null;
-
-export function invalidateUserGmailCaches(): void {
-  activeCompanyMailboxesCache = null;
-  userGmailAccessTokenCache.clear();
-}
-
-export function getSharedGmailOAuthCredentials(): {
-  clientId: string;
-  clientSecret: string;
-} | null {
-  const clientId =
-    process.env.GOOGLE_GMAIL_CLIENT_ID ||
-    process.env.GOOGLE_CLIENT_ID ||
-    process.env.GOOGLE_DRIVE_CLIENT_ID ||
-    "";
-  const clientSecret =
-    process.env.GOOGLE_GMAIL_CLIENT_SECRET ||
-    process.env.GOOGLE_CLIENT_SECRET ||
-    process.env.GOOGLE_DRIVE_CLIENT_SECRET ||
-    "";
-  if (!clientId.trim() || !clientSecret.trim()) return null;
-  return { clientId: clientId.trim(), clientSecret: clientSecret.trim() };
-}
-
-export function getCompanyGmailRedirectUri(origin?: string): string {
-  const base =
-    origin ||
-    process.env.NEXT_PUBLIC_APP_URL ||
-    process.env.NEXTAUTH_URL ||
-    "http://localhost:3003";
-  return `${base.replace(/\/$/, "")}/api/plan/gmail/callback`;
-}
-
-export function createSharedGmailOAuthClient(origin?: string) {
-  const creds = getSharedGmailOAuthCredentials();
-  if (!creds) {
-    throw new Error(
-      "Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured."
-    );
-  }
-  return new google.auth.OAuth2(
-    creds.clientId,
-    creds.clientSecret,
-    getCompanyGmailRedirectUri(origin)
-  );
-}
-
-export function createCachedGmailClientByKey(
-  cacheKey: string,
-  refreshToken: string
-) {
-  const client = createSharedGmailOAuthClient();
-  const tokenKey = `${cacheKey}:${refreshToken.slice(0, 24)}`;
-  const cached = userGmailAccessTokenCache.get(tokenKey);
-  const now = Date.now();
-  if (cached && cached.expiryDate > now + 60_000) {
-    client.setCredentials({
-      refresh_token: refreshToken,
-      access_token: cached.accessToken,
-      expiry_date: cached.expiryDate,
-    });
-  } else {
-    client.setCredentials({ refresh_token: refreshToken });
-  }
-  client.on("tokens", (tokens) => {
-    if (tokens.access_token) {
-      userGmailAccessTokenCache.set(tokenKey, {
-        accessToken: tokens.access_token,
-        expiryDate: tokens.expiry_date || Date.now() + 50 * 60 * 1000,
-      });
-    }
-  });
-  return google.gmail({ version: "v1", auth: client });
-}
+export {
+  createCachedGmailClientByKey,
+  createSharedGmailOAuthClient,
+  getCompanyGmailRedirectUri,
+  getSharedGmailOAuthCredentials,
+  invalidateUserGmailCaches,
+  loadAllCompanyMailboxSnapshot,
+  resolveGmailClientByEmailOrSlot,
+  type ActiveCompanyMailboxEntry,
+} from "./company-gmail-pool";
 
 export function buildUserGmailAuthUrl(params: {
   origin?: string;
@@ -249,10 +161,10 @@ export async function getMyGmailAccountStatus(
   returnTo?: string | null
 ): Promise<MyGmailAccountStatusDTO> {
   const configured = Boolean(getSharedGmailOAuthCredentials());
-  const [user, row] = await Promise.all([
+  const [user, row, snapshot] = await Promise.all([
     prisma.user.findUnique({
       where: { id: userId },
-      select: { name: true, email: true },
+      select: { name: true, email: true, gmailSignatureJson: true },
     }),
     prisma.userGmailAccount.findUnique({
       where: { userId },
@@ -264,43 +176,89 @@ export async function getMyGmailAccountStatus(
         lastSyncedAt: true,
       },
     }),
+    loadAllCompanyMailboxSnapshot(),
   ]);
 
   const connectHref = buildMyGmailAuthHref(returnTo);
+  const teamEntry =
+    snapshot.active.find((m) => m.emailAddress === TEAM_EXPORT_GMAIL_EMAIL) ?? null;
+  const teamInboxConnected = Boolean(teamEntry);
+  const teamInboxEmail = teamEntry?.emailAddress ?? TEAM_EXPORT_GMAIL_EMAIL;
 
-  if (!row) {
-    return {
-      configured,
-      allowedDomain: ALLOWED_COMPANY_GMAIL_DOMAIN,
-      connected: false,
-      keyMismatch: false,
-      emailAddress: null,
-      connectedAt: null,
-      lastSyncedAt: null,
-      signature: null,
-      userLoginEmail: user?.email ?? null,
-      userDisplayName: user?.name ?? null,
-      connectHref,
-    };
+  const decrypted = row ? decryptGmailRefreshToken(row.encryptedRefreshToken) : null;
+  const keyMismatch = Boolean(row && !decrypted);
+  const personalConnected = Boolean(
+    row && decrypted && isAllowedCompanyGmailEmail(row.emailAddress)
+  );
+  const personalEmail = row?.emailAddress?.trim().toLowerCase() ?? null;
+
+  const isCompanyMember = canUserUseCompanyGmail({
+    userLoginEmail: user?.email ?? null,
+    connectedPersonalEmail: personalConnected ? personalEmail : null,
+  });
+
+  const senderOptions: GmailSenderOptionDTO[] = [];
+  if (isCompanyMember && teamInboxConnected) {
+    senderOptions.push({
+      mode: "team",
+      emailAddress: teamInboxEmail,
+      label: `${teamInboxEmail.split("@")[0]}@ (Team)`,
+      routesRepliesToTeam: false,
+    });
+  }
+  if (
+    isCompanyMember &&
+    personalConnected &&
+    personalEmail &&
+    personalEmail !== teamInboxEmail
+  ) {
+    senderOptions.push({
+      mode: "personal",
+      emailAddress: personalEmail,
+      label: `${personalEmail.split("@")[0]}@ (Personal)`,
+      routesRepliesToTeam: teamInboxConnected,
+    });
+  } else if (
+    isCompanyMember &&
+    personalConnected &&
+    personalEmail &&
+    !teamInboxConnected
+  ) {
+    senderOptions.push({
+      mode: "personal",
+      emailAddress: personalEmail,
+      label: `${personalEmail.split("@")[0]}@`,
+      routesRepliesToTeam: false,
+    });
   }
 
-  const decrypted = decryptGmailRefreshToken(row.encryptedRefreshToken);
-  const keyMismatch = !decrypted;
-  const isDomainValid = isAllowedCompanyGmailEmail(row.emailAddress);
-  const connected = Boolean(decrypted && isDomainValid);
+  const canSend = senderOptions.length > 0;
+  const defaultSenderMode: GmailSenderMode = senderOptions[0]?.mode ?? "team";
+  const rawSig = user?.gmailSignatureJson ?? row?.signatureJson ?? null;
+  const fallbackSigEmail = personalEmail || user?.email || teamInboxEmail;
+  const signature = isCompanyMember
+    ? parseStoredUserSignature(rawSig, {
+        fullName: user?.name,
+        emailAddress: fallbackSigEmail,
+        contactEmail: teamInboxEmail,
+      })
+    : null;
 
   return {
     configured,
     allowedDomain: ALLOWED_COMPANY_GMAIL_DOMAIN,
-    connected,
+    isCompanyMember,
+    canSend,
+    teamInboxEmail: teamInboxConnected ? teamInboxEmail : null,
+    teamInboxConnected,
+    connected: personalConnected,
     keyMismatch,
-    emailAddress: row.emailAddress,
-    connectedAt: row.connectedAt.toISOString(),
-    lastSyncedAt: row.lastSyncedAt ? row.lastSyncedAt.toISOString() : null,
-    signature: parseStoredUserSignature(row.signatureJson, {
-      fullName: user?.name,
-      emailAddress: row.emailAddress,
-    }),
+    emailAddress: personalEmail,
+    defaultSenderMode,
+    senderOptions,
+    connectedAt: row ? row.connectedAt.toISOString() : null,
+    lastSyncedAt: row?.lastSyncedAt ? row.lastSyncedAt.toISOString() : null,
+    signature,
     userLoginEmail: user?.email ?? null,
     userDisplayName: user?.name ?? null,
     connectHref,
@@ -311,29 +269,45 @@ export async function updateMyGmailSignature(
   userId: string,
   rawSignature: unknown
 ): Promise<GmailSignatureFields> {
-  const row = await prisma.userGmailAccount.findUnique({
-    where: { userId },
-    select: {
-      id: true,
-      emailAddress: true,
-      user: { select: { name: true } },
-    },
-  });
-  if (!row) {
+  const [user, row] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, name: true, email: true },
+    }),
+    prisma.userGmailAccount.findUnique({
+      where: { userId },
+      select: { id: true, emailAddress: true },
+    }),
+  ]);
+  if (
+    !user ||
+    !canUserUseCompanyGmail({
+      userLoginEmail: user.email,
+      connectedPersonalEmail: row?.emailAddress ?? null,
+    })
+  ) {
     throw new Error(
-      `Connect your @${ALLOWED_COMPANY_GMAIL_DOMAIN} Gmail before editing your signature.`
+      `Only @${ALLOWED_COMPANY_GMAIL_DOMAIN} team members can save a company email signature.`
     );
   }
   const normalized = parseStoredUserSignature(rawSignature, {
-    fullName: row.user?.name,
-    emailAddress: row.emailAddress,
+    fullName: user.name,
+    emailAddress: row?.emailAddress || user.email || TEAM_EXPORT_GMAIL_EMAIL,
+    contactEmail: TEAM_EXPORT_GMAIL_EMAIL,
   });
-  await prisma.userGmailAccount.update({
-    where: { userId },
-    data: {
-      signatureJson: normalized as unknown as Prisma.InputJsonValue,
-    },
-  });
+  const jsonVal = normalized as unknown as Prisma.InputJsonValue;
+  await Promise.all([
+    prisma.user.update({
+      where: { id: userId },
+      data: { gmailSignatureJson: jsonVal },
+    }),
+    row
+      ? prisma.userGmailAccount.update({
+          where: { userId },
+          data: { signatureJson: jsonVal },
+        })
+      : Promise.resolve(),
+  ]);
   return normalized;
 }
 
@@ -345,219 +319,108 @@ export async function disconnectMyGmailAccount(userId: string): Promise<void> {
 }
 
 /**
- * STRICT OPTION 1 GATE:
- * Every outbound Gmail Send / Save Draft across Pipeline, Contact, Radar, AI Mode,
- * and AI Manager MUST pass through this function.
- * Rejects immediately if the logged-in user has not connected their own @carebeau-enjoy.com Gmail.
+ * HYBRID TEAM INBOX GATE:
+ * - Strictly requires `@carebeau-enjoy.com` membership (via CRM email or connected personal mailbox).
+ * - Defaults to `senderMode: "team"` (`export@carebeau-enjoy.com`) so customer replies always
+ *   return to the department inbox while attaching the actor's personal DB signature.
+ * - Supports `senderMode: "personal"` for reps who connected their own `@carebeau-enjoy.com`
+ *   mailbox (paired with automatic `Reply-To` & `Cc: export@` safety headers).
  */
-export async function requireUserGmailClientForSend(userId: string): Promise<{
+export async function requireUserGmailClientForSend(
+  userId: string,
+  requestedMode?: GmailSenderMode | null
+): Promise<{
   gmail: ReturnType<typeof createCachedGmailClientByKey>;
   emailAddress: string;
+  senderMode: GmailSenderMode;
+  teamInboxEmail: string | null;
   userId: string;
   signature: GmailSignatureFields;
 }> {
-  const row = await prisma.userGmailAccount.findUnique({
-    where: { userId },
-    select: {
-      emailAddress: true,
-      encryptedRefreshToken: true,
-      signatureJson: true,
-      user: { select: { name: true } },
-    },
-  });
-
-  if (!row) {
-    throw new Error(
-      `[${MY_GMAIL_NOT_CONNECTED_CODE}] Connect your @${ALLOWED_COMPANY_GMAIL_DOMAIN} Gmail in Profile → My Gmail before sending emails.`
-    );
-  }
-
-  const emailAddress = row.emailAddress.trim().toLowerCase();
-  if (!isAllowedCompanyGmailEmail(emailAddress)) {
-    throw new Error(
-      `[${MY_GMAIL_NOT_CONNECTED_CODE}] Only @${ALLOWED_COMPANY_GMAIL_DOMAIN} company Gmail accounts are allowed to send emails.`
-    );
-  }
-
-  const refreshToken = decryptGmailRefreshToken(row.encryptedRefreshToken);
-  if (!refreshToken) {
-    throw new Error(
-      `[${MY_GMAIL_NOT_CONNECTED_CODE}] Your Gmail connection needs to be reconnected in Profile → My Gmail.`
-    );
-  }
-
-  return {
-    gmail: createCachedGmailClientByKey(`user:${userId}`, refreshToken),
-    emailAddress,
-    userId,
-    signature: parseStoredUserSignature(row.signatureJson, {
-      fullName: row.user?.name,
-      emailAddress,
+  const [user, row, snapshot] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { name: true, email: true, gmailSignatureJson: true },
     }),
-  };
-}
-
-/**
- * SHARED VISIBILITY AGGREGATOR (Model C):
- * Loads ALL connected `@carebeau-enjoy.com` mailboxes across the team
- * (per-user `UserGmailAccount` rows + legacy shared `SystemConfig` slots),
- * deduplicated by lowercase emailAddress so no mailbox is ever queried twice.
- */
-export async function loadAllCompanyMailboxSnapshot(): Promise<MailboxLoadSnapshot> {
-  const now = Date.now();
-  if (activeCompanyMailboxesCache && activeCompanyMailboxesCache.expiresAt > now) {
-    return activeCompanyMailboxesCache.snapshot;
-  }
-
-  const configured = Boolean(getSharedGmailOAuthCredentials());
-  const [userRows, sharedRows] = await Promise.all([
-    prisma.userGmailAccount.findMany({
-      orderBy: { connectedAt: "asc" },
+    prisma.userGmailAccount.findUnique({
+      where: { userId },
       select: {
-        userId: true,
         emailAddress: true,
         encryptedRefreshToken: true,
-        connectedAt: true,
-        lastSyncedAt: true,
-        user: { select: { name: true } },
+        signatureJson: true,
       },
     }),
-    prisma.systemConfig.findMany({
-      where: {
-        id: { in: [SHARED_PRIMARY_CONFIG_ID, SHARED_SECONDARY_CONFIG_ID] },
-      },
-      select: { id: true, googleRefreshToken: true },
-    }),
+    loadAllCompanyMailboxSnapshot(),
   ]);
 
-  const seenEmails = new Set<string>();
-  const active: ActiveCompanyMailboxEntry[] = [];
-  const statuses: AccountGmailMailboxStatus[] = [];
+  const personalToken = row ? decryptGmailRefreshToken(row.encryptedRefreshToken) : null;
+  const personalEmail =
+    row && personalToken && isAllowedCompanyGmailEmail(row.emailAddress)
+      ? row.emailAddress.trim().toLowerCase()
+      : null;
 
-  for (const row of userRows) {
-    const email = row.emailAddress.trim().toLowerCase();
-    if (!isAllowedCompanyGmailEmail(email)) continue;
-    const refreshToken = decryptGmailRefreshToken(row.encryptedRefreshToken);
-    const keyMismatch = !refreshToken;
-    const slot: GmailMailboxSlot =
-      email === "export@carebeau-enjoy.com" ? "primary" : "secondary";
-
-    statuses.push({
-      slot,
-      label: row.user?.name ? `${row.user.name} (${email})` : email,
-      configured,
-      connected: Boolean(refreshToken),
-      keyMismatch,
-      emailAddress: email,
-      connectedAt: row.connectedAt.toISOString(),
-      lastSyncedAt: row.lastSyncedAt ? row.lastSyncedAt.toISOString() : null,
-      source: "user",
-      ownerName: row.user?.name ?? null,
-    });
-
-    if (refreshToken && !seenEmails.has(email)) {
-      seenEmails.add(email);
-      active.push({
-        key: `user:${row.userId}`,
-        slot,
-        emailAddress: email,
-        refreshToken,
-        source: "user",
-        userId: row.userId,
-        ownerName: row.user?.name ?? null,
-        connectedAt: row.connectedAt.toISOString(),
-        lastSyncedAt: row.lastSyncedAt ? row.lastSyncedAt.toISOString() : null,
-      });
-    }
+  if (
+    !canUserUseCompanyGmail({
+      userLoginEmail: user?.email ?? null,
+      connectedPersonalEmail: personalEmail,
+    })
+  ) {
+    throw new Error(
+      `[${MY_GMAIL_NOT_CONNECTED_CODE}] Only @${ALLOWED_COMPANY_GMAIL_DOMAIN} team accounts can send emails. Connect a @${ALLOWED_COMPANY_GMAIL_DOMAIN} Gmail in Profile → My Gmail.`
+    );
   }
 
-  const sharedDefs: Array<{ slot: GmailMailboxSlot; id: string; label: string }> = [
-    { slot: "primary", id: SHARED_PRIMARY_CONFIG_ID, label: "Company Inbox (Primary)" },
-    { slot: "secondary", id: SHARED_SECONDARY_CONFIG_ID, label: "Company Inbox (Secondary)" },
-  ];
+  const teamEntry =
+    snapshot.active.find((m) => m.emailAddress === TEAM_EXPORT_GMAIL_EMAIL) ?? null;
+  const mode = normalizeGmailSenderMode(requestedMode);
+  const rawSig = user?.gmailSignatureJson ?? row?.signatureJson ?? null;
 
-  for (const def of sharedDefs) {
-    const found = sharedRows.find((r) => r.id === def.id);
-    const inspected = inspectStoredGmailConfig(found?.googleRefreshToken);
-    const email = inspected.emailAddress?.trim().toLowerCase() || null;
-
-    if (email && seenEmails.has(email)) {
-      // Already represented by a personal UserGmailAccount — do not duplicate!
-      continue;
-    }
-    if (email && !isAllowedCompanyGmailEmail(email)) {
-      continue;
-    }
-
-    if (inspected.status === "OK" && inspected.config && email) {
-      seenEmails.add(email);
-      active.push({
-        key: `shared:${def.slot}`,
-        slot: def.slot,
-        emailAddress: email,
-        refreshToken: inspected.config.refreshToken,
-        source: "shared",
-        connectedAt: inspected.config.connectedAt ?? null,
-        lastSyncedAt: inspected.config.lastSyncedAt ?? null,
-      });
-      statuses.push({
-        slot: def.slot,
-        label: def.label,
-        configured,
-        connected: true,
-        keyMismatch: false,
-        emailAddress: email,
-        connectedAt: inspected.config.connectedAt ?? null,
-        lastSyncedAt: inspected.config.lastSyncedAt ?? null,
-        source: "shared",
-      });
-    } else if (inspected.status === "KEY_MISMATCH") {
-      statuses.push({
-        slot: def.slot,
-        label: def.label,
-        configured,
-        connected: false,
-        keyMismatch: true,
-        emailAddress: email,
-        connectedAt: null,
-        lastSyncedAt: null,
-        source: "shared",
-      });
-    }
+  if (mode === "personal" && personalEmail && personalToken) {
+    return {
+      gmail: createCachedGmailClientByKey(`user:${userId}`, personalToken),
+      emailAddress: personalEmail,
+      senderMode: personalEmail === TEAM_EXPORT_GMAIL_EMAIL ? "team" : "personal",
+      teamInboxEmail: teamEntry?.emailAddress ?? TEAM_EXPORT_GMAIL_EMAIL,
+      userId,
+      signature: parseStoredUserSignature(rawSig, {
+        fullName: user?.name,
+        emailAddress: personalEmail,
+        contactEmail: TEAM_EXPORT_GMAIL_EMAIL,
+      }),
+    };
   }
 
-  const snapshot: MailboxLoadSnapshot = { active, statuses };
-  activeCompanyMailboxesCache = {
-    expiresAt: now + ACTIVE_MAILBOXES_CACHE_TTL_MS,
-    snapshot,
-  };
-  return snapshot;
-}
-
-export async function resolveGmailClientByEmailOrSlot(params: {
-  mailboxEmail?: string | null;
-  mailboxSlot?: GmailMailboxSlot;
-}): Promise<{
-  gmail: ReturnType<typeof createCachedGmailClientByKey>;
-  emailAddress: string;
-}> {
-  const { active } = await loadAllCompanyMailboxSnapshot();
-  const targetEmail = params.mailboxEmail?.trim().toLowerCase() || "";
-  const matched =
-    (targetEmail
-      ? active.find((m) => m.emailAddress === targetEmail)
-      : undefined) ||
-    (params.mailboxSlot
-      ? active.find((m) => m.slot === params.mailboxSlot)
-      : undefined) ||
-    active[0];
-
-  if (!matched) {
-    throw new Error("No connected @carebeau-enjoy.com Gmail mailbox available.");
+  if (teamEntry) {
+    return {
+      gmail: createCachedGmailClientByKey(teamEntry.key, teamEntry.refreshToken),
+      emailAddress: teamEntry.emailAddress,
+      senderMode: "team",
+      teamInboxEmail: teamEntry.emailAddress,
+      userId,
+      signature: parseStoredUserSignature(rawSig, {
+        fullName: user?.name,
+        emailAddress: personalEmail || user?.email || teamEntry.emailAddress,
+        contactEmail: teamEntry.emailAddress,
+      }),
+    };
   }
 
-  return {
-    gmail: createCachedGmailClientByKey(matched.key, matched.refreshToken),
-    emailAddress: matched.emailAddress,
-  };
+  if (personalEmail && personalToken) {
+    return {
+      gmail: createCachedGmailClientByKey(`user:${userId}`, personalToken),
+      emailAddress: personalEmail,
+      senderMode: "personal",
+      teamInboxEmail: null,
+      userId,
+      signature: parseStoredUserSignature(rawSig, {
+        fullName: user?.name,
+        emailAddress: personalEmail,
+        contactEmail: personalEmail,
+      }),
+    };
+  }
+
+  throw new Error(
+    `[${MY_GMAIL_NOT_CONNECTED_CODE}] ${TEAM_EXPORT_GMAIL_EMAIL} is not connected yet. Connect it in Profile → My Gmail.`
+  );
 }

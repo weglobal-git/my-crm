@@ -246,6 +246,7 @@ export function buildInitialActivityFallback(
       lineNotifyEnabled: false,
       lineLinkCode: null,
       lineLinkCodeExpiresAt: null,
+      gmailSignatureJson: null,
       createdAt: l.createdAt,
       updatedAt: l.createdAt,
       lastActive: l.createdAt,

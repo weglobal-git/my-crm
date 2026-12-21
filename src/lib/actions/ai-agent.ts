@@ -385,7 +385,7 @@ export async function executeDealAiAdvisorAction(input: {
   originalDraftText?: string;
   channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | 'EMAIL' | null;
   emailTo?: string | null; emailCc?: string | null; emailBcc?: string | null;
-  emailSubject?: string | null; emailMailboxSlot?: 'primary' | 'secondary' | null;
+  emailSubject?: string | null; emailMailboxSlot?: 'primary' | 'secondary' | null; emailSenderMode?: 'team' | 'personal' | null;
   emailThreadId?: string | null; emailInReplyTo?: string | null; emailReferences?: string | null;
   signatureHtml?: string | null; signatureText?: string | null; attachments?: GmailOutgoingAttachment[] | null;
   saveAsGmailDraft?: boolean;
