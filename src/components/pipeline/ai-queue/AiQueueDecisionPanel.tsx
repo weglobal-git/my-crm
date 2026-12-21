@@ -382,6 +382,9 @@ export function AiQueueDecisionPanel({
         <AiQueueInlinePlanCard
           key={pendingPlan.id}
           plan={pendingPlan}
+          dealTopic={dealTopic}
+          companyHolidays={companyHolidays}
+          ownerLeaveDates={ownerLeaveDates}
           onResolved={(resolvedDealId) => {
             setSelectedId(null);
             onPlanResolved?.(resolvedDealId);

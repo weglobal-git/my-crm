@@ -1,11 +1,9 @@
 import { Prisma } from '@prisma/client';
 import {
-  isNonRevenueGeneralTask,
   type AiActionStepType,
   type AiChannelPlatform,
   type AiHumanAdvice,
 } from './types';
-import { isDuplicateAdviceTodo } from './learning-policy';
 import { formatDealContextForPrompt, type DealIntelligenceContext } from './context-formatter';
 import { parseHumanAdvice, type GeneratedPlanLlmResponse } from './plan-serialization';
 import {
@@ -73,20 +71,21 @@ export function buildPlanGenerationPrompt(params: PlanPromptBuildParams): {
        : `- ไม่มีแชทหรือเหตุการณ์ใหม่เข้ามา (เป็นการตรวจการ์ดเดิม): ต้องส่ง activitySummary = null และ activityGrade = null เสมอ! ห้ามเขียนว่า "การ์ดค้าง X วัน ควรโทรตาม" ลง Activity Log เพราะจะทำให้เหมือนมีการทำงานแล้วทั้งที่ยังไม่ได้ทำ`
    }
 4. กฎ Due Date (dueDateIso — วันนี้คือ ${ctx.timing.todayBangkokIso}):
-${params.upcomingCalendarHint ? `ปฏิทิน 10 วันข้างหน้า (เวลาไทย — ใช้แปลงชื่อวันเช่น "วันจันทร์"/"วันพุธ" ให้ตรงวันที่จริงและหลีกเลี่ยงวันหยุด):\n${params.upcomingCalendarHint}\n` : ''}   - ส่ง dueDateIso เมื่อมี "วันนัดหมาย/กำหนดส่งในอนาคตที่ชัดเจน" ในแชท/บันทึกจริง **หรือเมื่อคำสั่งโดยตรงจากทีมงานระบุให้ตั้งเตือน/เลื่อนกำหนดติดตาม** (ต้องมากกว่า ${ctx.timing.todayBangkokIso} และหลีกเลี่ยงวันหยุด/วันอาทิตย์)
-   - ห้ามตั้ง Due Date เป็นวันนี้ (${ctx.timing.todayBangkokIso}) เพียงเพราะการ์ดค้างนาน ถ้าไม่มีวันนัดหรือคำสั่งตั้งเตือนให้ส่ง null เสมอ
-   - หมายเหตุ: หน้าการ์ดปิดแท็บ To-Do/Notes ไปแล้ว ดังนั้นถ้าผู้ใช้ขอ "แจ้งเตือนให้ทัก/โทรวัน..." ให้ใช้ dueDateIso (SET_DUE_DATE) แทน todoContent เสมอ!
-5. กฎการย้าย Stage (moveToStageId):
-   ${
-     params.canSuggestStageMove
-       ? `- การ์ดนี้เป็นงานขาย: เลือก moveToStageId เฉพาะเมื่อสถานการณ์เปลี่ยนขั้นชัดเจนและต้องใช้ id จากรายการ Stages เท่านั้น (ถ้าอยู่ Stage เดิมให้ส่ง null)`
-       : `- การ์ดนี้เป็นงานภายใน / General Tasks ที่ไม่เกี่ยวกับยอดเงิน — งานกลุ่มนี้จะจบแค่ใน General Tasks เท่านั้น ห้ามย้ายไป Stage อื่นเด็ดขาด! ต้องส่ง moveToStageId = null เสมอ`
+${params.upcomingCalendarHint ? `ปฏิทิน 10 วันข้างหน้า (เวลาไทย — ใช้แปลงชื่อวันเช่น "วันจันทร์"/"วันพุธ" ให้ตรงวันที่จริงและหลีกเลี่ยงวันหยุด):\n${params.upcomingCalendarHint}\n` : ''}   ${
+     params.userInstruction
+       ? `- ผู้ใช้สั่งงานโดยตรง: ส่ง dueDateIso เมื่อคำสั่งระบุให้ตั้งเตือนหรือเลื่อนกำหนดติดตาม (ต้องมากกว่า ${ctx.timing.todayBangkokIso} และหลีกเลี่ยงวันหยุด/วันอาทิตย์)`
+       : params.hasNewEventInput
+       ? `- ส่ง dueDateIso เฉพาะเมื่อในแชตใหม่มี "วันนัดหมายหรือกำหนดชำระ/ส่งมอบในอนาคตที่ลูกค้าหรือทีมระบุชัดเจน" เท่านั้น (ห้ามตั้ง Due Date เองเพื่อกระตุ้นเตือน เพราะการ์ดจะเปลี่ยนเป็นสีแดงตาม SLA อัตโนมัติอยู่แล้ว — ถ้าไม่มีวันนัดจริงให้ส่ง null เสมอ)`
+       : `- การตรวจรอบอัตโนมัติ (Watchdog): ห้ามตั้ง Due Date ใหม่เองเด็ดขาด! การ์ดจะแดงเตือนตาม SLA อัตโนมัติอยู่แล้ว ต้องส่ง dueDateIso = null เสมอ`
    }
+   - หมายเหตุ: ระบบปิดแท็บ To-Do/Notes ไปแล้ว ต้องส่ง todoContent = null เสมอ!
+5. กฎการย้าย Stage (moveToStageId):
+   - นโยบายทีมปัจจุบัน: ให้ผู้ใช้งานย้าย Stage เองบนบอร์ดเท่านั้น — ห้ามเสนอการย้าย Stage อัตโนมัติเด็ดขาด! ต้องส่ง moveToStageId = null เสมอ
 6. ถ้าลูกค้าขอใบเสนอราคาหรือสั่งซื้อสินค้า ให้คัดลอกรายการสินค้าใส่ draftQuotationOrderText (มิฉะนั้นส่ง null)
 7. กฎช่องทางสื่อสาร & การแยก AI Action ออกจากคำแนะนำให้ทีม (CRITICAL):
    ${
      params.allowExternalReplyStep
-       ? `- การ์ดนี้ผูกช่องทางแชท "${params.activeInteractiveChannel}" ไว้: หากมีคำถามจากลูกค้าหรือควรตอบแชทลูกค้า ให้ร่าง suggestedCustomerReply ด้วยภาษาเดียวกับลูกค้าแบบ **แชตสั้นเป็นธรรมชาติ (2–3 ประโยค 1 ย่อหน้า, ห้ามใช้รูปแบบอีเมลอย่าง Dear Mr./Ms., Good day!, Best regards, Export Team)** และห้ามรับปากราคา/วันส่งมอบที่ยังไม่ได้ยืนยัน
+       ? `- การ์ดนี้ผูกช่องทางแชท "${params.activeInteractiveChannel}" ไว้: หากมีคำถามจากลูกค้าหรือควรตอบแชทลูกค้า ให้ร่าง suggestedCustomerReply ด้วยภาษาเดียวกับลูกค้าแบบ **แชตสั้นเป็นธรรมชาติ (2–3 ประโยค 1 ย่อหน้า, ห้ามใช้รูปแบบอีเมลอย่าง Dear Mr./Ms., Good day!, Best regards, Export Team)** และห้ามรับปากราคา/วันส่งมอบที่ยังไม่ได้ยืนยัน${params.activeInteractiveChannel === 'LINE_GROUP' ? ' (หมายเหตุ: LINE Bot เป็นแบบ Read-Only Monitor — ร่างข้อความนี้จะคัดลอกให้คนไปวางเอง ไม่ส่งผ่าน LINE Bot)' : ''}
    - สำหรับคำแนะนำที่ต้องให้คนทำเองนอกแชท (เช่น โทรสายด่วน/คุยกับโรงงาน) ให้ใส่ใน humanAdvice แยกออกมา (ถ้าไม่มีให้ส่ง humanAdvice = null)
    - ทุกครั้งที่ suggestedCustomerReply เป็นภาษาอังกฤษหรือภาษาต่างประเทศ ต้องแปลเป็นไทยตรงตัวใส่ suggestedCustomerReplyTh ด้วย (ส่ง null หากเป็นภาษาไทยอยู่แล้ว)`
        : params.draftEmailRecipient
@@ -158,6 +157,8 @@ export function buildVerifiedPlanSteps(params: {
   dealStageName: string | null;
   todayBangkokIso: string;
   hasNewEventInput: boolean;
+  /** Strictly gates SET_DUE_DATE: blocked on passive Watchdog scans (cards auto-turn Red by SLA). */
+  allowDueDateStep?: boolean;
   allowExternalReplyStep: boolean;
   activeInteractiveChannel: AiChannelPlatform | null;
   draftEmailRecipient?: string | null;
@@ -172,7 +173,7 @@ export function buildVerifiedPlanSteps(params: {
   humanAdvice: AiHumanAdvice | null;
 } {
   const { parsed, appliedRuleIds, evidenceCheck, routingCheck } = params;
-  const canSuggestStageMove = !isNonRevenueGeneralTask(params.dealType, params.dealStageName);
+  const allowDueDate = params.allowDueDateStep ?? params.hasNewEventInput;
   const stepsToCreate: PlanStepDraft[] = [];
   let order = 1;
 
@@ -196,6 +197,7 @@ export function buildVerifiedPlanSteps(params: {
   }
 
   if (
+    allowDueDate &&
     parsed.dueDateIso &&
     /^\d{4}-\d{2}-\d{2}$/.test(parsed.dueDateIso.trim()) &&
     parsed.dueDateIso.trim() > params.todayBangkokIso
@@ -225,46 +227,15 @@ export function buildVerifiedPlanSteps(params: {
           `⚠️ ตรวจพบหลายการ์ดเปิดอยู่พร้อมกัน (${routingCheck.ambiguousCandidateTopics.join(' / ')}) — โปรดตรวจว่าข้อความนี้ตรงกับ "${params.dealTopic}" ก่อนอนุมัติ`,
           ...(parsedAdvice?.talkingPoints ?? []),
         ].slice(0, 5),
-        suggestedTodoText: parsedAdvice?.suggestedTodoText ?? null,
+        suggestedTodoText: null,
       }
-    : parsedAdvice;
+    : parsedAdvice
+    ? { ...parsedAdvice, suggestedTodoText: null }
+    : null;
 
-  if (
-    parsed.todoContent &&
-    parsed.todoContent.trim() &&
-    !isDuplicateAdviceTodo(humanAdvice, parsed.todoContent) &&
-    (!humanAdvice || params.hasNewEventInput)
-  ) {
-    stepsToCreate.push({
-      stepOrder: order++,
-      actionType: 'CREATE_TODO',
-      requiresHumanConfirm: true,
-      title: 'สร้างรายการ To-Do',
-      proposedPayloadJson: { content: parsed.todoContent.trim(), isPinned: false },
-      appliedRuleIds,
-    });
-  }
-
-  if (
-    canSuggestStageMove &&
-    parsed.moveToStageId &&
-    params.validStageMap.has(parsed.moveToStageId) &&
-    parsed.moveToStageId !== params.dealStageId
-  ) {
-    const stageName = params.validStageMap.get(parsed.moveToStageId)!;
-    stepsToCreate.push({
-      stepOrder: order++,
-      actionType: 'MOVE_STAGE',
-      requiresHumanConfirm: true,
-      title: `ย้ายการ์ด → ${stageName}`,
-      proposedPayloadJson: {
-        targetStageId: parsed.moveToStageId,
-        targetStageName: stageName,
-        reason: (parsed.moveToStageReason || '').trim(),
-      },
-      appliedRuleIds,
-    });
-  }
+  // Policy guards:
+  // - CREATE_TODO is permanently suppressed (To-Do/Notes tab is retired on Pipeline cards).
+  // - MOVE_STAGE is suppressed (users move stages manually on the Kanban board).
 
   if (parsed.draftQuotationOrderText && parsed.draftQuotationOrderText.trim()) {
     stepsToCreate.push({
@@ -289,13 +260,17 @@ export function buildVerifiedPlanSteps(params: {
     const replyTextTh = !isPredominantlyThaiText(cleanReply)
       ? normalizeMultilineDraftText(parsed.suggestedCustomerReplyTh) || null
       : null;
+    const channel = params.activeInteractiveChannel ?? 'LINE_GROUP';
     stepsToCreate.push({
       stepOrder: order++,
       actionType: 'SEND_EXTERNAL_REPLY',
       requiresHumanConfirm: true,
-      title: 'ร่างข้อความตอบกลับลูกค้า (ส่งเมื่อกด Approve)',
+      title:
+        channel === 'LINE_GROUP'
+          ? 'ร่างข้อความ LINE (คัดลอกไปวางเอง — ไม่ส่งผ่าน LINE Bot)'
+          : 'ร่างข้อความตอบกลับ WhatsApp (ส่งเมื่อกด Approve)',
       proposedPayloadJson: {
-        channel: params.activeInteractiveChannel ?? 'LINE_GROUP',
+        channel,
         replyText: cleanReply,
         ...(replyTextTh ? { replyTextTh } : {}),
         language: parsed.suggestedReplyLanguage || 'TH',

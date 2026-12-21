@@ -375,6 +375,9 @@ export async function generateDealAiActionPlanForActor(
   }
 
   const triggerSrc = options?.triggerSource ?? 'AUTO_CONTEXT_ANALYZE';
+  const allowDueDateStep = Boolean(
+    userInstruction || (hasNewEventInput && !triggerSrc.startsWith('WATCHDOG'))
+  );
   const { stepsToCreate, humanAdvice } = buildVerifiedPlanSteps({
     parsed,
     dealTopic: deal.topic,
@@ -383,6 +386,7 @@ export async function generateDealAiActionPlanForActor(
     dealStageName: deal.stage?.name ?? null,
     todayBangkokIso: ctx.timing.todayBangkokIso,
     hasNewEventInput,
+    allowDueDateStep,
     allowExternalReplyStep,
     activeInteractiveChannel,
     draftEmailRecipient,

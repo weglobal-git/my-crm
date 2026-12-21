@@ -243,3 +243,72 @@ test('buildVerifiedPlanSteps emits human-confirmed EMAIL_DRAFT step when deal ha
   assert.equal(payload.to, 'john@nordiccare.dk');
   assert.equal(payload.subject, 'Re: Quotation Vitamin E Cream');
 });
+
+test('buildVerifiedPlanSteps hard-blocks MOVE_STAGE, CREATE_TODO, and Watchdog SET_DUE_DATE', () => {
+  const { stepsToCreate, humanAdvice } = buildVerifiedPlanSteps({
+    parsed: {
+      summaryHeadline: 'Stale deal check',
+      confidence: 0.95,
+      riskLevel: 'WARNING',
+      dueDateIso: '2026-12-22',
+      dueDateReason: 'Follow up tomorrow',
+      moveToStageId: 'stage-follow-up',
+      moveToStageReason: 'Waiting on customer',
+      todoContent: 'Call customer',
+      humanAdvice: {
+        recommendedAction: 'Call customer to follow up',
+        contactRef: '081-000-0000',
+        talkingPoints: ['Check feedback'],
+        suggestedTodoText: 'Call customer',
+      },
+    },
+    dealTopic: '#OEM Cream 88',
+    dealType: 'SALES_DEAL',
+    dealStageId: 'stage-1',
+    dealStageName: 'In Progress',
+    todayBangkokIso: '2026-12-21',
+    hasNewEventInput: false,
+    allowDueDateStep: false,
+    allowExternalReplyStep: false,
+    activeInteractiveChannel: null,
+    sourceChannel: 'WATCHDOG_STALE_DEAL',
+    validStageMap: new Map([
+      ['stage-1', 'In Progress'],
+      ['stage-follow-up', 'Follow Up'],
+    ]),
+    appliedRuleIds: [],
+    evidenceCheck: { grounded: true, matchedRatio: 1, adjustedConfidence: 0.95, warning: null },
+    routingCheck: null,
+  });
+
+  assert.equal(stepsToCreate.some((s) => s.actionType === 'MOVE_STAGE'), false);
+  assert.equal(stepsToCreate.some((s) => s.actionType === 'CREATE_TODO'), false);
+  assert.equal(stepsToCreate.some((s) => s.actionType === 'SET_DUE_DATE'), false);
+  assert.equal(humanAdvice?.suggestedTodoText, null);
+
+  // Explicit user instruction (allowDueDateStep: true) still permits SET_DUE_DATE
+  const manual = buildVerifiedPlanSteps({
+    parsed: {
+      summaryHeadline: 'Set reminder for Monday',
+      confidence: 0.95,
+      riskLevel: 'NONE',
+      dueDateIso: '2026-12-23',
+      dueDateReason: 'User requested follow-up reminder',
+    },
+    dealTopic: '#OEM Cream 88',
+    dealType: 'SALES_DEAL',
+    dealStageId: 'stage-1',
+    dealStageName: 'In Progress',
+    todayBangkokIso: '2026-12-21',
+    hasNewEventInput: true,
+    allowDueDateStep: true,
+    allowExternalReplyStep: false,
+    activeInteractiveChannel: null,
+    sourceChannel: 'AI_MANAGER_BATCH',
+    validStageMap: new Map([['stage-1', 'In Progress']]),
+    appliedRuleIds: [],
+    evidenceCheck: { grounded: true, matchedRatio: 1, adjustedConfidence: 0.95, warning: null },
+    routingCheck: null,
+  });
+  assert.equal(manual.stepsToCreate.some((s) => s.actionType === 'SET_DUE_DATE'), true);
+});
