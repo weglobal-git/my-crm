@@ -98,7 +98,8 @@ export async function getAccountGmailHistoryAction(input: {
 export async function sendAccountGmailAction(input: {
   companyId: string;
   dealId?: string | null;
-  mailboxSlot: GmailMailboxSlot;
+  mailboxSlot?: GmailMailboxSlot;
+  threadOwnerEmail?: string | null;
   to: string;
   cc?: string | null;
   bcc?: string | null;
@@ -128,7 +129,9 @@ export async function sendAccountGmailAction(input: {
 
     const slot = normalizeGmailMailboxSlot(input.mailboxSlot);
     const data = await sendAccountGmailMessage({
+      senderUserId: ctx.userId,
       mailboxSlot: slot,
+      threadOwnerEmail: input.threadOwnerEmail ?? null,
       to: input.to,
       cc: input.cc || null,
       bcc: input.bcc || null,
@@ -155,7 +158,8 @@ export async function sendAccountGmailAction(input: {
 export async function saveAccountGmailDraftAction(input: {
   companyId: string;
   dealId?: string | null;
-  mailboxSlot: GmailMailboxSlot;
+  mailboxSlot?: GmailMailboxSlot;
+  threadOwnerEmail?: string | null;
   to: string;
   cc?: string | null;
   bcc?: string | null;
@@ -176,7 +180,9 @@ export async function saveAccountGmailDraftAction(input: {
     }
     const slot = normalizeGmailMailboxSlot(input.mailboxSlot);
     const data = await createAccountGmailDraft({
+      senderUserId: ctx.userId,
       mailboxSlot: slot,
+      threadOwnerEmail: input.threadOwnerEmail ?? null,
       to: input.to,
       cc: input.cc || null,
       bcc: input.bcc || null,

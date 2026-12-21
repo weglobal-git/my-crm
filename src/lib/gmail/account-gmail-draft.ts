@@ -3,6 +3,10 @@ import "server-only";
 import { prepareAccountGmailCompose } from "@/lib/gmail/account-gmail";
 import type { GmailMailboxSlot } from "@/lib/gmail/account-gmail-core";
 import type { GmailOutgoingAttachment } from "@/lib/gmail/gmail-mime-core";
+import {
+  ALLOWED_COMPANY_GMAIL_DOMAIN,
+  MY_GMAIL_NOT_CONNECTED_CODE,
+} from "@/lib/gmail/user-gmail-core";
 
 export interface AccountGmailDraftResult {
   savedToGmail: boolean;
@@ -48,16 +52,20 @@ function isGmailScopeInsufficientError(err: unknown): boolean {
 
 function isMailboxNotConnectedError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || "");
-  return msg.toLowerCase().includes("is not connected");
+  return (
+    msg.includes(MY_GMAIL_NOT_CONNECTED_CODE) ||
+    msg.toLowerCase().includes("is not connected")
+  );
 }
 
 /**
- * Safely creates a real draft inside the user's connected Gmail Drafts folder (`users.drafts.create`).
- * NEVER sends the email. Gracefully falls back (without crashing) if the stored Gmail OAuth token
- * predates the `gmail.compose` scope or if Gmail is not connected in the current environment.
+ * Safely creates a real draft inside the logged-in user's OWN connected `@carebeau-enjoy.com`
+ * Gmail Drafts folder (`users.drafts.create`). NEVER sends the email.
  */
 export async function createAccountGmailDraft(params: {
-  mailboxSlot: GmailMailboxSlot;
+  senderUserId: string;
+  mailboxSlot?: GmailMailboxSlot;
+  threadOwnerEmail?: string | null;
   to: string;
   cc?: string | null;
   bcc?: string | null;
@@ -84,14 +92,14 @@ export async function createAccountGmailDraft(params: {
         gmailMessageId: null,
         gmailThreadId: params.threadId?.trim() || null,
         fromEmail: null,
-        mailboxSlot: params.mailboxSlot,
+        mailboxSlot: params.mailboxSlot ?? "primary",
         to: params.to
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
         subject: params.subject.trim(),
         body: params.body.trim(),
-        warning: "Gmail mailbox is not connected. Draft kept ready in CRM.",
+        warning: `Connect your @${ALLOWED_COMPANY_GMAIL_DOMAIN} Gmail in Profile → My Gmail to save drafts or send emails.`,
       };
     }
     throw err;

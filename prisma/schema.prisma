@@ -83,6 +83,22 @@ model User {
   sentExternalMessages     ExternalMessage[]      @relation("ExternalMessageStaffSender")
   ownedTrackedExportEntities ExportEntity[]       @relation("ExportEntityTrackingOwner")
   exportEntityActivities   ExportEntityActivity[] @relation("ExportEntityActivityAuthor")
+  gmailAccount             UserGmailAccount?
+}
+
+model UserGmailAccount {
+  id                    String    @id @default(cuid())
+  userId                String    @unique
+  emailAddress          String    @unique
+  encryptedRefreshToken String
+  signatureJson         Json?
+  connectedAt           DateTime  @default(now())
+  lastSyncedAt          DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([emailAddress])
 }
 
 model VerificationToken {

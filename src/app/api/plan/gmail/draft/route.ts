@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
   try {
-    await requirePlanAdmin();
+    const actor = await requirePlanAdmin();
     const body = (await request.json().catch(() => ({}))) as {
       to?: string;
       cc?: string | null;
@@ -18,6 +18,7 @@ export async function POST(request: NextRequest) {
       signatureText?: string | null;
       attachments?: GmailOutgoingAttachment[] | null;
       threadId?: string | null;
+      threadOwnerEmail?: string | null;
       inReplyTo?: string | null;
       references?: string | null;
       quotedText?: string | null;
@@ -34,7 +35,12 @@ export async function POST(request: NextRequest) {
     }
 
     const result = await createAccountGmailDraft({
+      senderUserId: actor.userId,
       mailboxSlot: "primary",
+      threadOwnerEmail:
+        typeof body.threadOwnerEmail === "string"
+          ? body.threadOwnerEmail.trim() || null
+          : null,
       to,
       cc: typeof body.cc === "string" ? body.cc.trim() || null : null,
       bcc: typeof body.bcc === "string" ? body.bcc.trim() || null : null,

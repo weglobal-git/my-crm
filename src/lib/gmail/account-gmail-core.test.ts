@@ -5,10 +5,12 @@ import {
   buildAccountGmailSearchQuery,
   collectAccountEmailTargets,
   decodeGmailOAuthState,
+  deduplicateEntityGmailMessages,
   encodeGmailOAuthState,
   groupAccountGmailThreads,
   mergeAndDeduplicateMailboxMessages,
   resolveAccountReplyDraftContext,
+  resolveCrossMailboxUnansweredTargets,
   sanitizeGmailReturnTo,
   type AccountGmailMessageDTO,
 } from "./account-gmail-core";
@@ -20,6 +22,7 @@ test("OAuth state encodes/decodes primary & secondary slots and blocks open redi
   });
   const decoded = decodeGmailOAuthState(encoded);
   assert.deepEqual(decoded, {
+    mode: "shared",
     slot: "secondary",
     returnTo: "/pipeline?tab=workspace",
   });
@@ -190,4 +193,103 @@ test("resolveAccountReplyDraftContext drops mailbox-specific threadId when switc
   assert.equal(crossMb.inReplyTo, "<msg-1@jnvtrading.com>");
   assert.equal(crossMb.references, "<msg-1@jnvtrading.com>");
   assert.equal(crossMb.subject, "Re: Keratin Quotation Request");
+});
+
+test("Gmail auto-forward (export@ -> salesexport@) never duplicates even if Message-ID is rewritten, and preserves true sender", () => {
+  // 1) Auto-forwarded inbound copy whose Message-ID was rewritten by a mail relay (+12s delay)
+  const originalInExport = makeMsg({
+    id: "exp-1",
+    mailboxSlot: "primary",
+    mailboxEmail: "export@carebeau-enjoy.com",
+    direction: "RECEIVED",
+    from: "Buyer <buyer@acme.com>",
+    to: "export@carebeau-enjoy.com",
+    date: "2026-12-21T10:00:00.000Z",
+    messageIdHeader: "<orig-1@acme.com>",
+    bodyText: "Please send updated quotation for 2 containers.",
+  });
+  const forwardedInSales = makeMsg({
+    id: "sales-1",
+    mailboxSlot: "secondary",
+    mailboxEmail: "salesexport@carebeau-enjoy.com",
+    direction: "RECEIVED",
+    from: "Buyer <buyer@acme.com>",
+    to: "export@carebeau-enjoy.com",
+    date: "2026-12-21T10:00:12.000Z",
+    messageIdHeader: "<rewritten-relay-99@google.com>",
+    bodyText: "Please send updated quotation for 2 containers.",
+  });
+
+  const mergedForward = mergeAndDeduplicateMailboxMessages([
+    forwardedInSales,
+    originalInExport,
+  ]);
+  assert.equal(mergedForward.length, 1);
+  assert.equal(mergedForward[0].mailboxEmail, "export@carebeau-enjoy.com");
+  assert.deepEqual(mergedForward[0].alsoSeenInMailboxes?.sort(), [
+    "export@carebeau-enjoy.com",
+    "salesexport@carebeau-enjoy.com",
+  ]);
+
+  // Same guarantee for Radar deduplicator
+  const mergedRadar = deduplicateEntityGmailMessages([
+    forwardedInSales,
+    originalInExport,
+  ]);
+  assert.equal(mergedRadar.length, 1);
+
+  // 2) YUI sends from salesexport@ and CCs export@ -> winner stays salesexport@ (true sender!)
+  const sentByYui = makeMsg({
+    id: "yui-sent-1",
+    mailboxSlot: "secondary",
+    mailboxEmail: "salesexport@carebeau-enjoy.com",
+    direction: "SENT",
+    from: "YUI <salesexport@carebeau-enjoy.com>",
+    to: "buyer@acme.com",
+    cc: "export@carebeau-enjoy.com",
+    date: "2026-12-21T10:15:00.000Z",
+    messageIdHeader: "<yui-reply-1@carebeau-enjoy.com>",
+    bodyText: "Attached is your updated quotation.",
+  });
+  const ccCopyInExport = makeMsg({
+    id: "exp-cc-1",
+    mailboxSlot: "primary",
+    mailboxEmail: "export@carebeau-enjoy.com",
+    direction: "SENT",
+    from: "YUI <salesexport@carebeau-enjoy.com>",
+    to: "buyer@acme.com",
+    cc: "export@carebeau-enjoy.com",
+    date: "2026-12-21T10:15:02.000Z",
+    messageIdHeader: "<yui-reply-1@carebeau-enjoy.com>",
+    bodyText: "Attached is your updated quotation.",
+  });
+  const mergedSent = mergeAndDeduplicateMailboxMessages([sentByYui, ccCopyInExport]);
+  assert.equal(mergedSent.length, 1);
+  assert.equal(mergedSent[0].mailboxEmail, "salesexport@carebeau-enjoy.com");
+});
+
+test("resolveCrossMailboxUnansweredTargets clears export@ alert once salesexport@ replies", () => {
+  const t1000 = Date.parse("2026-12-21T10:00:00.000Z");
+  const t1015 = Date.parse("2026-12-21T10:15:00.000Z");
+  const t1100 = Date.parse("2026-12-21T11:00:00.000Z");
+
+  // export@ received at 10:00, salesexport@ replied at 10:15 -> NOT unanswered!
+  const answered = resolveCrossMailboxUnansweredTargets({
+    latestInboundByEmail: new Map([["buyer@acme.com", t1000]]),
+    latestInboundByDomain: new Map([["acme.com", t1000]]),
+    latestOutboundByEmail: new Map([["buyer@acme.com", t1015]]),
+    latestOutboundByDomain: new Map([["acme.com", t1015]]),
+  });
+  assert.equal(answered.emails.has("buyer@acme.com"), false);
+  assert.equal(answered.domains.has("acme.com"), false);
+
+  // Customer replies again at 11:00 -> unanswered alert turns back ON!
+  const newReply = resolveCrossMailboxUnansweredTargets({
+    latestInboundByEmail: new Map([["buyer@acme.com", t1100]]),
+    latestInboundByDomain: new Map([["acme.com", t1100]]),
+    latestOutboundByEmail: new Map([["buyer@acme.com", t1015]]),
+    latestOutboundByDomain: new Map([["acme.com", t1015]]),
+  });
+  assert.equal(newReply.emails.has("buyer@acme.com"), true);
+  assert.equal(newReply.domains.has("acme.com"), true);
 });

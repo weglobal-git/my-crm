@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import useSWR, { useSWRConfig } from "swr";
 import {
   AlertTriangle,
@@ -108,6 +109,7 @@ function toUnifiedMessage(msg: AccountGmailMessageDTO): UnifiedGmailMessageItem 
     attachmentNames: msg.attachmentNames,
     attachments: msg.attachments,
     mailboxSlot: msg.mailboxSlot,
+    mailboxEmail: msg.mailboxEmail,
     mailboxTag: shortMailboxTag(msg.mailboxEmail),
   };
 }
@@ -132,6 +134,7 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
 }: AccountGmailInboxViewProps) {
   void dockPortalId;
 
+  const router = useRouter();
   const { mutate: globalMutate } = useSWRConfig();
   const [searchQuery, setSearchQuery] = useState("");
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -197,8 +200,6 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
         .map((m) => ({ slot: m.slot, emailAddress: m.emailAddress })),
     [mailboxes]
   );
-  const primaryMailbox = mailboxes.find((m) => m.slot === "primary");
-  const secondaryMailbox = mailboxes.find((m) => m.slot === "secondary");
 
   const threads = useMemo(() => history?.threads ?? [], [history?.threads]);
   const unifiedThreads: UnifiedGmailThreadItem[] = useMemo(
@@ -432,6 +433,7 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
         companyId,
         dealId,
         mailboxSlot: composerMailboxSlot,
+        threadOwnerEmail: composerTargetMsg?.mailboxEmail ?? null,
         to: replyTo.trim(),
         cc: replyCc.trim() || null,
         bcc: extras?.bcc || null,
@@ -487,6 +489,7 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
       companyId,
       dealId,
       mailboxSlot: composerMailboxSlot,
+      threadOwnerEmail: composerTargetMsg?.mailboxEmail ?? null,
       to: replyTo.trim(),
       cc: replyCc.trim() || null,
       bcc: extras?.bcc || null,
@@ -530,21 +533,19 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
       onClick: handleManualRefresh,
     });
   }
+  subBarActions.push({
+    id: "my-gmail",
+    label: "My Gmail & Signature",
+    icon: Settings2,
+    onClick: () => {
+      router.push("/profile?tab=gmail");
+    },
+  });
   if (canManageMailboxes) {
-    if (primaryMailbox?.connected && !secondaryMailbox?.connected) {
-      subBarActions.push({
-        id: "add-secondary",
-        label: "Add 2nd Gmail",
-        icon: Plus,
-        onClick: () => {
-          window.location.href = buildAuthHref("secondary", returnTo);
-        },
-      });
-    }
     subBarActions.push({
       id: "mailboxes",
-      label: showMailboxSettings ? "Hide Mailboxes" : "Manage Mailboxes",
-      icon: Settings2,
+      label: showMailboxSettings ? "Hide Team Mailboxes" : "Team Mailboxes",
+      icon: Plus,
       onClick: () => setShowMailboxSettings((v) => !v),
     });
   }
@@ -584,14 +585,14 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
         warpBottomLabel="Jump to latest email"
         resetKey={`${companyId || dealId || ""}:gmail:${activeThread?.threadKey || ""}:${showThreadList ? "list" : "thread"}`}
       >
-        {/* Expandable Shared Mailboxes Manager (on-demand via Actions menu — 0px when hidden!) */}
+        {/* Expandable Team Mailboxes Overview (on-demand via Actions menu — 0px when hidden!) */}
         {showMailboxSettings && canManageMailboxes && (
           <div className="pb-3 border-b border-[#3A3B3C]/60 space-y-2 text-slate-100">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Image src="/gmail-icon.svg" alt="Gmail" width={14} height={14} unoptimized />
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Shared Gmail Mailboxes
+                  Team @carebeau-enjoy.com Mailboxes ({connectedMailboxes.length})
                 </span>
               </div>
               <button
@@ -604,12 +605,11 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
               </button>
             </div>
             <div className="divide-y divide-[#3A3B3C]/60">
-              {(["primary", "secondary"] as const).map((slot) => {
-                const mb = mailboxes.find((m) => m.slot === slot);
-                const isConnected = Boolean(mb?.connected && mb.emailAddress);
+              {mailboxes.map((mb, idx) => {
+                const isConnected = Boolean(mb.connected && mb.emailAddress);
                 return (
                   <div
-                    key={slot}
+                    key={`${mb.source || "shared"}-${mb.emailAddress || mb.slot}-${idx}`}
                     className="flex items-center justify-between gap-2 py-2 first:pt-1 last:pb-0"
                   >
                     <div className="min-w-0 flex items-center gap-2.5">
@@ -617,55 +617,60 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
                         className={`w-2 h-2 rounded-full shrink-0 ${
                           isConnected
                             ? "bg-emerald-400"
-                            : mb?.keyMismatch
+                            : mb.keyMismatch
                               ? "bg-amber-400"
                               : "bg-slate-600"
                         }`}
                       />
                       <div className="min-w-0">
                         <p className="text-[12.5px] font-medium text-slate-100 truncate">
-                          {isConnected || mb?.keyMismatch
-                            ? mb?.emailAddress
-                            : slot === "primary"
-                              ? "Primary Mailbox (e.g. export@)"
-                              : "Secondary Mailbox (e.g. salesexport@)"}
+                          {mb.emailAddress || mb.label}
                         </p>
                         <p className="text-[11px] text-slate-400">
-                          {mb?.keyMismatch
-                            ? "Encryption key mismatch (sync AI_SECRET_KEY_RING across envs)"
-                            : slot === "primary"
-                              ? "Shared with Radar & CRM"
-                              : "Additional CRM shared mailbox"}
+                          {mb.keyMismatch
+                            ? "Encryption key mismatch — reconnect in Profile → My Gmail"
+                            : mb.source === "user"
+                              ? `Personal mailbox${mb.ownerName ? ` · ${mb.ownerName}` : ""}`
+                              : "Legacy shared company inbox"}
                         </p>
                       </div>
                     </div>
 
-                    {isConnected ? (
+                    {mb.source !== "user" && isConnected ? (
                       <button
                         type="button"
-                        disabled={disconnectingSlot === slot}
-                        onClick={() => void handleDisconnectMailbox(slot)}
+                        disabled={disconnectingSlot === mb.slot}
+                        onClick={() => void handleDisconnectMailbox(mb.slot)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[#4E4F50] hover:border-rose-500/40 hover:bg-rose-500/10 text-[11px] text-slate-300 hover:text-rose-300 transition-colors cursor-pointer disabled:opacity-40 shrink-0"
                       >
-                        {disconnectingSlot === slot ? (
+                        {disconnectingSlot === mb.slot ? (
                           <Loader2 className="w-3 h-3 animate-spin" />
                         ) : (
                           <Unlink className="w-3 h-3" />
                         )}
                         <span>Disconnect</span>
                       </button>
-                    ) : (
+                    ) : mb.source !== "user" ? (
                       <a
-                        href={buildAuthHref(slot, returnTo)}
+                        href={buildAuthHref(mb.slot, returnTo)}
                         className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 hover:bg-[#C7F33C]/20 text-[#C7F33C] text-[11px] font-medium transition-colors shrink-0"
                       >
-                        <span>{mb?.keyMismatch ? "Reconnect" : "Connect"}</span>
+                        <span>{mb.keyMismatch ? "Reconnect" : "Connect"}</span>
                       </a>
+                    ) : (
+                      <span className="text-[10.5px] text-slate-500 shrink-0">Per-user</span>
                     )}
                   </div>
                 );
               })}
             </div>
+            <p className="text-[11px] text-slate-400 pt-1">
+              Each sales rep connects their own <span className="text-slate-200">@carebeau-enjoy.com</span> mailbox in{" "}
+              <a href="/profile?tab=gmail" className="text-[#C7F33C] hover:underline">
+                Profile → My Gmail
+              </a>{" "}
+              to send emails with their personal signature.
+            </p>
           </div>
         )}
 

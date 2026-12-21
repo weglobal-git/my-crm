@@ -22,6 +22,7 @@ import {
 import {
   buildForwardSubject,
   formatForwardedMessageBlock,
+  shortMailboxTag,
   type UnifiedGmailComposeMode,
   type UnifiedGmailMessageItem,
   type UnifiedGmailThreadItem,
@@ -71,6 +72,7 @@ interface TrackingGmailHistoryTabProps {
     attachments?: GmailOutgoingAttachment[] | null;
     followUpDays: number;
     threadId?: string | null;
+    threadOwnerEmail?: string | null;
     inReplyTo?: string | null;
     references?: string | null;
     quotedText?: string | null;
@@ -80,7 +82,7 @@ interface TrackingGmailHistoryTabProps {
 function toUnifiedMessage(msg: GmailHistoryMessageDto): UnifiedGmailMessageItem {
   return {
     id: msg.id,
-    key: msg.id,
+    key: msg.mailboxEmail ? `${msg.mailboxEmail}:${msg.id}` : msg.id,
     direction: msg.direction,
     from: msg.from,
     to: msg.to,
@@ -93,7 +95,8 @@ function toUnifiedMessage(msg: GmailHistoryMessageDto): UnifiedGmailMessageItem 
     attachmentNames: msg.attachmentNames,
     attachments: msg.attachments,
     mailboxSlot: "primary",
-    mailboxTag: "Me",
+    mailboxEmail: msg.mailboxEmail ?? null,
+    mailboxTag: msg.mailboxEmail ? shortMailboxTag(msg.mailboxEmail) : "Me",
   };
 }
 
@@ -405,6 +408,7 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
         attachments: extras?.attachments ?? null,
         followUpDays,
         threadId: composerMode === "forward" ? null : replyThreadId,
+        threadOwnerEmail: composerTargetMsg?.mailboxEmail ?? null,
         inReplyTo: composerMode === "forward" ? null : replyInReplyTo,
         references: composerMode === "forward" ? null : replyReferences,
         quotedText: includeQuotedContext ? replyQuotedText || null : null,
@@ -435,6 +439,7 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
         signatureText: extras?.signatureText ?? null,
         attachments: extras?.attachments ?? null,
         threadId: composerMode === "forward" ? null : replyThreadId,
+        threadOwnerEmail: composerTargetMsg?.mailboxEmail ?? null,
         inReplyTo: composerMode === "forward" ? null : replyInReplyTo,
         references: composerMode === "forward" ? null : replyReferences,
         quotedText: includeQuotedContext ? replyQuotedText || null : null,
@@ -563,6 +568,7 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
 
             <UnifiedGmailThreadList
               threads={unifiedThreads}
+              showMailboxTags={(history?.connectedMailboxes?.length ?? 0) > 1}
               onSelectThread={handleSelectThread}
             />
           </>
@@ -588,6 +594,7 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
               setInboxViewingThread(false);
               setIsComposerOpen(false);
             }}
+            showMailboxTags={(history?.connectedMailboxes?.length ?? 0) > 1}
             headerActions={{
               isValidating,
               onRefresh: () => void refreshHistory(),

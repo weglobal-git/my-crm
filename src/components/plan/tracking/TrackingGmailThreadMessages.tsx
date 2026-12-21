@@ -18,8 +18,8 @@ export function TrackingGmailDisconnectedState({
         topOverview={
           <AiOverviewEmptyCtaBar
             scopeBadge="Gmail"
-            ctaLabel="Connect Gmail"
-            ctaHref="/api/plan/gmail/auth"
+            ctaLabel="Connect @carebeau-enjoy.com"
+            ctaHref="/api/plan/gmail/auth?mode=user&returnTo=%2Fradar%3Fview%3Dtracking"
           />
         }
         scrollClassName="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-4 hide-scrollbar"
@@ -41,7 +41,7 @@ export function TrackingGmailDisconnectedState({
             {companyName}, reply directly in-thread, and use AI email drafting.
           </p>
           <a
-            href="/api/plan/gmail/auth"
+            href="/api/plan/gmail/auth?mode=user&returnTo=%2Fradar%3Fview%3Dtracking"
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#C7F33C] text-black font-bold text-[11px]"
           >
             <img
@@ -49,7 +49,7 @@ export function TrackingGmailDisconnectedState({
               alt=""
               className="w-3.5 h-3.5 object-contain shrink-0"
             />
-            <span>Connect Gmail</span>
+            <span>Connect @carebeau-enjoy.com Gmail</span>
           </a>
         </div>
       </ScrollableOverviewViewport>

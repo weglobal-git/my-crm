@@ -20,9 +20,11 @@ import {
   type AccountChatInboxResponse,
   type AccountPhoneCandidateDTO,
 } from "@/lib/inbox/account-inbox-core";
+import {
+  buildMyGmailAuthHref,
+} from "@/lib/gmail/user-gmail-core";
 import type {
   AccountGmailStatusResponse,
-  GmailMailboxSlot,
 } from "@/lib/gmail/account-gmail-core";
 import { FlatSelect } from "@/components/ui/FormControls";
 import { useDialog } from "@/providers/DialogProvider";
@@ -49,10 +51,6 @@ export interface AccountChannelsSectionProps {
   savedPhones: AccountSavedPhoneItem[];
   canManageMailboxes: boolean;
   returnTo?: string;
-}
-
-function buildAuthHref(slot: GmailMailboxSlot, returnTo: string): string {
-  return `/api/plan/gmail/auth?slot=${slot}&returnTo=${encodeURIComponent(returnTo)}`;
 }
 
 function ChannelIconBadge({
@@ -96,6 +94,7 @@ export const AccountChannelsSection = React.memo(function AccountChannelsSection
   canManageMailboxes,
   returnTo = "/pipeline",
 }: AccountChannelsSectionProps) {
+  void canManageMailboxes;
   const { mutate: globalMutate } = useSWRConfig();
   const { toast } = useDialog();
 
@@ -333,18 +332,16 @@ export const AccountChannelsSection = React.memo(function AccountChannelsSection
             <div className="min-w-0 flex-1">
               <p className="text-[13px] font-medium text-slate-200 truncate">Gmail</p>
               <p className="text-[11.5px] text-slate-400 truncate">
-                No company mailbox connected yet
+                Connect your @carebeau-enjoy.com once in Profile → My Gmail
               </p>
             </div>
-            {canManageMailboxes && (
-              <a
-                href={buildAuthHref("primary", returnTo)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 hover:bg-[#C7F33C]/20 text-[11px] font-medium text-[#C7F33C] transition-colors shrink-0"
-              >
-                <Plus className="w-3 h-3" />
-                <span>Connect</span>
-              </a>
-            )}
+            <a
+              href={buildMyGmailAuthHref(returnTo)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 hover:bg-[#C7F33C]/20 text-[11px] font-medium text-[#C7F33C] transition-colors shrink-0"
+            >
+              <Plus className="w-3 h-3" />
+              <span>Connect My Gmail</span>
+            </a>
           </div>
         ) : matchedEmails.length === 0 ? (
           <div className="flex items-center gap-3 py-2.5 px-1 -mx-1">

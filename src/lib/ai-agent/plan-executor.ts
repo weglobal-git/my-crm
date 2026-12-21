@@ -304,6 +304,7 @@ export async function approveAiActionPlanForActor(
               const slot = finalPayload?.mailboxSlot === 'secondary' ? 'secondary' : 'primary';
               if (toAddr) {
                 const draftRes = await createAccountGmailDraft({
+                  senderUserId: actor.id,
                   mailboxSlot: slot,
                   to: toAddr,
                   cc: typeof finalPayload?.cc === 'string' ? finalPayload.cc : null,

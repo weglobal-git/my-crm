@@ -15,6 +15,17 @@ import {
   parseEmailAddressList,
 } from "@/lib/plan/core/gmail-helpers";
 import type { GmailInboundAttachment } from "./gmail-mime-core";
+import {
+  normalizeGmailSubjectKey,
+  normalizeRfcMessageId,
+} from "./gmail-dedup-core";
+
+export {
+  deduplicateEntityGmailMessages,
+  mergeAndDeduplicateMailboxMessages,
+  normalizeRfcMessageId,
+  resolveCrossMailboxUnansweredTargets,
+} from "./gmail-dedup-core";
 
 export type GmailMailboxSlot = "primary" | "secondary";
 
@@ -30,6 +41,8 @@ export interface AccountGmailMailboxStatus {
   emailAddress: string | null;
   connectedAt: string | null;
   lastSyncedAt: string | null;
+  source?: "user" | "shared";
+  ownerName?: string | null;
 }
 
 export interface AccountGmailStatusResponse {
@@ -86,9 +99,18 @@ export interface AccountGmailHistoryResponse {
   queryApplied: string | null;
 }
 
+export type GmailOAuthMode = "user" | "shared";
+
 export interface GmailOAuthStatePayload {
+  mode: GmailOAuthMode;
   slot: GmailMailboxSlot;
   returnTo: string;
+}
+
+export function normalizeGmailOAuthMode(
+  raw: string | null | undefined
+): GmailOAuthMode {
+  return raw === "user" ? "user" : "shared";
 }
 
 export function normalizeGmailMailboxSlot(
@@ -115,10 +137,12 @@ export function sanitizeGmailReturnTo(raw: string | null | undefined): string {
 }
 
 export function encodeGmailOAuthState(payload: {
+  mode?: GmailOAuthMode | string | null;
   slot?: GmailMailboxSlot | string | null;
   returnTo?: string | null;
 }): string {
   const clean: GmailOAuthStatePayload = {
+    mode: normalizeGmailOAuthMode(payload.mode),
     slot: normalizeGmailMailboxSlot(payload.slot),
     returnTo: sanitizeGmailReturnTo(payload.returnTo),
   };
@@ -133,6 +157,7 @@ export function decodeGmailOAuthState(
   raw: string | null | undefined
 ): GmailOAuthStatePayload {
   const fallback: GmailOAuthStatePayload = {
+    mode: "shared",
     slot: "primary",
     returnTo: DEFAULT_GMAIL_RETURN_PATH,
   };
@@ -145,6 +170,7 @@ export function decodeGmailOAuthState(
         : atob(normalized);
     const parsed = JSON.parse(decoded) as Partial<GmailOAuthStatePayload>;
     return {
+      mode: normalizeGmailOAuthMode(parsed.mode),
       slot: normalizeGmailMailboxSlot(parsed.slot),
       returnTo: sanitizeGmailReturnTo(parsed.returnTo),
     };
@@ -298,67 +324,6 @@ export function buildAccountGmailSearchQuery(params: {
   return `${scopeClause} ${cleanKeyword}`;
 }
 
-function normalizeRfcMessageId(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const clean = raw.trim().toLowerCase();
-  if (!clean) return null;
-  const bracketed = clean.match(/<[^<>\s]+>/);
-  return bracketed ? bracketed[0] : clean;
-}
-
-function normalizeSubjectKey(subject: string | null | undefined): string {
-  const stripped = (subject || "")
-    .replace(/^(?:(?:re|fwd|fw)\s*:\s*)+/gi, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
-  return stripped || "(no subject)";
-}
-
-/**
- * Merges messages fetched from multiple connected mailboxes (e.g. export@ & salesexport@)
- * and deduplicates copies of the same RFC email (such as messages where both mailboxes were
- * in To/Cc), preferring the primary mailbox while noting all mailboxes that hold a copy.
- */
-export function mergeAndDeduplicateMailboxMessages(
-  messages: readonly AccountGmailMessageDTO[]
-): AccountGmailMessageDTO[] {
-  const byDedupKey = new Map<string, AccountGmailMessageDTO>();
-
-  for (const msg of messages) {
-    const rfcId = normalizeRfcMessageId(msg.messageIdHeader);
-    const dedupKey = rfcId ? `rfc:${rfcId}` : `${msg.mailboxSlot}:${msg.id}`;
-    const existing = byDedupKey.get(dedupKey);
-
-    if (!existing) {
-      byDedupKey.set(dedupKey, {
-        ...msg,
-        alsoSeenInMailboxes: [msg.mailboxEmail],
-      });
-      continue;
-    }
-
-    const seenSet = new Set(existing.alsoSeenInMailboxes ?? [existing.mailboxEmail]);
-    seenSet.add(msg.mailboxEmail);
-    const allSeen = Array.from(seenSet);
-
-    // Prefer primary mailbox as canonical record, or SENT over RECEIVED if identical RFC ID
-    const shouldReplace =
-      (msg.mailboxSlot === "primary" && existing.mailboxSlot !== "primary") ||
-      (msg.direction === "SENT" && existing.direction !== "SENT");
-
-    const winner = shouldReplace ? msg : existing;
-    byDedupKey.set(dedupKey, {
-      ...winner,
-      alsoSeenInMailboxes: allSeen,
-    });
-  }
-
-  return Array.from(byDedupKey.values()).sort(
-    (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-  );
-}
-
 /**
  * Groups deduplicated multi-mailbox messages into clean conversation threads
  * ordered newest-activity first. Uses RFC Message-ID / References linkage when available
@@ -382,8 +347,10 @@ export function groupAccountGmailThreads(
     const refIds = (msg.referencesHeader?.match(/<[^<>\s]+>/g) ?? []).map((r) =>
       r.toLowerCase()
     );
-    const mbThreadKey = msg.threadId ? `${msg.mailboxSlot}:${msg.threadId}` : null;
-    const subjKey = normalizeSubjectKey(msg.subject);
+    const mbThreadKey = msg.threadId
+      ? `${msg.mailboxEmail.toLowerCase()}:${msg.threadId}`
+      : null;
+    const subjKey = normalizeGmailSubjectKey(msg.subject);
 
     let groupKey: string | undefined;
     if (mbThreadKey && mailboxThreadToGroup.has(mbThreadKey)) {

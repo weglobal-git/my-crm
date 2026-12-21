@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useRef, useState } from "react";
-import { Loader2, MoreHorizontal, Paperclip } from "lucide-react";
+import { Loader2, Lock, MoreHorizontal, Paperclip } from "lucide-react";
 import type {
   UnifiedGmailComposeMode,
   UnifiedGmailRefineMode,
@@ -14,6 +14,7 @@ import {
   type GmailOutgoingAttachment,
   type GmailSignatureFields,
 } from "@/lib/gmail/gmail-mime-core";
+import { ALLOWED_COMPANY_GMAIL_DOMAIN } from "@/lib/gmail/user-gmail-core";
 import { normalizeMultilineDraftText } from "@/lib/ai-agent/bilingual-draft-core";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import { UnifiedGmailAiBarAndToolbar } from "./UnifiedGmailAiBar";
@@ -24,6 +25,7 @@ import {
 import type { UnifiedGmailFormatAction } from "./UnifiedGmailFormattingStrip";
 import { UnifiedGmailRecipientHeader } from "./UnifiedGmailRecipientHeader";
 import { useGmailAttachmentsDnd } from "./useGmailAttachmentsDnd";
+import { useMyGmailAccount } from "./useMyGmailAccount";
 
 export interface UnifiedGmailMailboxOption {
   slot: "primary" | "secondary";
@@ -205,19 +207,34 @@ export const UnifiedGmailComposer = React.memo(function UnifiedGmailComposer({
     onError: setAiError,
   });
 
+  const myGmail = useMyGmailAccount();
+  const isBlockedByStrictPersonalGmail =
+    !myGmail.isLoading && !myGmail.isConnected && !isDone;
+
   const activeMailbox =
     connectedMailboxes.find((m) => m.slot === selectedMailboxSlot) ??
     connectedMailboxes[0] ??
     null;
-  const sigStorageKey = selectedMailboxSlot || "primary";
-  const [signature, setSignature] = useState<GmailSignatureFields>(() =>
-    readSavedGmailSignature(sigStorageKey, activeMailbox?.emailAddress)
+  const sigStorageKey = myGmail.myEmail || selectedMailboxSlot || "primary";
+  const [localSignature, setLocalSignature] = useState<GmailSignatureFields>(() =>
+    readSavedGmailSignature(sigStorageKey, myGmail.myEmail || activeMailbox?.emailAddress)
   );
   const [prevSigKey, setPrevSigKey] = useState(sigStorageKey);
   if (sigStorageKey !== prevSigKey) {
     setPrevSigKey(sigStorageKey);
-    setSignature(readSavedGmailSignature(sigStorageKey, activeMailbox?.emailAddress));
+    setLocalSignature(
+      readSavedGmailSignature(sigStorageKey, myGmail.myEmail || activeMailbox?.emailAddress)
+    );
   }
+  const signature = myGmail.signature ?? localSignature;
+  const handleSignatureChange = (next: GmailSignatureFields) => {
+    setLocalSignature(next);
+    if (myGmail.isConnected) {
+      myGmail.saveSignatureDebounced(next);
+    } else {
+      writeSavedGmailSignature(sigStorageKey, next);
+    }
+  };
 
   const effectiveBcc = controlledBcc !== undefined ? controlledBcc : localBcc;
   const updateBcc = (val: string) => {
@@ -359,6 +376,7 @@ export const UnifiedGmailComposer = React.memo(function UnifiedGmailComposer({
   };
 
   const canSend =
+    myGmail.isConnected &&
     !isSending &&
     !isAiDrafting &&
     !isThaiDirty &&
@@ -367,6 +385,24 @@ export const UnifiedGmailComposer = React.memo(function UnifiedGmailComposer({
 
   const innerContent = (
     <>
+      {isBlockedByStrictPersonalGmail && (
+        <div className="px-3.5 py-2 rounded-t-2xl border-b border-[#3A3B3C]/70 bg-[#25241F]/80 flex items-center justify-between gap-2 text-[11px]">
+          <div className="flex items-center gap-2 min-w-0 text-[#F3D06B]">
+            <Lock className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
+              {myGmail.keyMismatch
+                ? `Reconnect your @${ALLOWED_COMPANY_GMAIL_DOMAIN} Gmail to send`
+                : `Connect your @${ALLOWED_COMPANY_GMAIL_DOMAIN} Gmail to send emails`}
+            </span>
+          </div>
+          <a
+            href={myGmail.getConnectHref()}
+            className="inline-flex items-center px-2.5 py-1 rounded-full bg-[#C7F33C] hover:bg-[#b5dc35] text-black text-[10.5px] font-semibold transition-colors shrink-0"
+          >
+            {myGmail.keyMismatch ? "Reconnect" : "Connect My Gmail"}
+          </a>
+        </div>
+      )}
       {isDragOver && canDropFiles && (
         <div className="absolute inset-0 z-50 rounded-2xl bg-[#1C1C1D]/95 border-2 border-dashed border-[#C7F33C] flex flex-col items-center justify-center gap-1.5 px-4 text-center pointer-events-none">
           <Paperclip className="w-5 h-5 text-[#C7F33C]" />
@@ -402,6 +438,7 @@ export const UnifiedGmailComposer = React.memo(function UnifiedGmailComposer({
         onChangeMode={onChangeMode}
         replyTo={replyTo}
         onReplyToChange={onReplyToChange}
+        personalSenderEmail={myGmail.myEmail}
         connectedMailboxes={connectedMailboxes}
         selectedMailboxSlot={selectedMailboxSlot}
         onChangeMailboxSlot={onChangeMailboxSlot}
@@ -500,12 +537,9 @@ export const UnifiedGmailComposer = React.memo(function UnifiedGmailComposer({
         onRunAiDraft={(refineMode) => void handleRunAiDraft(refineMode)}
         onApplyFormat={!isDone ? handleApplyFormat : undefined}
         onPickFiles={!embedded && !isDone ? (files) => void handlePickFiles(files) : undefined}
-        signature={!embedded ? signature : null}
-        signatureFallbackEmail={activeMailbox?.emailAddress}
-        onChangeSignature={(next) => {
-          setSignature(next);
-          writeSavedGmailSignature(sigStorageKey, next);
-        }}
+        signature={!embedded && myGmail.isConnected ? signature : null}
+        signatureFallbackEmail={myGmail.myEmail || activeMailbox?.emailAddress}
+        onChangeSignature={handleSignatureChange}
         isSignatureOpen={isSignatureOpen}
         onToggleSignatureOpen={() => setIsSignatureOpen((v) => !v)}
         sendError={sendError}
@@ -514,7 +548,7 @@ export const UnifiedGmailComposer = React.memo(function UnifiedGmailComposer({
         canSend={canSend}
         isSending={isSending}
         primaryActionLabel={primaryActionLabel}
-        hasSaveDraft={Boolean(onSaveDraft)}
+        hasSaveDraft={Boolean(onSaveDraft && myGmail.isConnected)}
         isSavingDraft={isSavingDraft}
         onSaveDraft={() => void handleSaveDraftClick()}
         canInsertPitch={canInsertPitch}

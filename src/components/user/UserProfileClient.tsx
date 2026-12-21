@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import dynamic from 'next/dynamic';
 import { SettingsLayout, SettingsSidebar, SettingsSidebarItem, SettingsContent, SettingsGroup, SettingsRow } from '@/components/layout/SettingsLayout';
-import { User, Globe, Moon, Bell, Camera } from 'lucide-react';
+import { User, Globe, Moon, Bell, Camera, Mail } from 'lucide-react';
 import Image from 'next/image';
 
 import { Search } from 'lucide-react';
@@ -16,16 +16,30 @@ const loadLineNotificationSettings = () =>
   import('@/components/user/LineNotificationSettings').then((m) => m.LineNotificationSettings);
 const LineNotificationSettings = dynamic(loadLineNotificationSettings, { ssr: false });
 
-type Tab = 'profile' | 'language' | 'theme' | 'notifications';
+const loadUserGmailSettings = () =>
+  import('@/components/user/UserGmailSettings').then((m) => m.UserGmailSettings);
+const UserGmailSettings = dynamic(loadUserGmailSettings, { ssr: false });
+
+type Tab = 'profile' | 'gmail' | 'language' | 'theme' | 'notifications';
+
+interface UserProfileClientProps {
+  initialTab?: Tab;
+  gmailOAuthStatus?: string | null;
+  gmailOAuthError?: string | null;
+}
 
 const PREDEFINED_AVATARS = Array.from({ length: 80 }).map((_, i) => {
   return `https://api.dicebear.com/7.x/avataaars/svg?seed=${i + 1}`;
 });
 
-export default function UserProfileClient() {
+export default function UserProfileClient({
+  initialTab = 'profile',
+  gmailOAuthStatus = null,
+  gmailOAuthError = null,
+}: UserProfileClientProps) {
   const { data: session, update } = useSession();
   const { toast } = useDialog();
-  const [activeTab, setActiveTab] = useState<Tab>('profile');
+  const [activeTab, setActiveTab] = useState<Tab>(initialTab);
   const [nickname, setNickname] = useState(session?.user?.name || 'User');
   const [language, setLanguage] = useState<'EN' | 'TH'>('EN');
   const [theme, setTheme] = useState<'light' | 'dark' | 'system'>('system');
@@ -135,6 +149,18 @@ export default function UserProfileClient() {
             onClick={() => setActiveTab('profile')}
             iconBgColor="bg-slate-800"
           />
+          <div
+            onMouseEnter={() => { void loadUserGmailSettings(); }}
+            onFocus={() => { void loadUserGmailSettings(); }}
+          >
+            <SettingsSidebarItem 
+              icon={<Mail />} 
+              label="My Gmail & Signature" 
+              isActive={activeTab === 'gmail'} 
+              onClick={() => setActiveTab('gmail')}
+              iconBgColor="bg-emerald-600"
+            />
+          </div>
           <SettingsSidebarItem 
             icon={<Globe />} 
             label="System Language" 
@@ -334,6 +360,15 @@ export default function UserProfileClient() {
                 </div>
               </SettingsRow>
             </SettingsGroup>
+          </SettingsContent>
+        )}
+
+        {activeTab === 'gmail' && (
+          <SettingsContent title="My Gmail & Signature">
+            <UserGmailSettings
+              oauthStatus={gmailOAuthStatus}
+              oauthError={gmailOAuthError}
+            />
           </SettingsContent>
         )}
 

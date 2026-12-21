@@ -173,6 +173,7 @@ export async function executeDealAiAdvisorActionForActor(
       const slot = input.emailMailboxSlot === 'secondary' ? 'secondary' : 'primary';
       if (input.saveAsGmailDraft) {
         const draft = await createAccountGmailDraft({
+          senderUserId: actor.id,
           mailboxSlot: slot,
           to: toAddr,
           cc: input.emailCc?.trim() || null,
@@ -189,10 +190,11 @@ export async function executeDealAiAdvisorActionForActor(
         deliveryNote = draft.savedToGmail
           ? `Saved to Gmail Drafts (${draft.fromEmail})`
           : draft.scopeMissing
-          ? 'Draft ready in CRM (reconnect Gmail once in Settings to sync to Gmail Drafts)'
-          : 'Draft ready in CRM (connect Gmail to sync to Gmail Drafts)';
+          ? 'Draft ready in CRM (reconnect Gmail once in Profile to sync to Gmail Drafts)'
+          : draft.warning || 'Connect your @carebeau-enjoy.com Gmail in Profile → My Gmail to save drafts';
       } else {
         const sent = await sendAccountGmailMessage({
+          senderUserId: actor.id,
           mailboxSlot: slot,
           to: toAddr,
           cc: input.emailCc?.trim() || null,

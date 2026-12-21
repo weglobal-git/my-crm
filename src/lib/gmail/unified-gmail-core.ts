@@ -19,6 +19,7 @@ export interface UnifiedGmailMessageItem {
   attachmentNames?: string[];
   attachments?: GmailInboundAttachment[];
   mailboxSlot?: "primary" | "secondary";
+  mailboxEmail?: string | null;
   mailboxTag?: string | null;
 }
 

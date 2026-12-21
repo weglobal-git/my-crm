@@ -315,6 +315,7 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
     attachments?: GmailOutgoingAttachment[] | null;
     followUpDays: number;
     threadId?: string | null;
+    threadOwnerEmail?: string | null;
     inReplyTo?: string | null;
     references?: string | null;
     quotedText?: string | null;

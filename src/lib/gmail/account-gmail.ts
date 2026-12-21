@@ -31,8 +31,8 @@ import {
   encodeGmailOAuthState,
   groupAccountGmailThreads,
   mergeAndDeduplicateMailboxMessages,
+  resolveCrossMailboxUnansweredTargets,
   type AccountGmailHistoryResponse,
-  type AccountGmailMailboxStatus,
   type AccountGmailMessageDTO,
   type AccountGmailStatusResponse,
   type GmailMailboxSlot,
@@ -40,10 +40,22 @@ import {
 
 import {
   deserializeStoredGmailConfig,
-  inspectStoredGmailConfig,
   serializeEncryptedGmailConfig,
   type StoredGmailMailboxConfig,
 } from "./gmail-token-codec";
+import {
+  createCachedGmailClientByKey,
+  getSharedGmailOAuthCredentials,
+  invalidateUserGmailCaches,
+  loadAllCompanyMailboxSnapshot,
+  requireUserGmailClientForSend,
+  resolveGmailClientByEmailOrSlot,
+} from "./user-gmail-account";
+import {
+  ALLOWED_COMPANY_GMAIL_DOMAIN,
+  isAllowedCompanyGmailEmail,
+  resolveSafeGmailThreadId,
+} from "./user-gmail-core";
 
 export const CRM_GMAIL_SECONDARY_CONFIG_ID = "crm_gmail_oauth_secondary";
 
@@ -57,45 +69,15 @@ const SLOT_LABEL: Record<GmailMailboxSlot, string> = {
   secondary: "Secondary Mailbox",
 };
 
-function getGmailOAuthCredentials(): { clientId: string; clientSecret: string } | null {
-  const clientId =
-    process.env.GOOGLE_GMAIL_CLIENT_ID ||
-    process.env.GOOGLE_CLIENT_ID ||
-    process.env.GOOGLE_DRIVE_CLIENT_ID ||
-    "";
-  const clientSecret =
-    process.env.GOOGLE_GMAIL_CLIENT_SECRET ||
-    process.env.GOOGLE_CLIENT_SECRET ||
-    process.env.GOOGLE_DRIVE_CLIENT_SECRET ||
-    "";
-  if (!clientId.trim() || !clientSecret.trim()) return null;
-  return { clientId: clientId.trim(), clientSecret: clientSecret.trim() };
-}
-
-// Short-lived in-memory caches for Gmail OAuth access tokens & thread history.
-// Eliminates redundant ~300-400ms OAuth refresh roundtrips and repeated Gmail API fetches
-// when users switch tabs or reopen the same deal card within 30 seconds.
 const GMAIL_HISTORY_CACHE_TTL_MS = 30_000;
 const GMAIL_HISTORY_CACHE_MAX_ENTRIES = 80;
-const GMAIL_MAILBOX_CFG_CACHE_TTL_MS = 30_000;
 const GMAIL_UNANSWERED_SENDERS_TTL_MS = 120_000;
 
-const gmailAccessTokenCache = new Map<
-  string,
-  { accessToken: string; expiryDate: number }
->();
 const gmailHistoryCache = new Map<
   string,
   { expiresAt: number; data: AccountGmailHistoryResponse }
 >();
-interface LoadedMailboxRow {
-  slot: GmailMailboxSlot;
-  cfg: StoredGmailMailboxConfig | null;
-  keyMismatch?: boolean;
-  storedEmail?: string | null;
-}
 
-let gmailMailboxConfigsCache: { expiresAt: number; rows: LoadedMailboxRow[] } | null = null;
 let gmailUnansweredSendersCache:
   | {
       expiresAt: number;
@@ -105,7 +87,6 @@ let gmailUnansweredSendersCache:
   | null = null;
 
 export function invalidateAccountGmailCaches(companyId?: string) {
-  gmailMailboxConfigsCache = null;
   gmailUnansweredSendersCache = null;
   if (companyId) {
     for (const key of gmailHistoryCache.keys()) {
@@ -115,12 +96,12 @@ export function invalidateAccountGmailCaches(companyId?: string) {
     }
   } else {
     gmailHistoryCache.clear();
-    gmailAccessTokenCache.clear();
+    invalidateUserGmailCaches();
   }
 }
 
 function createSlotOAuthClient(origin?: string) {
-  const creds = getGmailOAuthCredentials();
+  const creds = getSharedGmailOAuthCredentials();
   if (!creds) {
     throw new Error(
       "Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured."
@@ -131,31 +112,6 @@ function createSlotOAuthClient(origin?: string) {
     creds.clientSecret,
     getGmailRedirectUri(origin)
   );
-}
-
-function createCachedSlotGmailClient(slot: GmailMailboxSlot, refreshToken: string) {
-  const client = createSlotOAuthClient();
-  const tokenKey = `${slot}:${refreshToken.slice(0, 24)}`;
-  const cached = gmailAccessTokenCache.get(tokenKey);
-  const now = Date.now();
-  if (cached && cached.expiryDate > now + 60_000) {
-    client.setCredentials({
-      refresh_token: refreshToken,
-      access_token: cached.accessToken,
-      expiry_date: cached.expiryDate,
-    });
-  } else {
-    client.setCredentials({ refresh_token: refreshToken });
-  }
-  client.on("tokens", (tokens) => {
-    if (tokens.access_token) {
-      gmailAccessTokenCache.set(tokenKey, {
-        accessToken: tokens.access_token,
-        expiryDate: tokens.expiry_date || Date.now() + 50 * 60 * 1000,
-      });
-    }
-  });
-  return google.gmail({ version: "v1", auth: client });
 }
 
 async function migrateLegacyMailboxConfig(
@@ -206,59 +162,13 @@ async function writeMailboxConfig(
   invalidateAccountGmailCaches();
 }
 
-async function loadAllMailboxConfigs(): Promise<LoadedMailboxRow[]> {
-  const now = Date.now();
-  if (gmailMailboxConfigsCache && gmailMailboxConfigsCache.expiresAt > now) {
-    return gmailMailboxConfigsCache.rows;
-  }
-  const rows = await prisma.systemConfig.findMany({
-    where: { id: { in: [SLOT_CONFIG_ID.primary, SLOT_CONFIG_ID.secondary] } },
-    select: { id: true, googleRefreshToken: true },
-  });
-  const migrations: Promise<void>[] = [];
-  const parseRow = (slot: GmailMailboxSlot): LoadedMailboxRow => {
-    const id = SLOT_CONFIG_ID[slot];
-    const found = rows.find((r) => r.id === id);
-    const inspected = inspectStoredGmailConfig(found?.googleRefreshToken);
-    if (inspected.status === "OK" && inspected.config) {
-      if (inspected.needsMigration) migrations.push(migrateLegacyMailboxConfig(id, inspected.config));
-      return { slot, cfg: inspected.config };
-    }
-    return {
-      slot,
-      cfg: null,
-      keyMismatch: inspected.status === "KEY_MISMATCH",
-      storedEmail: inspected.emailAddress,
-    };
-  };
-  const result: LoadedMailboxRow[] = [parseRow("primary"), parseRow("secondary")];
-  if (migrations.length > 0) await Promise.all(migrations);
-  gmailMailboxConfigsCache = { expiresAt: now + GMAIL_MAILBOX_CFG_CACHE_TTL_MS, rows: result };
-  return result;
-}
-
-function toMailboxStatus(row: LoadedMailboxRow, configured: boolean): AccountGmailMailboxStatus {
-  const { slot, cfg, keyMismatch, storedEmail } = row;
-  return {
-    slot,
-    label: SLOT_LABEL[slot],
-    configured,
-    connected: Boolean(cfg?.refreshToken && cfg?.emailAddress),
-    keyMismatch: Boolean(keyMismatch),
-    emailAddress: cfg?.emailAddress ?? (keyMismatch ? storedEmail ?? null : null),
-    connectedAt: cfg?.connectedAt ?? null,
-    lastSyncedAt: cfg?.lastSyncedAt ?? null,
-  };
-}
-
 export async function getAccountGmailStatus(origin?: string): Promise<AccountGmailStatusResponse> {
-  const configured = Boolean(getGmailOAuthCredentials());
-  const all = await loadAllMailboxConfigs();
-  const mailboxes = all.map((entry) => toMailboxStatus(entry, configured));
+  const configured = Boolean(getSharedGmailOAuthCredentials());
+  const { statuses } = await loadAllCompanyMailboxSnapshot();
   return {
     configured,
-    hasAnyConnected: mailboxes.some((m) => m.connected),
-    mailboxes,
+    hasAnyConnected: statuses.some((m) => m.connected),
+    mailboxes: statuses,
     redirectUriHint: getGmailRedirectUri(origin),
   };
 }
@@ -271,15 +181,15 @@ export function buildAccountGmailAuthUrl(params: {
   const slot: GmailMailboxSlot = params.slot === "secondary" ? "secondary" : "primary";
   const client = createSlotOAuthClient(params.origin);
   const state = encodeGmailOAuthState({
+    mode: "shared",
     slot,
     returnTo: params.returnTo,
   });
 
   return client.generateAuthUrl({
     access_type: "offline",
-    // Always show account chooser + consent so connecting the secondary mailbox
-    // never silently re-authorizes the primary mailbox.
     prompt: "select_account consent",
+    hd: ALLOWED_COMPANY_GMAIL_DOMAIN,
     state,
     scope: [
       "https://www.googleapis.com/auth/gmail.send",
@@ -316,6 +226,11 @@ export async function completeAccountGmailOAuthCallback(params: {
   const emailAddress = profile.data.emailAddress?.trim().toLowerCase();
   if (!emailAddress) {
     throw new Error("Unable to read Gmail email address from connected account.");
+  }
+  if (!isAllowedCompanyGmailEmail(emailAddress)) {
+    throw new Error(
+      `Only @${ALLOWED_COMPANY_GMAIL_DOMAIN} company emails are permitted (${emailAddress} is not allowed).`
+    );
   }
 
   // Guard against accidentally binding the exact same address to both primary and secondary slots
@@ -358,19 +273,19 @@ function getHeader(
 }
 
 /**
- * Downloads a raw binary attachment from a connected shared Gmail mailbox.
+ * Downloads a raw binary attachment from any connected company `@carebeau-enjoy.com` mailbox.
  * Strictly read-only and authenticated by the calling API route.
  */
 export async function fetchAccountGmailAttachmentBinary(params: {
-  mailboxSlot: GmailMailboxSlot;
+  mailboxEmail?: string | null;
+  mailboxSlot?: GmailMailboxSlot;
   messageId: string;
   attachmentId: string;
 }): Promise<Buffer> {
-  const stored = await readMailboxConfig(params.mailboxSlot);
-  if (!stored) {
-    throw new Error(`${SLOT_LABEL[params.mailboxSlot]} is not connected.`);
-  }
-  const gmail = createCachedSlotGmailClient(params.mailboxSlot, stored.refreshToken);
+  const { gmail } = await resolveGmailClientByEmailOrSlot({
+    mailboxEmail: params.mailboxEmail,
+    mailboxSlot: params.mailboxSlot,
+  });
   const res = await gmail.users.messages.attachments.get({
     userId: "me",
     messageId: params.messageId,
@@ -385,9 +300,9 @@ export async function fetchAccountGmailAttachmentBinary(params: {
 }
 
 /**
- * Fetches live Account-level Gmail history across ALL connected shared mailboxes
- * (Primary + Secondary) in parallel, scoped strictly to this Account's contacts,
- * emails, corporate domains, and bound EMAIL channels.
+ * Fetches live Account-level Gmail history across ALL connected `@carebeau-enjoy.com` mailboxes
+ * (per-user + legacy shared, deduplicated by emailAddress) in parallel, scoped strictly to
+ * this Account's contacts & saved emails.
  */
 export async function fetchAccountGmailHistory(params: {
   companyId: string;
@@ -405,13 +320,9 @@ export async function fetchAccountGmailHistory(params: {
     }
   }
 
-  const configured = Boolean(getGmailOAuthCredentials());
-  const allSlots = await loadAllMailboxConfigs();
-  const mailboxes = allSlots.map((entry) => toMailboxStatus(entry, configured));
-  const activeMailboxes = allSlots.filter(
-    (entry): entry is LoadedMailboxRow & { cfg: StoredGmailMailboxConfig } =>
-      Boolean(entry.cfg?.refreshToken && entry.cfg?.emailAddress)
-  );
+  const configured = Boolean(getSharedGmailOAuthCredentials());
+  const { active: activeMailboxes, statuses: mailboxes } =
+    await loadAllCompanyMailboxSnapshot();
 
   if (activeMailboxes.length === 0) {
     return {
@@ -469,7 +380,7 @@ export async function fetchAccountGmailHistory(params: {
     boundChannelEmails: [],
     exportEntityDomains: [],
     exportEntityWebsites: [],
-    internalEmails: activeMailboxes.map((m) => m.cfg.emailAddress),
+    internalEmails: activeMailboxes.map((m) => m.emailAddress),
   });
 
   const gmailQuery = buildAccountGmailSearchQuery({
@@ -495,10 +406,11 @@ export async function fetchAccountGmailHistory(params: {
   const maxThreads = Math.max(1, Math.min(Math.ceil((params.maxPerMailbox ?? 20) / 2), 10));
 
   const perMailboxResults = await Promise.all(
-    activeMailboxes.map(async ({ slot, cfg }): Promise<AccountGmailMessageDTO[]> => {
+    activeMailboxes.map(async (mb): Promise<AccountGmailMessageDTO[]> => {
       try {
-        const gmail = createCachedSlotGmailClient(slot, cfg.refreshToken);
-        const mailboxEmail = cfg.emailAddress.trim().toLowerCase();
+        const gmail = createCachedGmailClientByKey(mb.key, mb.refreshToken);
+        const mailboxEmail = mb.emailAddress;
+        const slot = mb.slot;
 
         // Fetch whole threads via threads.list + threads.get (fewer HTTP calls than 20x messages.get
         // and never truncates multi-message conversations mid-thread).
@@ -661,7 +573,7 @@ export async function fetchAccountGmailHistory(params: {
 }
 
 export interface PreparedAccountGmailCompose {
-  gmail: ReturnType<typeof createCachedSlotGmailClient>;
+  gmail: ReturnType<typeof createCachedGmailClientByKey>;
   raw: string;
   fromEmail: string;
   mailboxSlot: GmailMailboxSlot;
@@ -671,9 +583,15 @@ export interface PreparedAccountGmailCompose {
   threadId: string | null;
 }
 
-/** Shared recipient safety & RFC 2822 MIME builder used by both Send and Draft creation. */
+/**
+ * Shared recipient safety & RFC 2822 MIME builder used by both Send and Draft creation.
+ * STRICT OPTION 1 (Model C): Always authenticates through `senderUserId`'s OWN connected
+ * `@carebeau-enjoy.com` Gmail account — never falls back to another person's mailbox.
+ */
 export async function prepareAccountGmailCompose(params: {
-  mailboxSlot: GmailMailboxSlot;
+  senderUserId: string;
+  mailboxSlot?: GmailMailboxSlot;
+  threadOwnerEmail?: string | null;
   to: string;
   cc?: string | null;
   bcc?: string | null;
@@ -687,14 +605,12 @@ export async function prepareAccountGmailCompose(params: {
   references?: string | null;
   quotedText?: string | null;
 }): Promise<PreparedAccountGmailCompose> {
-  const stored = await readMailboxConfig(params.mailboxSlot);
-  if (!stored) throw new Error(`${SLOT_LABEL[params.mailboxSlot]} is not connected. Connect Gmail first.`);
+  const myAccount = await requireUserGmailClientForSend(params.senderUserId);
+  const { active } = await loadAllCompanyMailboxSnapshot();
+  const connectedEmails = new Set(active.map((m) => m.emailAddress));
+  const myEmail = myAccount.emailAddress;
+  connectedEmails.add(myEmail);
 
-  const allSlots = await loadAllMailboxConfigs();
-  const connectedEmails = new Set(
-    allSlots.map((s) => s.cfg?.emailAddress?.trim().toLowerCase()).filter((e): e is string => Boolean(e))
-  );
-  const myEmail = stored.emailAddress.trim().toLowerCase();
   const parsedTo = parseEmailAddressList(params.to);
   if (parsedTo.length === 0) throw new Error("Please enter a valid recipient email address.");
   const externalTo = parsedTo.filter((addr) => addr !== myEmail);
@@ -715,9 +631,8 @@ export async function prepareAccountGmailCompose(params: {
   if (!cleanSubject) throw new Error("Email subject is required.");
   if (!cleanBody) throw new Error("Email message body is required.");
 
-  const gmail = createCachedSlotGmailClient(params.mailboxSlot, stored.refreshToken);
   const raw = buildRichRawMimeMessage({
-    from: stored.emailAddress,
+    from: myEmail,
     to: externalTo.join(", "),
     cc: cleanCc.length > 0 ? cleanCc.join(", ") : null,
     bcc: cleanBcc.length > 0 ? cleanBcc.join(", ") : null,
@@ -731,21 +646,29 @@ export async function prepareAccountGmailCompose(params: {
     references: params.references?.trim() || null,
   });
 
+  const safeThreadId = resolveSafeGmailThreadId({
+    threadId: params.threadId,
+    threadOwnerEmail: params.threadOwnerEmail,
+    senderEmail: myEmail,
+  });
+
   return {
-    gmail,
+    gmail: myAccount.gmail,
     raw,
-    fromEmail: stored.emailAddress,
-    mailboxSlot: params.mailboxSlot,
+    fromEmail: myEmail,
+    mailboxSlot: myEmail === "export@carebeau-enjoy.com" ? "primary" : "secondary",
     externalTo,
     cleanSubject,
     cleanBody,
-    threadId: params.threadId?.trim() || null,
+    threadId: safeThreadId,
   };
 }
 
-/** Sends a real outbound email via Gmail. Strictly requires explicit human action; never auto-invoked. */
+/** Sends a real outbound email via the logged-in user's own @carebeau-enjoy.com Gmail. */
 export async function sendAccountGmailMessage(params: {
-  mailboxSlot: GmailMailboxSlot;
+  senderUserId: string;
+  mailboxSlot?: GmailMailboxSlot;
+  threadOwnerEmail?: string | null;
   to: string;
   cc?: string | null;
   bcc?: string | null;
@@ -785,27 +708,20 @@ export async function getConnectedGmailClientEntries(): Promise<
   Array<{
     slot: GmailMailboxSlot;
     emailAddress: string;
-    gmail: ReturnType<typeof createCachedSlotGmailClient>;
+    gmail: ReturnType<typeof createCachedGmailClientByKey>;
   }>
 > {
-  const allSlots = await loadAllMailboxConfigs();
-  return allSlots
-    .filter(
-      (entry): entry is { slot: GmailMailboxSlot; cfg: StoredGmailMailboxConfig } =>
-        Boolean(entry.cfg?.refreshToken && entry.cfg?.emailAddress)
-    )
-    .map(({ slot, cfg }) => ({
-      slot,
-      emailAddress: cfg.emailAddress.trim().toLowerCase(),
-      gmail: createCachedSlotGmailClient(slot, cfg.refreshToken),
-    }));
+  const { active } = await loadAllCompanyMailboxSnapshot();
+  return active.map((mb) => ({
+    slot: mb.slot,
+    emailAddress: mb.emailAddress,
+    gmail: createCachedGmailClientByKey(mb.key, mb.refreshToken),
+  }));
 }
 
 /**
  * Lightweight 2-minute-cached check for unanswered inbound Gmail threads across
- * connected shared mailboxes. Returns the list of Pipeline `companyId`s whose
- * saved Account/Contact emails or corporate domains currently have a customer email
- * awaiting staff reply. Designed for async non-blocking board alert badges.
+ * ALL connected `@carebeau-enjoy.com` mailboxes.
  */
 export async function fetchPipelineBoardGmailAlertCompanyIds(
   companyIds: string[]
@@ -815,14 +731,10 @@ export async function fetchPipelineBoardGmailAlertCompanyIds(
   ).slice(0, 200);
   if (cleanIds.length === 0) return [];
 
-  const allSlots = await loadAllMailboxConfigs();
-  const activeMailboxes = allSlots.filter(
-    (entry): entry is { slot: GmailMailboxSlot; cfg: StoredGmailMailboxConfig } =>
-      Boolean(entry.cfg?.refreshToken && entry.cfg?.emailAddress)
-  );
+  const { active: activeMailboxes } = await loadAllCompanyMailboxSnapshot();
   if (activeMailboxes.length === 0) return [];
 
-  const connectedEmails = activeMailboxes.map((m) => m.cfg.emailAddress.trim().toLowerCase());
+  const connectedEmails = activeMailboxes.map((m) => m.emailAddress);
   const internalDomains = Array.from(
     new Set(
       connectedEmails
@@ -839,24 +751,43 @@ export async function fetchPipelineBoardGmailAlertCompanyIds(
     unansweredEmails = gmailUnansweredSendersCache.emails;
     unansweredDomains = gmailUnansweredSendersCache.domains;
   } else {
-    unansweredEmails = new Set<string>();
-    unansweredDomains = new Set<string>();
+    const latestInboundByEmail = new Map<string, number>();
+    const latestInboundByDomain = new Map<string, number>();
+    const latestOutboundByEmail = new Map<string, number>();
+    const latestOutboundByDomain = new Map<string, number>();
+
+    const recordParticipantTimestamp = (
+      targetEmails: Map<string, number>,
+      targetDomains: Map<string, number>,
+      participants: string[],
+      mailboxEmail: string,
+      tsMs: number
+    ) => {
+      for (const addr of participants) {
+        if (isInternalTeamEmail(addr, mailboxEmail, internalDomains)) continue;
+        if (tsMs > (targetEmails.get(addr) ?? 0)) targetEmails.set(addr, tsMs);
+        const corpDom = extractCorporateDomainFromEmail(addr);
+        if (corpDom && tsMs > (targetDomains.get(corpDom) ?? 0)) {
+          targetDomains.set(corpDom, tsMs);
+        }
+      }
+    };
 
     await Promise.all(
-      activeMailboxes.map(async ({ slot, cfg }) => {
+      activeMailboxes.map(async (mb) => {
         try {
-          const gmail = createCachedSlotGmailClient(slot, cfg.refreshToken);
+          const gmail = createCachedGmailClientByKey(mb.key, mb.refreshToken);
           const listRes = await gmail.users.threads.list({
             userId: "me",
-            q: "in:inbox newer_than:21d -category:promotions -category:social",
-            maxResults: 35,
+            q: "(in:inbox OR in:sent) newer_than:21d -category:promotions -category:social",
+            maxResults: 40,
           });
           const threadIds = (listRes.data.threads || [])
             .map((t) => t.id)
             .filter((id): id is string => Boolean(id));
           if (threadIds.length === 0) return;
 
-          const mailboxEmail = cfg.emailAddress.trim().toLowerCase();
+          const mailboxEmail = mb.emailAddress;
 
           await mapWithConcurrency(threadIds, 8, async (tid) => {
             try {
@@ -886,12 +817,27 @@ export async function fetchPipelineBoardGmailAlertCompanyIds(
                 const replyToRaw = getHeader(headers, "Reply-To") || "";
                 const subject = getHeader(headers, "Subject") || "";
                 const fromEmail = extractEmailAddress(fromRaw);
+                const msgDateMs = Number(msg.internalDate) || Date.now();
+                const participantEmails = [
+                  ...parseEmailAddressList(fromRaw),
+                  ...parseEmailAddressList(replyToRaw),
+                  ...parseEmailAddressList(toRaw),
+                  ...parseEmailAddressList(ccRaw),
+                ];
 
                 const isSent =
                   isInternalTeamEmail(fromEmail, mailboxEmail, internalDomains) ||
                   (msg.labelIds || []).includes("SENT");
                 if (isSent) {
-                  // Staff already replied most recently -> thread does not need reply
+                  // Record team reply timestamp so auto-forwarded copies in another mailbox
+                  // (e.g. export@ -> salesexport@) do not keep a stale unread alert active.
+                  recordParticipantTimestamp(
+                    latestOutboundByEmail,
+                    latestOutboundByDomain,
+                    participantEmails,
+                    mailboxEmail,
+                    msgDateMs
+                  );
                   return;
                 }
 
@@ -904,19 +850,13 @@ export async function fetchPipelineBoardGmailAlertCompanyIds(
                 });
                 if (isNoise) continue;
 
-                // Latest human message is an external customer email awaiting reply
-                const participantEmails = [
-                  ...parseEmailAddressList(fromRaw),
-                  ...parseEmailAddressList(replyToRaw),
-                  ...parseEmailAddressList(toRaw),
-                  ...parseEmailAddressList(ccRaw),
-                ];
-                for (const addr of participantEmails) {
-                  if (isInternalTeamEmail(addr, mailboxEmail, internalDomains)) continue;
-                  unansweredEmails.add(addr);
-                  const corpDom = extractCorporateDomainFromEmail(addr);
-                  if (corpDom) unansweredDomains.add(corpDom);
-                }
+                recordParticipantTimestamp(
+                  latestInboundByEmail,
+                  latestInboundByDomain,
+                  participantEmails,
+                  mailboxEmail,
+                  msgDateMs
+                );
                 return;
               }
             } catch {
@@ -928,6 +868,15 @@ export async function fetchPipelineBoardGmailAlertCompanyIds(
         }
       })
     );
+
+    const resolved = resolveCrossMailboxUnansweredTargets({
+      latestInboundByEmail,
+      latestInboundByDomain,
+      latestOutboundByEmail,
+      latestOutboundByDomain,
+    });
+    unansweredEmails = resolved.emails;
+    unansweredDomains = resolved.domains;
 
     gmailUnansweredSendersCache = {
       expiresAt: now + GMAIL_UNANSWERED_SENDERS_TTL_MS,

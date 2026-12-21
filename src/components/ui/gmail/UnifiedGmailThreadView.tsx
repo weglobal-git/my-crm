@@ -175,6 +175,7 @@ export const UnifiedGmailThreadDetail = React.memo(function UnifiedGmailThreadDe
       fileName: att.fileName,
       mimeType: att.mimeType,
       mailboxSlot: msg.mailboxSlot || "primary",
+      ...(msg.mailboxEmail ? { mailboxEmail: msg.mailboxEmail } : {}),
       ...(inline ? { inline: "1" } : {}),
     });
     return `/api/gmail/attachment?${q.toString()}`;

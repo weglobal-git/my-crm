@@ -538,11 +538,13 @@ export interface GmailHistoryMessageDto {
     mimeType: string;
     sizeBytes?: number;
   }>;
+  mailboxEmail?: string | null;
 }
 
 export interface GmailHistoryResponseDto {
   connected: boolean;
   connectedEmail: string | null;
+  connectedMailboxes?: string[];
   matchedAddresses: string[];
   matchedDomain: string | null;
   messages: GmailHistoryMessageDto[];

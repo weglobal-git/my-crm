@@ -735,18 +735,6 @@ export function DealAiAdvisorDrawer({
                       {isEmailDraft ? (
                         <UnifiedGmailComposer
                           mode="reply"
-                          connectedMailboxes={[
-                            { slot: 'primary', emailAddress: 'export@carebeau-enjoy.com' },
-                            { slot: 'secondary', emailAddress: 'salesexport@carebeau-enjoy.com' },
-                          ]}
-                          selectedMailboxSlot={turn.editedEmailMailboxSlot ?? 'primary'}
-                          onChangeMailboxSlot={(slot) =>
-                            setTurns((prev) =>
-                              prev.map((t) =>
-                                t.id === turn.id ? { ...t, editedEmailMailboxSlot: slot } : t
-                              )
-                            )
-                          }
                           replyTo={turn.editedEmailTo ?? turn.draftAction.emailTo ?? ''}
                           onReplyToChange={(val) =>
                             setTurns((prev) =>

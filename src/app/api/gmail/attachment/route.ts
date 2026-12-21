@@ -39,6 +39,7 @@ export async function GET(request: NextRequest) {
     const sp = request.nextUrl.searchParams;
     const messageId = (sp.get("messageId") || "").trim();
     const attachmentId = (sp.get("attachmentId") || "").trim();
+    const mailboxEmail = (sp.get("mailboxEmail") || "").trim().toLowerCase() || null;
     const mailboxSlot = normalizeGmailMailboxSlot(sp.get("mailboxSlot"));
     const rawMime = (sp.get("mimeType") || "application/octet-stream")
       .split(";")[0]
@@ -55,6 +56,7 @@ export async function GET(request: NextRequest) {
     }
 
     const bytes = await fetchAccountGmailAttachmentBinary({
+      mailboxEmail,
       mailboxSlot,
       messageId,
       attachmentId,

@@ -20,6 +20,7 @@ export async function POST(request: NextRequest) {
       attachments?: GmailOutgoingAttachment[] | null;
       followUpDays?: number;
       threadId?: string | null;
+      threadOwnerEmail?: string | null;
       inReplyTo?: string | null;
       references?: string | null;
       quotedText?: string | null;
@@ -52,6 +53,8 @@ export async function POST(request: NextRequest) {
       userId: actor.userId,
       followUpDays: typeof body.followUpDays === "number" ? body.followUpDays : 5,
       threadId: typeof body.threadId === "string" ? body.threadId : null,
+      threadOwnerEmail:
+        typeof body.threadOwnerEmail === "string" ? body.threadOwnerEmail : null,
       inReplyTo: typeof body.inReplyTo === "string" ? body.inReplyTo : null,
       references: typeof body.references === "string" ? body.references : null,
       quotedText: typeof body.quotedText === "string" ? body.quotedText : null,
@@ -64,7 +67,10 @@ export async function POST(request: NextRequest) {
       ? 403
       : msg.includes("Unauthorized")
         ? 401
-        : msg.includes("not connected") || msg.includes("own connected Gmail") || msg.includes("valid recipient")
+        : msg.includes("MY_GMAIL_NOT_CONNECTED") ||
+            msg.includes("not connected") ||
+            msg.includes("own connected Gmail") ||
+            msg.includes("valid recipient")
           ? 400
           : 500;
     return NextResponse.json({ error: msg }, { status });

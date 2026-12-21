@@ -2,7 +2,6 @@
 
 import React, { useState } from "react";
 import {
-  Check,
   ChevronDown,
   Forward,
   Languages,
@@ -28,6 +27,7 @@ export interface UnifiedGmailRecipientHeaderProps {
   onChangeMode?: (nextMode: UnifiedGmailComposeMode) => void;
   replyTo: string;
   onReplyToChange: (val: string) => void;
+  personalSenderEmail?: string | null;
   connectedMailboxes: UnifiedGmailMailboxOption[];
   selectedMailboxSlot: "primary" | "secondary";
   onChangeMailboxSlot?: (slot: "primary" | "secondary") => void;
@@ -64,6 +64,7 @@ export function UnifiedGmailRecipientHeader({
   onChangeMode,
   replyTo,
   onReplyToChange,
+  personalSenderEmail = null,
   connectedMailboxes,
   selectedMailboxSlot,
   onChangeMailboxSlot,
@@ -87,14 +88,9 @@ export function UnifiedGmailRecipientHeader({
   onSelectLang,
 }: UnifiedGmailRecipientHeaderProps) {
   const [isModeMenuOpen, setIsModeMenuOpen] = useState(false);
-  const [isMailboxMenuOpen, setIsMailboxMenuOpen] = useState(false);
-
-  const hasMultipleMailboxes =
-    connectedMailboxes.length > 1 && Boolean(onChangeMailboxSlot);
-  const activeMailbox =
-    connectedMailboxes.find((m) => m.slot === selectedMailboxSlot) ??
-    connectedMailboxes[0] ??
-    null;
+  void connectedMailboxes;
+  void selectedMailboxSlot;
+  void onChangeMailboxSlot;
 
   return (
     <div className="px-3 py-2 border-b border-[#3A3B3C]/60 space-y-1.5">
@@ -179,41 +175,14 @@ export function UnifiedGmailRecipientHeader({
         />
 
         <div className="flex items-center gap-1.5 shrink-0 text-[11px] text-slate-400">
-          {hasMultipleMailboxes && activeMailbox && (
-            <div className="relative">
-              <button
-                type="button"
-                disabled={isDone}
-                onClick={() => setIsMailboxMenuOpen((v) => !v)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#252728] border border-[#3A3B3C] hover:border-[#4E4F50] text-[10.5px] text-slate-300 cursor-pointer disabled:opacity-60"
-                title={`Send from ${activeMailbox.emailAddress}`}
-              >
-                <span>{shortMailboxTag(activeMailbox.emailAddress)}</span>
-                <ChevronDown className="w-2.5 h-2.5" />
-              </button>
-              {isMailboxMenuOpen && (
-                <div className="absolute right-0 top-7 z-40 w-52 rounded-xl bg-[#252728] border border-[#4E4F50] p-1 space-y-0.5">
-                  {connectedMailboxes.map((mb) => (
-                    <button
-                      key={mb.slot}
-                      type="button"
-                      onClick={() => {
-                        setIsMailboxMenuOpen(false);
-                        onChangeMailboxSlot?.(mb.slot);
-                      }}
-                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[11px] cursor-pointer ${
-                        mb.slot === selectedMailboxSlot
-                          ? "bg-[#3A3B3C] text-[#C7F33C] font-medium"
-                          : "text-slate-200 hover:bg-[#303134]"
-                      }`}
-                    >
-                      <span className="truncate">{mb.emailAddress}</span>
-                      {mb.slot === selectedMailboxSlot && <Check className="w-3 h-3 shrink-0" />}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+          {personalSenderEmail && (
+            <span
+              title={`Sending as ${personalSenderEmail}`}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#252728] border border-[#3A3B3C] text-[10.5px] text-slate-300 max-w-[130px] truncate"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-[#C7F33C] shrink-0" />
+              <span className="truncate">{shortMailboxTag(personalSenderEmail)}</span>
+            </span>
           )}
 
           {!showCc && onReplyCcChange && !isDone && (

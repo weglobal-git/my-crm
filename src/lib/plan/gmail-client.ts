@@ -41,48 +41,26 @@ import {
   serializeEncryptedGmailConfig,
   type StoredGmailMailboxConfig,
 } from "@/lib/gmail/gmail-token-codec";
+import {
+  createCachedGmailClientByKey,
+  createSharedGmailOAuthClient,
+  getCompanyGmailRedirectUri,
+  getSharedGmailOAuthCredentials,
+  loadAllCompanyMailboxSnapshot,
+  requireUserGmailClientForSend,
+} from "@/lib/gmail/user-gmail-account";
+import {
+  ALLOWED_COMPANY_GMAIL_DOMAIN,
+  isAllowedCompanyGmailEmail,
+  resolveSafeGmailThreadId,
+} from "@/lib/gmail/user-gmail-core";
+import { deduplicateEntityGmailMessages } from "@/lib/gmail/account-gmail-core";
 
 export const EXPORT_GMAIL_CONFIG_ID = "export_plan_gmail_oauth";
-
 type StoredGmailConfig = StoredGmailMailboxConfig;
-
-function getGmailOAuthCredentials(): { clientId: string; clientSecret: string } | null {
-  const clientId =
-    process.env.GOOGLE_GMAIL_CLIENT_ID ||
-    process.env.GOOGLE_CLIENT_ID ||
-    process.env.GOOGLE_DRIVE_CLIENT_ID ||
-    "";
-  const clientSecret =
-    process.env.GOOGLE_GMAIL_CLIENT_SECRET ||
-    process.env.GOOGLE_CLIENT_SECRET ||
-    process.env.GOOGLE_DRIVE_CLIENT_SECRET ||
-    "";
-  if (!clientId.trim() || !clientSecret.trim()) return null;
-  return { clientId: clientId.trim(), clientSecret: clientSecret.trim() };
-}
-
-export function getGmailRedirectUri(origin?: string): string {
-  const base =
-    origin ||
-    process.env.NEXT_PUBLIC_APP_URL ||
-    process.env.NEXTAUTH_URL ||
-    "http://localhost:3003";
-  return `${base.replace(/\/$/, "")}/api/plan/gmail/callback`;
-}
-
-function createGmailOAuthClient(origin?: string) {
-  const creds = getGmailOAuthCredentials();
-  if (!creds) {
-    throw new Error(
-      "Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured."
-    );
-  }
-  return new google.auth.OAuth2(
-    creds.clientId,
-    creds.clientSecret,
-    getGmailRedirectUri(origin)
-  );
-}
+export const getGmailRedirectUri = getCompanyGmailRedirectUri;
+const getGmailOAuthCredentials = getSharedGmailOAuthCredentials;
+const createGmailOAuthClient = createSharedGmailOAuthClient;
 
 async function readStoredGmailConfig(): Promise<StoredGmailConfig | null> {
   const row = await prisma.systemConfig.findUnique({
@@ -121,12 +99,16 @@ export async function getGmailConnectionStatus(
   origin?: string
 ): Promise<GmailConnectionStatusDto> {
   const configured = Boolean(getGmailOAuthCredentials());
-  const stored = await readStoredGmailConfig();
+  const [stored, snapshot] = await Promise.all([
+    readStoredGmailConfig(),
+    loadAllCompanyMailboxSnapshot(),
+  ]);
+  const primaryActive = snapshot.active[0] ?? null;
   return {
     configured,
-    connected: Boolean(stored?.refreshToken && stored?.emailAddress),
-    emailAddress: stored?.emailAddress ?? null,
-    lastSyncedAt: stored?.lastSyncedAt ?? null,
+    connected: Boolean(primaryActive),
+    emailAddress: primaryActive?.emailAddress ?? stored?.emailAddress ?? null,
+    lastSyncedAt: stored?.lastSyncedAt ?? primaryActive?.lastSyncedAt ?? null,
     redirectUriHint: getGmailRedirectUri(origin),
   };
 }
@@ -136,6 +118,7 @@ export function buildGmailAuthUrl(origin?: string): string {
   return client.generateAuthUrl({
     access_type: "offline",
     prompt: "consent",
+    hd: ALLOWED_COMPANY_GMAIL_DOMAIN,
     scope: [
       "https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.compose",
       "https://www.googleapis.com/auth/gmail.readonly",
@@ -168,6 +151,11 @@ export async function completeGmailOAuthCallback(
   const emailAddress = profile.data.emailAddress?.trim().toLowerCase();
   if (!emailAddress) {
     throw new Error("Unable to read Gmail email address from connected account.");
+  }
+  if (!isAllowedCompanyGmailEmail(emailAddress)) {
+    throw new Error(
+      `Only @${ALLOWED_COMPANY_GMAIL_DOMAIN} company emails are permitted (${emailAddress} is not allowed).`
+    );
   }
 
   await writeStoredGmailConfig({
@@ -213,6 +201,7 @@ export async function sendTrackedPitchEmail(params: {
   userId: string;
   followUpDays?: number;
   threadId?: string | null;
+  threadOwnerEmail?: string | null;
   inReplyTo?: string | null;
   references?: string | null;
   quotedText?: string | null;
@@ -224,12 +213,8 @@ export async function sendTrackedPitchEmail(params: {
   nextStage: string;
   nextFollowUpAt: string | null;
 }> {
-  const stored = await readStoredGmailConfig();
-  if (!stored) {
-    throw new Error("Gmail is not connected. Connect Gmail first.");
-  }
-
-  const myEmail = stored.emailAddress.trim().toLowerCase();
+  const myAccount = await requireUserGmailClientForSend(params.userId);
+  const myEmail = myAccount.emailAddress;
   const parsedTo = parseEmailAddressList(params.to);
   if (parsedTo.length === 0) {
     throw new Error("Please provide a valid recipient email address.");
@@ -249,12 +234,8 @@ export async function sendTrackedPitchEmail(params: {
     (addr) => addr !== myEmail && !toSet.has(addr) && !ccSet.has(addr)
   );
 
-  const client = createGmailOAuthClient();
-  client.setCredentials({ refresh_token: stored.refreshToken });
-  const gmail = google.gmail({ version: "v1", auth: client });
-
   const raw = buildRichRawMimeMessage({
-    from: stored.emailAddress,
+    from: myEmail,
     to: externalTo.join(", "),
     cc: externalCc.length > 0 ? externalCc.join(", ") : null,
     bcc: externalBcc.length > 0 ? externalBcc.join(", ") : null,
@@ -268,11 +249,17 @@ export async function sendTrackedPitchEmail(params: {
     references: params.references?.trim() || null,
   });
 
-  const sentRes = await gmail.users.messages.send({
+  const safeThreadId = resolveSafeGmailThreadId({
+    threadId: params.threadId,
+    threadOwnerEmail: params.threadOwnerEmail,
+    senderEmail: myEmail,
+  });
+
+  const sentRes = await myAccount.gmail.users.messages.send({
     userId: "me",
     requestBody: {
       raw,
-      ...(params.threadId?.trim() ? { threadId: params.threadId.trim() } : {}),
+      ...(safeThreadId ? { threadId: safeThreadId } : {}),
     },
   });
 
@@ -303,7 +290,7 @@ export async function sendTrackedPitchEmail(params: {
         activityType: "EMAIL_SENT",
         content: params.body.trim(),
         emailSubject: params.subject.trim(),
-        emailFrom: stored.emailAddress,
+        emailFrom: myEmail,
         emailTo: externalTo.join(", "),
         gmailThreadId,
         gmailMessageId,
@@ -346,7 +333,7 @@ export async function sendTrackedPitchEmail(params: {
     activityId: activity.id,
     gmailMessageId,
     gmailThreadId,
-    fromEmail: stored.emailAddress,
+    fromEmail: myEmail,
     nextStage,
     nextFollowUpAt: nextFollowUpDate ? nextFollowUpDate.toISOString() : null,
   };
@@ -1262,16 +1249,19 @@ function cleanWebsiteToDomain(website: string | null | undefined): string | null
 export async function fetchEntityGmailHistory(
   entityId: string
 ): Promise<GmailHistoryResponseDto> {
-  const stored = await readStoredGmailConfig();
-  if (!stored) {
+  const { active: activeMailboxes } = await loadAllCompanyMailboxSnapshot();
+  if (activeMailboxes.length === 0) {
     return {
       connected: false,
       connectedEmail: null,
+      connectedMailboxes: [],
       matchedAddresses: [],
       matchedDomain: null,
       messages: [],
     };
   }
+  const primaryEmail = activeMailboxes[0].emailAddress;
+  const connectedMailboxes = activeMailboxes.map((m) => m.emailAddress);
 
   const entity = await prisma.exportEntity.findUnique({
     where: { id: entityId },
@@ -1295,19 +1285,27 @@ export async function fetchEntityGmailHistory(
   if (!entity) {
     return {
       connected: true,
-      connectedEmail: stored.emailAddress,
+      connectedEmail: primaryEmail,
+      connectedMailboxes,
       matchedAddresses: [],
       matchedDomain: null,
       messages: [],
     };
   }
 
-  const myEmail = stored.emailAddress.toLowerCase();
+  const myEmail = primaryEmail;
   const myCorpDomain = extractCorporateDomainFromEmail(myEmail);
+  const internalDomains = Array.from(
+    new Set(
+      connectedMailboxes
+        .map((e) => extractCorporateDomainFromEmail(e))
+        .filter((d): d is string => Boolean(d))
+    )
+  );
   const addressSet = new Set<string>();
   const addAddr = (raw: string | null | undefined) => {
     for (const clean of parseEmailAddressList(raw)) {
-      if (clean && !isInternalTeamEmail(clean, myEmail)) {
+      if (clean && !isInternalTeamEmail(clean, myEmail, internalDomains)) {
         addressSet.add(clean);
       }
     }
@@ -1364,129 +1362,131 @@ export async function fetchEntityGmailHistory(
     queryTerms.push(`from:${addr}`, `to:${addr}`);
   }
 
-  const client = createGmailOAuthClient();
-  client.setCredentials({ refresh_token: stored.refreshToken });
-  const gmail = google.gmail({ version: "v1", auth: client });
-
-  const messageIdSet = new Set<string>();
-
-  if (queryTerms.length > 0) {
-    try {
-      const listRes = await gmail.users.messages.list({
-        userId: "me",
-        q: queryTerms.join(" OR "),
-        maxResults: 25,
-      });
-      for (const m of listRes.data.messages || []) {
-        if (m.id) messageIdSet.add(m.id);
-      }
-    } catch {
-      // Fall back safely to thread IDs below
-    }
-  }
-
-  for (const tid of threadIds) {
-    try {
-      const tRes = await gmail.users.threads.get({
-        userId: "me",
-        id: tid,
-        format: "minimal",
-      });
-      for (const m of tRes.data.messages || []) {
-        if (m.id) messageIdSet.add(m.id);
-      }
-    } catch {
-      // Ignore inaccessible thread
-    }
-  }
-
-  const targetIds = Array.from(messageIdSet).slice(0, 25);
-  const fetched = await Promise.all(
-    targetIds.map(async (msgId): Promise<GmailHistoryMessageDto | null> => {
+  const perMailboxLists = await Promise.all(
+    activeMailboxes.map(async (mb): Promise<GmailHistoryMessageDto[]> => {
       try {
-        const res = await gmail.users.messages.get({
-          userId: "me",
-          id: msgId,
-          format: "full",
-        });
-        const headers = res.data.payload?.headers;
-        const fromRaw = getHeader(headers, "From") || "";
-        const toRaw = getHeader(headers, "To") || "";
-        const ccRaw = getHeader(headers, "Cc");
-        const replyToRaw = getHeader(headers, "Reply-To");
-        const subject = getHeader(headers, "Subject") || "(No subject)";
-        const messageIdHeader = getHeader(headers, "Message-ID");
-        const referencesHeader = getHeader(headers, "References");
-        const autoSubmitted = getHeader(headers, "Auto-Submitted");
-        const precedence = getHeader(headers, "Precedence");
-        const listUnsubscribe = getHeader(headers, "List-Unsubscribe");
-        const fromEmail = extractEmailAddress(fromRaw);
-        const direction: "SENT" | "RECEIVED" =
-          isInternalTeamEmail(fromEmail, myEmail) ||
-          (res.data.labelIds || []).includes("SENT")
-            ? "SENT"
-            : "RECEIVED";
-        const isAutomatedNoise =
-          direction === "RECEIVED" &&
-          isAutomatedNoiseEmail({
-            from: fromRaw,
-            subject,
-            autoSubmitted,
-            precedence,
-            listUnsubscribe,
-          });
+        const gmail = createCachedGmailClientByKey(mb.key, mb.refreshToken);
+        const mbEmail = mb.emailAddress;
+        const messageIdSet = new Set<string>();
 
-        const dateMs = res.data.internalDate ? Number(res.data.internalDate) : Date.now();
-        const dateIso = Number.isFinite(dateMs)
-          ? new Date(dateMs).toISOString()
-          : new Date().toISOString();
+        if (queryTerms.length > 0) {
+          try {
+            const listRes = await gmail.users.messages.list({
+              userId: "me",
+              q: queryTerms.join(" OR "),
+              maxResults: 20,
+            });
+            for (const m of listRes.data.messages || []) {
+              if (m.id) messageIdSet.add(m.id);
+            }
+          } catch {
+            // Fall back safely to thread IDs below
+          }
+        }
 
-        const snippet = (res.data.snippet || "").trim();
-        const extractedBody = extractGmailBodyText(
-          res.data.payload as GmailMimePart | undefined
+        for (const tid of threadIds) {
+          try {
+            const tRes = await gmail.users.threads.get({
+              userId: "me",
+              id: tid,
+              format: "minimal",
+            });
+            for (const m of tRes.data.messages || []) {
+              if (m.id) messageIdSet.add(m.id);
+            }
+          } catch {
+            // Ignore thread belonging to another mailbox
+          }
+        }
+
+        const targetIds = Array.from(messageIdSet).slice(0, 20);
+        const fetched = await mapWithConcurrency(
+          targetIds,
+          6,
+          async (msgId): Promise<GmailHistoryMessageDto | null> => {
+            try {
+              const res = await gmail.users.messages.get({
+                userId: "me",
+                id: msgId,
+                format: "full",
+              });
+              const headers = res.data.payload?.headers;
+              const fromRaw = getHeader(headers, "From") || "";
+              const toRaw = getHeader(headers, "To") || "";
+              const ccRaw = getHeader(headers, "Cc");
+              const replyToRaw = getHeader(headers, "Reply-To");
+              const subject = getHeader(headers, "Subject") || "(No subject)";
+              const messageIdHeader = getHeader(headers, "Message-ID");
+              const referencesHeader = getHeader(headers, "References");
+              const fromEmail = extractEmailAddress(fromRaw);
+              const direction: "SENT" | "RECEIVED" =
+                isInternalTeamEmail(fromEmail, mbEmail, internalDomains) ||
+                (res.data.labelIds || []).includes("SENT")
+                  ? "SENT"
+                  : "RECEIVED";
+              const isAutomatedNoise =
+                direction === "RECEIVED" &&
+                isAutomatedNoiseEmail({
+                  from: fromRaw,
+                  subject,
+                  autoSubmitted: getHeader(headers, "Auto-Submitted"),
+                  precedence: getHeader(headers, "Precedence"),
+                  listUnsubscribe: getHeader(headers, "List-Unsubscribe"),
+                });
+              const dateMs = res.data.internalDate ? Number(res.data.internalDate) : Date.now();
+              const snippet = (res.data.snippet || "").trim();
+              const extractedBody = extractGmailBodyText(
+                res.data.payload as GmailMimePart | undefined
+              );
+              const attachments = extractGmailInboundAttachments(
+                res.data.payload as GmailRawMimePartLike | undefined
+              );
+              return {
+                id: msgId,
+                threadId: res.data.threadId || null,
+                mailboxEmail: mbEmail,
+                direction,
+                from: fromRaw || fromEmail || "",
+                to: toRaw || "",
+                cc: ccRaw || null,
+                replyTo: replyToRaw || null,
+                subject,
+                date: Number.isFinite(dateMs)
+                  ? new Date(dateMs).toISOString()
+                  : new Date().toISOString(),
+                snippet,
+                bodyText: (extractedBody || snippet).slice(0, 6000),
+                messageIdHeader,
+                referencesHeader,
+                isAutomatedNoise,
+                attachmentNames: attachments.map((a) => a.fileName),
+                attachments,
+              };
+            } catch {
+              return null;
+            }
+          }
         );
-        const attachments = extractGmailInboundAttachments(
-          res.data.payload as GmailRawMimePartLike | undefined
-        );
-
-        return {
-          id: msgId,
-          threadId: res.data.threadId || null,
-          direction,
-          from: fromRaw || fromEmail || "",
-          to: toRaw || "",
-          cc: ccRaw || null,
-          replyTo: replyToRaw || null,
-          subject,
-          date: dateIso,
-          snippet,
-          bodyText: (extractedBody || snippet).slice(0, 6000),
-          messageIdHeader,
-          referencesHeader,
-          isAutomatedNoise,
-          attachmentNames: attachments.map((a) => a.fileName),
-          attachments,
-        };
+        return fetched.filter((m): m is GmailHistoryMessageDto => Boolean(m));
       } catch {
-        return null;
+        return [];
       }
     })
   );
 
-  const messages = fetched
-    .filter((m): m is GmailHistoryMessageDto => Boolean(m))
-    .filter((m) =>
-      doesGmailMessageBelongToEntity({
-        from: m.from,
-        to: m.to,
-        cc: m.cc,
-        replyTo: m.replyTo,
-        myEmail,
-        companyDomain: matchedDomain,
-        allowedExternalEmails: addressSet,
-      })
-    )
-    .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  const matchedMessages = perMailboxLists.flat().filter((m) =>
+    doesGmailMessageBelongToEntity({
+      from: m.from,
+      to: m.to,
+      cc: m.cc,
+      replyTo: m.replyTo,
+      myEmail: m.mailboxEmail || myEmail,
+      companyDomain: matchedDomain,
+      allowedExternalEmails: addressSet,
+      extraInternalDomains: internalDomains,
+    })
+  );
+  const messages = deduplicateEntityGmailMessages(matchedMessages);
 
   // Auto-capture any newly CC'd / replied same-company colleagues (e.g. cindy@nirvasian.com, mouad@nirvasian.com)
   await autoCaptureSameCompanyContacts({
@@ -1520,7 +1520,8 @@ export async function fetchEntityGmailHistory(
 
   return {
     connected: true,
-    connectedEmail: stored.emailAddress,
+    connectedEmail: primaryEmail,
+    connectedMailboxes,
     matchedAddresses: Array.from(verifiedAddresses),
     matchedDomain,
     messages,
