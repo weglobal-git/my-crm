@@ -213,7 +213,7 @@ export async function getOrGenerateDealAiOverviewForActor(
           (latestScopedExtMsg.occurredAt.getTime() > cachedTimeMs ||
             latestScopedExtMsg.batchStatus === 'PENDING')
       );
-      cacheIsFresh = !hasNewerActivity && !hasNewerMsg && Date.now() - cachedTimeMs < 15 * 60_000;
+      cacheIsFresh = !hasNewerActivity && !hasNewerMsg;
     }
   }
 
@@ -279,6 +279,8 @@ export async function getOrGenerateDealAiOverviewForActor(
     loadSharedProductBrain({
       companyId: ctx.deal.companyId,
       searchText: searchBlob,
+      maxProducts: 5,
+      maxAliases: 5,
     }),
     loadPlaybookAndFewShot(
       {
@@ -286,7 +288,8 @@ export async function getOrGenerateDealAiOverviewForActor(
         hasInteractiveChatChannel:
           scope === 'whatsapp' || scope === 'line' || (scope === 'all' && ctx.hasInteractiveChatChannel),
       },
-      pendingExtMessages.length > 0
+      pendingExtMessages.length > 0,
+      { includeFewShot: false }
     ),
   ]);
 
@@ -299,28 +302,34 @@ export async function getOrGenerateDealAiOverviewForActor(
   });
 
   const adapter = aiGateway.getAdapter('GOOGLE_GEMINI');
+  const primaryModel = scope === 'all' ? 'gemini-2.5-flash' : 'gemini-3.1-flash-lite';
+  const fallbackModel = scope === 'all' ? 'gemini-3.1-flash-lite' : 'gemini-2.5-flash';
   let aiRes;
   try {
     aiRes = await adapter.generateStructured<OverviewLlmResponse>({
       providerKey: 'GOOGLE_GEMINI',
-      modelId: 'gemini-2.5-flash',
+      modelId: primaryModel,
+      usageFeature: 'deal_ai_overview',
       secretKey: apiKey,
       systemInstruction,
       prompt,
       schema: AI_OVERVIEW_SCHEMA,
       temperature: 0.2,
+      maxOutputTokens: 700,
       timeoutMs: 25000,
     });
   } catch (err) {
-    console.warn('[AI-OVERVIEW] gemini-2.5-flash failed, trying flash-lite:', err);
+    console.warn(`[AI-OVERVIEW] ${primaryModel} failed, trying ${fallbackModel}:`, err);
     aiRes = await adapter.generateStructured<OverviewLlmResponse>({
       providerKey: 'GOOGLE_GEMINI',
-      modelId: 'gemini-2.5-flash-lite',
+      modelId: fallbackModel,
+      usageFeature: 'deal_ai_overview',
       secretKey: apiKey,
       systemInstruction,
       prompt,
       schema: AI_OVERVIEW_SCHEMA,
       temperature: 0.2,
+      maxOutputTokens: 700,
       timeoutMs: 25000,
     });
   }

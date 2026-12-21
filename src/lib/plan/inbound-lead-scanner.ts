@@ -3,6 +3,7 @@ import "server-only";
 import type { ContactType } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { aiGateway } from "@/lib/ai/gateway";
+import { calculateGeminiTokenCost } from "@/lib/ai/usage-meter-core";
 import {
   CRM_CACHE_TAGS,
   invalidateCrmExportPlanTags,
@@ -17,7 +18,6 @@ import {
   computeInboundQueuePriority,
   CURRENT_CLASSIFIER_VERSION,
   CURRENT_PREFILTER_VERSION,
-  estimateGeminiFlashLiteCostUsd,
   extractAttachmentFilenames,
   extractSenderDisplayName,
   INBOUND_LEAD_TRIAGE_SCHEMA,
@@ -744,7 +744,7 @@ export async function runInboundGmailLeadScan(
       attachmentNames: msg.attachmentNames,
     });
 
-    let modelUsed = "gemini-2.5-flash";
+    let modelUsed = "gemini-3.1-flash-lite";
     let aiData: InboundLeadAiResult | null = null;
     let msgInputTokens = 0;
     let msgOutputTokens = 0;
@@ -752,7 +752,7 @@ export async function runInboundGmailLeadScan(
 
     try {
       const res = await adapter.generateStructured<InboundLeadAiResult>({
-        providerKey: "GOOGLE_GEMINI",
+        providerKey: "GOOGLE_GEMINI", usageFeature: "radar_inbound_triage",
         modelId: modelUsed,
         secretKey: geminiKey.trim(),
         systemInstruction: INBOUND_LEAD_TRIAGE_SYSTEM_INSTRUCTION,
@@ -768,9 +768,9 @@ export async function runInboundGmailLeadScan(
       msgTotalTokens = res.usage.totalTokens || msgInputTokens + msgOutputTokens;
     } catch {
       try {
-        modelUsed = "gemini-2.5-flash-lite";
+        modelUsed = "gemini-2.5-flash";
         const res = await adapter.generateStructured<InboundLeadAiResult>({
-          providerKey: "GOOGLE_GEMINI",
+          providerKey: "GOOGLE_GEMINI", usageFeature: "radar_inbound_triage",
           modelId: modelUsed,
           secretKey: geminiKey.trim(),
           systemInstruction: INBOUND_LEAD_TRIAGE_SYSTEM_INSTRUCTION,
@@ -928,10 +928,7 @@ export async function runInboundGmailLeadScan(
       .catch(() => undefined);
   }
 
-  const estimatedCostUsd = estimateGeminiFlashLiteCostUsd(
-    inputTokens,
-    outputTokens
-  );
+  const estimatedCostUsd = calculateGeminiTokenCost({ model: "gemini-3.1-flash-lite", inputTokens, outputTokens }).costUsd;
   const latencyMs = Date.now() - startedAt;
 
   await prisma.exportInboundScanRun.update({

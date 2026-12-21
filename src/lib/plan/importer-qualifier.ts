@@ -276,6 +276,7 @@ export async function qualifyImporterLead(importerId: string): Promise<ImporterQ
       }>({
         providerKey: "GOOGLE_GEMINI",
         modelId: "gemini-2.5-flash",
+        usageFeature: "radar_importer_ai",
         secretKey: secrets.geminiApiKey,
         systemInstruction:
           "You are a ruthless B2B export sales qualification auditor for a Thai cosmetics factory. Base verdicts strictly on the provided live website text.",

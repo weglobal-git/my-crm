@@ -30,6 +30,8 @@ import { parseCachedSnapshot, parseRawExamples } from './snapshot-codec';
 export async function loadSharedProductBrain(params: {
   companyId: string | null;
   searchText: string;
+  maxProducts?: number;
+  maxAliases?: number;
 }) {
   const scopeKeys = params.companyId ? [params.companyId, 'GLOBAL'] : ['GLOBAL'];
 
@@ -106,6 +108,8 @@ export async function loadSharedProductBrain(params: {
     companyId: params.companyId,
     catalog,
     aliases,
+    maxProducts: params.maxProducts,
+    maxAliases: params.maxAliases,
   });
 
   return {
@@ -153,7 +157,8 @@ export async function listCatalogOptionsForProductBrain(): Promise<CatalogProduc
 
 export async function loadPlaybookAndFewShot(
   ctx: DealIntelligenceContext,
-  hasNewEventInput: boolean
+  hasNewEventInput: boolean,
+  options?: { includeFewShot?: boolean }
 ): Promise<string> {
   const { deal } = ctx;
   const scopeKeys: string[] = ['GLOBAL'];
@@ -161,6 +166,7 @@ export async function loadPlaybookAndFewShot(
   for (const d of deal.owner?.departments ?? []) {
     scopeKeys.push(`DEPT:${d.id}`);
   }
+  const includeFewShot = options?.includeFewShot ?? true;
 
   const [learnedRules, dynamicFewShotBlock] = await Promise.all([
     prisma.agentLearningRule.findMany({
@@ -168,12 +174,14 @@ export async function loadPlaybookAndFewShot(
       orderBy: [{ isPinned: 'desc' }, { lastUsedAt: 'desc' }],
       take: 35,
     }),
-    fetchDynamicFewShotPromptBlock({
-      companyId: deal.companyId,
-      dealType: deal.type,
-      hasInteractiveChat: ctx.hasInteractiveChatChannel,
-      hasNewEventInput,
-    }).catch(() => ''),
+    includeFewShot
+      ? fetchDynamicFewShotPromptBlock({
+          companyId: deal.companyId,
+          dealType: deal.type,
+          hasInteractiveChat: ctx.hasInteractiveChatChannel,
+          hasNewEventInput,
+        }).catch(() => '')
+      : Promise.resolve(''),
   ]);
 
   const { positiveRules, negativeRules } = selectActivePlaybookRulesForPrompt(

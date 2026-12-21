@@ -334,23 +334,27 @@ export async function refreshCompanyAiProfile(
     try {
       res = await adapter.generateStructured<AccountLivingProfilePatch>({
         providerKey: 'GOOGLE_GEMINI',
-        modelId: 'gemini-2.5-flash-lite',
+        modelId: 'gemini-3.1-flash-lite',
+        usageFeature: 'account_profile_ai',
         secretKey: apiKey,
         systemInstruction,
         prompt: evidenceBlock,
         schema: ACCOUNT_PROFILE_REFRESH_SCHEMA,
         temperature: 0.15,
+        maxOutputTokens: 600,
         timeoutMs: 20_000,
       });
     } catch {
       res = await adapter.generateStructured<AccountLivingProfilePatch>({
         providerKey: 'GOOGLE_GEMINI',
         modelId: 'gemini-2.5-flash',
+        usageFeature: 'account_profile_ai',
         secretKey: apiKey,
         systemInstruction,
         prompt: evidenceBlock,
         schema: ACCOUNT_PROFILE_REFRESH_SCHEMA,
         temperature: 0.15,
+        maxOutputTokens: 600,
         timeoutMs: 20_000,
       });
     }

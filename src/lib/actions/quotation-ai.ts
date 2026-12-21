@@ -23,6 +23,10 @@ import {
   resolveQuotationAliasWriteStrategy,
   selectRelevantQuotationAliases,
 } from "@/lib/quotation/quotation-ai-parser";
+import {
+  selectCandidateCatalogForOrder,
+  tryZeroTokenDeterministicParse,
+} from "@/lib/quotation/quotation-ai-prefilter";
 
 aiGateway.registerAdapter("GOOGLE_GEMINI", new GoogleGeminiAdapter());
 
@@ -216,6 +220,22 @@ export async function parseQuotationOrderText(input: {
   let usedLlm = false;
   let fallbackNotice: string | null = null;
 
+  const fastPath = tryZeroTokenDeterministicParse({
+    rawText: boundedText,
+    companyId,
+    catalog,
+    aliases,
+  });
+  if (fastPath) {
+    return {
+      items: fastPath.items,
+      usedLlm: false,
+      fallbackNotice: null,
+      learnedAliasCount: aliases.length,
+      catalogProducts: catalog,
+    };
+  }
+
   const apiKey =
     process.env.GOOGLE_GEMINI_API_KEY ||
     process.env.GEMINI_API_KEY ||
@@ -225,7 +245,21 @@ export async function parseQuotationOrderText(input: {
   if (apiKey.trim()) {
     try {
       const catalogById = new Map(catalog.map((p) => [p.id, p]));
-      const compactCatalog = catalog.map((p) => ({
+      const relevantAliases = selectRelevantQuotationAliases({
+        aliases,
+        rawText: boundedText,
+        companyId,
+        validProductIds: new Set(catalogById.keys()),
+        limit: 60,
+      });
+
+      const candidateCatalog = selectCandidateCatalogForOrder({
+        catalog,
+        rawText: boundedText,
+        matchedAliasProductIds: relevantAliases.map((a) => a.productId),
+        maxProducts: 28,
+      });
+      const compactCatalog = candidateCatalog.map((p) => ({
         id: p.id,
         n: p.name,
         th: p.description ? p.description.slice(0, 40) : undefined,
@@ -234,14 +268,6 @@ export async function parseQuotationOrderText(input: {
           f: v.formula,
         })),
       }));
-
-      const relevantAliases = selectRelevantQuotationAliases({
-        aliases,
-        rawText: boundedText,
-        companyId,
-        validProductIds: new Set(catalogById.keys()),
-        limit: 60,
-      });
 
       const learnedHints = relevantAliases.map((a) => {
         const prod = catalogById.get(a.productId)!;
@@ -286,6 +312,7 @@ Rules:
         aiRes = await adapter.generateStructured<GeminiParsedResponse>({
           providerKey: "GOOGLE_GEMINI",
           modelId: "gemini-2.5-flash",
+          usageFeature: "quotation_ai",
           secretKey: apiKey,
           systemInstruction,
           prompt,
@@ -297,7 +324,8 @@ Rules:
       } catch {
         aiRes = await adapter.generateStructured<GeminiParsedResponse>({
           providerKey: "GOOGLE_GEMINI",
-          modelId: "gemini-2.5-flash-lite",
+          modelId: "gemini-3.1-flash-lite",
+          usageFeature: "quotation_ai",
           secretKey: apiKey,
           systemInstruction,
           prompt,

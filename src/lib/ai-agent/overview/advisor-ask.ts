@@ -228,6 +228,8 @@ export async function askDealAiAdvisorForActor(
     loadSharedProductBrain({
       companyId: ctx.deal.companyId,
       searchText: searchBlob,
+      maxProducts: 6,
+      maxAliases: 6,
     }),
     loadPlaybookAndFewShot(ctx, true),
     prisma.dealIntelligenceState.findUnique({
@@ -268,6 +270,9 @@ export async function askDealAiAdvisorForActor(
 
   const staticContextPrefix = [
     staticPrefix,
+    '',
+    '=== แค็ตตาล็อกสินค้าจริงและพจนานุกรม AI Quick Quote (Shared Product Brain เบื้องต้น) ===',
+    productBrain.promptBlock,
     ...(playbookText ? ['', '=== ความจำ Playbook ของทีม ===', playbookText] : []),
   ].join('\n');
 
@@ -296,9 +301,6 @@ export async function askDealAiAdvisorForActor(
   const dynamicUserTurn = [
     dynamicTail,
     ...(channelScopeDirective ? ['', channelScopeDirective] : []),
-    '',
-    '=== แค็ตตาล็อกสินค้าจริงและพจนานุกรม AI Quick Quote (Shared Product Brain เบื้องต้น) ===',
-    productBrain.promptBlock,
     ...(mediaIndexPromptBlock ? ['', mediaIndexPromptBlock] : []),
     '',
     '=== โหมดการทำงานในรอบนี้ ===',
@@ -327,7 +329,7 @@ export async function askDealAiAdvisorForActor(
   const loopRes = await runGeminiAdvisorAgentLoop<AdvisorAskLlmResponse>({
     apiKey,
     modelId: 'gemini-2.5-flash',
-    fallbackModelId: 'gemini-2.5-flash-lite',
+    fallbackModelId: 'gemini-3.1-flash-lite',
     systemInstruction: ADVISOR_STATIC_SYSTEM_INSTRUCTION,
     staticContextPrefix,
     dynamicUserTurn,
@@ -335,7 +337,8 @@ export async function askDealAiAdvisorForActor(
     terminalToolName: ADVISOR_TERMINAL_TOOL_NAME,
     executeTool: (name, args) => executeAdvisorReadTool(toolScope, name, args),
     maxToolRounds: isDeepDiveRequest ? 4 : 3,
-    thinkingBudget: isDeepDiveRequest ? 1024 : 512,
+    thinkingBudget: isDeepDiveRequest ? 1024 : 256,
+    maxOutputTokens: 2048,
     temperature: 0.2,
     timeoutMs: isDeepDiveRequest ? 42000 : 35000,
   });

@@ -251,6 +251,7 @@ export async function POST(request: NextRequest) {
     }>({
       providerKey: "GOOGLE_GEMINI",
       modelId: "gemini-2.5-flash",
+      usageFeature: "radar_gmail_reply",
       secretKey: secrets.geminiApiKey,
       prompt,
       schema,

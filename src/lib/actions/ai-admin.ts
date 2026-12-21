@@ -4,6 +4,10 @@ import { getCachedServerSession } from "@/lib/auth";
 import { aiGateway } from "@/lib/ai/gateway";
 import { GoogleGeminiAdapter } from "@/lib/ai/adapters/gemini";
 import prisma from "@/lib/prisma";
+import {
+  getMonthlyAiUsageSummary,
+  invalidateAiBudgetCache,
+} from "@/lib/ai/usage-meter";
 
 const FEATURE_FLAG_AI_ADMIN = process.env.FEATURE_FLAG_AI_ADMIN === "true";
 
@@ -61,54 +65,33 @@ export async function setSystemAiStatus(_paused: boolean) {
 }
 
 export async function getSystemAiStats() {
-  const now = new Date();
-  const yearMonth = `${now.getFullYear()}_${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const configId = `ai_monthly_usage_${yearMonth}`;
-
-  let budgetLimit = 1.00;
   try {
-    const rows = await prisma.systemConfig.findMany({
-      where: { id: { in: ["ai_budget_limit", configId] } },
-      select: { id: true, googleRefreshToken: true },
-    });
-    const rowMap = new Map(rows.map((r) => [r.id, r.googleRefreshToken]));
-
-    const globalLimitRaw = rowMap.get("ai_budget_limit");
-    if (globalLimitRaw) {
-      try {
-        const parsed = JSON.parse(globalLimitRaw);
-        if (typeof parsed.limitUsd === "number") budgetLimit = parsed.limitUsd;
-      } catch {}
-    }
-
-    const usageRaw = rowMap.get(configId);
-    if (usageRaw) {
-      const data = JSON.parse(usageRaw);
-      return {
-        enabled: true,
-        degraded: false,
-        disabled: false,
-        monthlyCost: data.costUsd || 0,
-        monthlyCostThb: data.costThb || 0,
-        totalTokens: data.totalTokens || 0,
-        totalCalls: data.totalCalls || 0,
-        budgetLimit: budgetLimit || data.budgetLimitUsd || 1.00,
-      };
-    }
+    const summary = await getMonthlyAiUsageSummary();
+    return {
+      enabled: true,
+      degraded: false,
+      disabled: false,
+      ...summary,
+    };
   } catch (e) {
     console.error("Failed to load AI stats:", e);
+    return {
+      enabled: true,
+      degraded: false,
+      disabled: false,
+      yearMonth: "",
+      monthlyCost: 0,
+      monthlyCostThb: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      thoughtsTokens: 0,
+      totalTokens: 0,
+      totalCalls: 0,
+      budgetLimit: 1.0,
+      topFeatures: [],
+      byModel: [],
+    };
   }
-
-  return {
-    enabled: true,
-    degraded: false,
-    disabled: false,
-    monthlyCost: 0,
-    monthlyCostThb: 0,
-    totalTokens: 0,
-    totalCalls: 0,
-    budgetLimit,
-  };
 }
 
 export async function updateAiBudgetLimit(limitUsd: number) {
@@ -146,6 +129,7 @@ export async function updateAiBudgetLimit(limitUsd: number) {
       console.warn("Failed to update monthly usage budget limit:", e);
     }
 
+    invalidateAiBudgetCache();
     return { success: true, budgetLimit: limitUsd };
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : "Failed to update budget limit.";

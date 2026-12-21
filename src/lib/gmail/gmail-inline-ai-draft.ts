@@ -204,6 +204,7 @@ export async function generateInlineAccountGmailDraft(
     aiRes = await adapter.generateStructured<RawInlineEmailDraft>({
       providerKey: "GOOGLE_GEMINI",
       modelId: "gemini-2.5-flash",
+      usageFeature: "gmail_ai_draft",
       secretKey: apiKey.trim(),
       systemInstruction,
       prompt,
@@ -215,7 +216,8 @@ export async function generateInlineAccountGmailDraft(
   } catch {
     aiRes = await adapter.generateStructured<RawInlineEmailDraft>({
       providerKey: "GOOGLE_GEMINI",
-      modelId: "gemini-2.5-flash-lite",
+      modelId: "gemini-3.1-flash-lite",
+      usageFeature: "gmail_ai_draft",
       secretKey: apiKey.trim(),
       systemInstruction,
       prompt,

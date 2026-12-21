@@ -57,6 +57,7 @@ import {
   type GmailSenderMode,
 } from "@/lib/gmail/user-gmail-core";
 import { deduplicateEntityGmailMessages } from "@/lib/gmail/account-gmail-core";
+import { loadSkippedGmailNoiseIds, rememberSkippedGmailNoiseIds } from "./gmail-noise-skip-store";
 
 export const EXPORT_GMAIL_CONFIG_ID = "export_plan_gmail_oauth";
 type StoredGmailConfig = StoredGmailMailboxConfig;
@@ -587,21 +588,12 @@ export async function syncGmailRepliesForTrackedEntities(
     }
   }
 
-  const existingMsgRows = await prisma.exportEntityActivity.findMany({
-    where: {
-      entityId: { in: trackedEntities.map((e) => e.id) },
-      gmailMessageId: { not: null },
-    },
-    select: { entityId: true, gmailMessageId: true },
-  });
-  const knownMessageKeys = new Set(
-    existingMsgRows.map((r) => `${r.entityId}:${r.gmailMessageId}`)
-  );
-  const knownGlobalMsgIds = new Set(
-    existingMsgRows
-      .map((r) => r.gmailMessageId)
-      .filter((id): id is string => Boolean(id))
-  );
+  const [existingMsgRows, skippedNoiseIds] = await Promise.all([
+    prisma.exportEntityActivity.findMany({ where: { entityId: { in: trackedEntities.map((e) => e.id) }, gmailMessageId: { not: null } }, select: { entityId: true, gmailMessageId: true } }),
+    loadSkippedGmailNoiseIds(),
+  ]);
+  const knownMessageKeys = new Set(existingMsgRows.map((r) => `${r.entityId}:${r.gmailMessageId}`));
+  const knownGlobalMsgIds = new Set([...existingMsgRows.map((r) => r.gmailMessageId).filter((id): id is string => Boolean(id)), ...skippedNoiseIds]);
 
   const pendingReplies: Array<{
     entityId: string;
@@ -645,7 +637,7 @@ export async function syncGmailRepliesForTrackedEntities(
     const msgId = msg.id?.trim();
     if (!msgId) return;
     const key = `${entityId}:${msgId}`;
-    if (knownMessageKeys.has(key)) return;
+    if (knownMessageKeys.has(key) || skippedNoiseIds.has(msgId)) return;
 
     const headers = msg.payload?.headers;
     const fromRaw = getHeader(headers, "From");
@@ -1007,13 +999,15 @@ export async function syncGmailRepliesForTrackedEntities(
     return { reply, entity, triage };
   });
 
+  const newlySkippedNoiseIds: string[] = [];
   for (const item of triagedReplies) {
     if (!item) continue;
     const { reply, entity, triage } = item;
 
-    // AI backup OOO/noise filter: never misclassify OOO/bounce as a live reply
+    // AI backup OOO/noise filter: persist skipped gmailMessageId so 15m cron never re-triages it
     if (triage.intent === "OUT_OF_OFFICE_NOISE") {
       skippedNoiseCount++;
+      newlySkippedNoiseIds.push(reply.gmailMessageId);
       continue;
     }
 
@@ -1149,10 +1143,9 @@ export async function syncGmailRepliesForTrackedEntities(
 
   const syncedAt = new Date().toISOString();
   const [dueRes] = await Promise.all([
-    checkFollowUpDue
-      ? runExportFollowUpDueWatchdog(stored.connectedByUserId)
-      : Promise.resolve({ dueChecked: 0, followUpAlertsSent: 0 }),
+    checkFollowUpDue ? runExportFollowUpDueWatchdog(stored.connectedByUserId) : Promise.resolve({ dueChecked: 0, followUpAlertsSent: 0 }),
     writeStoredGmailConfig({ ...stored, lastSyncedAt: syncedAt }),
+    rememberSkippedGmailNoiseIds(newlySkippedNoiseIds),
   ]);
   const followUpAlertsSentCount = dueRes.followUpAlertsSent;
 

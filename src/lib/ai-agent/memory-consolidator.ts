@@ -428,23 +428,27 @@ ${traceLines.join('\n')}
     judgeRes = await adapter.generateStructured<ConsolidationJudgeResponse>({
       providerKey: 'GOOGLE_GEMINI',
       modelId: 'gemini-2.5-flash',
+      usageFeature: 'memory_consolidator',
       secretKey: apiKey,
       systemInstruction,
       prompt,
       schema: MEMORY_CONSOLIDATION_SCHEMA,
       temperature: 0.15,
+      maxOutputTokens: 900,
       timeoutMs: 25000,
     });
   } catch (err) {
-    console.warn('[AI-MEMORY-CONSOLIDATOR] gemini-2.5-flash failed, trying flash-lite:', err);
+    console.warn('[AI-MEMORY-CONSOLIDATOR] gemini-2.5-flash failed, trying 3.1-flash-lite:', err);
     judgeRes = await adapter.generateStructured<ConsolidationJudgeResponse>({
       providerKey: 'GOOGLE_GEMINI',
-      modelId: 'gemini-2.5-flash-lite',
+      modelId: 'gemini-3.1-flash-lite',
+      usageFeature: 'memory_consolidator',
       secretKey: apiKey,
       systemInstruction,
       prompt,
       schema: MEMORY_CONSOLIDATION_SCHEMA,
       temperature: 0.15,
+      maxOutputTokens: 900,
       timeoutMs: 25000,
     });
   }

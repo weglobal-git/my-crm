@@ -1,6 +1,8 @@
 import 'server-only';
 
 import type { GeminiFunctionDeclaration } from './advisor-tools';
+import { scheduleGeminiUsageRecord } from '@/lib/ai/usage-meter';
+import type { AiUsageFeatureKey } from '@/lib/ai/usage-meter-core';
 
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 
@@ -31,6 +33,7 @@ interface GeminiGenerateContentResponse {
   usageMetadata?: {
     promptTokenCount?: number;
     candidatesTokenCount?: number;
+    thoughtsTokenCount?: number;
     totalTokenCount?: number;
     cachedContentTokenCount?: number;
   };
@@ -40,6 +43,7 @@ export interface GeminiAgentLoopParams {
   apiKey: string;
   modelId: string;
   fallbackModelId?: string;
+  usageFeature?: AiUsageFeatureKey;
   systemInstruction: string;
   /** Stable, cacheable deal/account/index block placed FIRST for Gemini 2.5 Implicit Context Caching. */
   staticContextPrefix: string;
@@ -50,6 +54,7 @@ export interface GeminiAgentLoopParams {
   executeTool: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>>;
   maxToolRounds?: number;
   thinkingBudget?: number;
+  maxOutputTokens?: number;
   temperature?: number;
   timeoutMs?: number;
 }
@@ -75,6 +80,7 @@ async function callGeminiOnce(params: {
   toolDeclarations: GeminiFunctionDeclaration[];
   forceTerminalToolName?: string;
   thinkingBudget: number;
+  maxOutputTokens?: number;
   temperature: number;
   timeoutMs: number;
 }): Promise<GeminiGenerateContentResponse> {
@@ -83,6 +89,7 @@ async function callGeminiOnce(params: {
 
   const generationConfig: Record<string, unknown> = {
     temperature: params.temperature,
+    ...(params.maxOutputTokens ? { maxOutputTokens: params.maxOutputTokens } : {}),
   };
 
   if (supportsThinking) {
@@ -197,6 +204,7 @@ export async function runGeminiAdvisorAgentLoop<T extends { replyText: string }>
         toolDeclarations: params.toolDeclarations,
         forceTerminalToolName: isForcedFinalRound ? params.terminalToolName : undefined,
         thinkingBudget,
+        maxOutputTokens: params.maxOutputTokens,
         temperature,
         timeoutMs: Math.min(remainingMs, 25000),
       });
@@ -212,6 +220,7 @@ export async function runGeminiAdvisorAgentLoop<T extends { replyText: string }>
           toolDeclarations: params.toolDeclarations,
           forceTerminalToolName: isForcedFinalRound ? params.terminalToolName : undefined,
           thinkingBudget,
+          maxOutputTokens: params.maxOutputTokens,
           temperature,
           timeoutMs: Math.min(deadline - Date.now(), 25000),
         });
@@ -221,10 +230,16 @@ export async function runGeminiAdvisorAgentLoop<T extends { replyText: string }>
     }
 
     if (rawRes.usageMetadata) {
+      const thoughts = rawRes.usageMetadata.thoughtsTokenCount ?? 0;
       usage.promptTokens += rawRes.usageMetadata.promptTokenCount ?? 0;
-      usage.completionTokens += rawRes.usageMetadata.candidatesTokenCount ?? 0;
+      usage.completionTokens += (rawRes.usageMetadata.candidatesTokenCount ?? 0) + thoughts;
       usage.cachedTokens += rawRes.usageMetadata.cachedContentTokenCount ?? 0;
       usage.totalTokens += rawRes.usageMetadata.totalTokenCount ?? 0;
+      scheduleGeminiUsageRecord({
+        feature: params.usageFeature ?? 'deal_ai_mode',
+        model: activeModel,
+        usageMetadata: rawRes.usageMetadata,
+      });
     }
 
     const candidate = rawRes.candidates?.[0];

@@ -275,6 +275,7 @@ export async function generateDealAiActionPlanForActor(
     existingPendingHeadline: existingPendingPlan?.summaryHeadline,
     rollingTranscript,
     rollingCount: rollingWindowMessages.length,
+    rollingMessageIds: rollingWindowMessages.map((m) => m.id),
     newChatInput,
     userInstruction: userInstruction || undefined,
     upcomingCalendarHint: buildUpcomingBangkokCalendarHint(new Date(), companyHolidays),
@@ -286,24 +287,28 @@ export async function generateDealAiActionPlanForActor(
     aiResult = await adapter.generateStructured<GeneratedPlanLlmResponse>({
       providerKey: 'GOOGLE_GEMINI',
       modelId: 'gemini-2.5-flash',
+      usageFeature: 'deal_ai_plan',
       secretKey: apiKey,
       systemInstruction,
       prompt,
       schema: AI_ACTION_PLAN_SCHEMA,
       temperature: 0.2,
+      maxOutputTokens: 1200,
       timeoutMs: 25000,
     });
   } catch (err) {
-    console.warn('[AI-AGENT] gemini-2.5-flash failed, trying gemini-2.5-flash-lite:', err);
+    console.warn('[AI-AGENT] gemini-2.5-flash failed, trying gemini-3.1-flash-lite:', err);
     try {
       aiResult = await adapter.generateStructured<GeneratedPlanLlmResponse>({
         providerKey: 'GOOGLE_GEMINI',
-        modelId: 'gemini-2.5-flash-lite',
+        modelId: 'gemini-3.1-flash-lite',
+        usageFeature: 'deal_ai_plan',
         secretKey: apiKey,
         systemInstruction,
         prompt,
         schema: AI_ACTION_PLAN_SCHEMA,
         temperature: 0.2,
+        maxOutputTokens: 1200,
         timeoutMs: 25000,
       });
     } catch (fallbackErr) {

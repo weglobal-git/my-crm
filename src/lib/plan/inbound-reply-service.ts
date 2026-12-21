@@ -333,6 +333,7 @@ export async function draftAiReplyForInboundLog(
   }>({
     providerKey: "GOOGLE_GEMINI",
     modelId: "gemini-2.5-flash",
+    usageFeature: "radar_gmail_reply",
     secretKey: geminiKey.trim(),
     prompt,
     schema,

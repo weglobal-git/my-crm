@@ -324,6 +324,7 @@ async function transcribeOrOcrWhatsAppMedia(
     const result = await adapter.generateStructured<{ extractedText: string }>({
       providerKey: 'GOOGLE_GEMINI',
       modelId: 'gemini-2.5-flash',
+      usageFeature: 'deal_ai_plan',
       secretKey: apiKey,
       prompt,
       inlineParts: [{ mimeType, dataBase64 }],
@@ -335,6 +336,7 @@ async function transcribeOrOcrWhatsAppMedia(
         required: ['extractedText'],
       },
       temperature: 0.1,
+      maxOutputTokens: 600,
       timeoutMs: 25_000,
     });
     const trimmed = (result.data.extractedText || '').trim();
@@ -593,10 +595,11 @@ export async function processWhatsAppWebhookEvents(
       });
       if (duplicate) continue;
 
-      // 3. Optional multimodal OCR / PDF reading / audio transcription (English, Chinese, Thai)
+      // 3. Optional multimodal OCR / PDF reading / audio transcription (INBOUND customer media only — skip staff outbound echoes)
       let transcriptOrOcr: string | null = null;
       let mediaMimeType = ev.mediaMimeType;
       if (
+        ev.direction === 'INBOUND' &&
         (ev.messageType === 'IMAGE' ||
           ev.messageType === 'AUDIO' ||
           (ev.messageType === 'FILE' &&

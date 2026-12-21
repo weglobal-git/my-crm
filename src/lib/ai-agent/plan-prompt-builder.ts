@@ -30,6 +30,7 @@ export interface PlanPromptBuildParams {
   existingPendingHeadline?: string | null;
   rollingTranscript: string;
   rollingCount: number;
+  rollingMessageIds?: string[];
   newChatInput: string;
   userInstruction?: string;
   upcomingCalendarHint?: string;
@@ -44,16 +45,24 @@ export function buildPlanGenerationPrompt(params: PlanPromptBuildParams): {
   prompt: string;
 } {
   const { ctx } = params;
-  const formattedContext = formatDealContextForPrompt(ctx, {
-    activityInlineLimit: 1200,
-    externalInlineLimit: 1200,
-    gmailSnippetLimit: 550,
+  // Deduplicate rollingTranscript messages out of ctx.externalMessages and strip retired notes
+  const rollingIdSet = new Set(params.rollingMessageIds ?? []);
+  const dedupedCtx: DealIntelligenceContext = {
+    ...ctx,
+    notes: [],
+    activities: ctx.activities.slice(0, 12),
+    externalMessages: (
+      rollingIdSet.size > 0
+        ? ctx.externalMessages.filter((m) => !rollingIdSet.has(m.id))
+        : ctx.externalMessages
+    ).slice(0, 15),
+  };
+  const formattedContext = formatDealContextForPrompt(dedupedCtx, {
+    activityInlineLimit: 550,
+    externalInlineLimit: 600,
+    gmailSnippetLimit: 450,
     suppressToolCallHints: true,
   });
-
-  const stageListText = params.stages
-    .map((s) => `- id="${s.id}" name="${s.name}" (order=${s.order})`)
-    .join('\n');
 
   const systemInstruction = `คุณคือ "SB Interlab AI Sales & Coordination Agent" ผู้ช่วยทำงานแทนทีมงานและทีมขายของโรงงาน OEM/ODM เครื่องสำอางและสกินแคร์ (SB Interlab)
 หน้าที่ของคุณคืออ่านบริบทจริงทั้งหมดของการ์ด แล้วเสนอเฉพาะขั้นตอนที่จำเป็นจริงและไม่ซ้ำซ้อนกัน (1 ขั้นตอนที่ตรงจุด ดีกว่า 4 ขั้นตอนที่ซ้ำกัน) ให้คนตรวจสอบและกด Approve ใน 1 คลิก
@@ -121,9 +130,6 @@ ${params.rollingTranscript || params.newChatInput.slice(0, 4000)}
     : 'ยังไม่มีแชทใหม่เข้ามา — กรุณาวิเคราะห์จากบริบทจริงทั้งหมดของการ์ดและระยะเวลาที่ผ่านไป เพื่อเสนอแผนงานถัดไปที่ลงมือทำได้ทันที';
 
   const prompt = `${formattedContext}
-
-รายการ Pipeline Stages ทั้งหมด:
-${stageListText}
 
 ความจำที่ AI เรียนรู้จากทีม (Agent Learning Memory):
 ${params.rulesText}

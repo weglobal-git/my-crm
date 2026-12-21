@@ -343,12 +343,13 @@ export async function GET(
         ? TRACKING_GMAIL_OVERVIEW_SYSTEM_INSTRUCTION
         : TRACKING_AI_OVERVIEW_SYSTEM_INSTRUCTION;
 
-    let modelUsed = "gemini-2.5-flash";
+    let modelUsed = "gemini-3.1-flash-lite";
     let aiRes;
     try {
       aiRes = await adapter.generateStructured<GeminiOverviewRaw>({
         providerKey: "GOOGLE_GEMINI",
         modelId: modelUsed,
+        usageFeature: "radar_ai_overview",
         secretKey: geminiKey.trim(),
         systemInstruction,
         prompt: compactPrompt,
@@ -358,10 +359,11 @@ export async function GET(
         timeoutMs: 12_000,
       });
     } catch {
-      modelUsed = "gemini-2.5-flash-lite";
+      modelUsed = "gemini-2.5-flash";
       aiRes = await adapter.generateStructured<GeminiOverviewRaw>({
         providerKey: "GOOGLE_GEMINI",
         modelId: modelUsed,
+        usageFeature: "radar_ai_overview",
         secretKey: geminiKey.trim(),
         systemInstruction,
         prompt: compactPrompt,

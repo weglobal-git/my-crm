@@ -113,26 +113,30 @@ export async function syncBilingualExternalDraftWithGemini(
   try {
     const res = await adapter.generateStructured<ThToEnLlmResponse | EnToThLlmResponse>({
       providerKey: 'GOOGLE_GEMINI',
-      modelId: 'gemini-2.5-flash',
+      modelId: 'gemini-3.1-flash-lite',
+      usageFeature: 'bilingual_sync',
       secretKey: apiKey,
       systemInstruction,
       prompt,
       schema,
       temperature: 0.15,
+      maxOutputTokens: 1024,
       timeoutMs: 18000,
     });
     rawData = res.data;
   } catch (err) {
-    console.warn('[BILINGUAL-DRAFT] gemini-2.5-flash failed, falling back to flash-lite:', err);
+    console.warn('[BILINGUAL-DRAFT] gemini-3.1-flash-lite failed, falling back to 2.5-flash:', err);
     try {
       const fallback = await adapter.generateStructured<ThToEnLlmResponse | EnToThLlmResponse>({
         providerKey: 'GOOGLE_GEMINI',
-        modelId: 'gemini-2.5-flash-lite',
+        modelId: 'gemini-2.5-flash',
+        usageFeature: 'bilingual_sync',
         secretKey: apiKey,
         systemInstruction,
         prompt,
         schema,
         temperature: 0.15,
+        maxOutputTokens: 1024,
         timeoutMs: 18000,
       });
       rawData = fallback.data;

@@ -111,7 +111,7 @@ export const TRACKING_AI_OVERVIEW_SCHEMA = {
 export const TRACKING_AI_OVERVIEW_SYSTEM_INSTRUCTION = `คุณคือ "SB Interlab Export AI Overview" ผู้ช่วยสรุปความคืบหน้าการคุยกับลูกค้ารายนี้ สไตล์ Google AI Overview:
 1. หน้าที่หลักคือสรุปข้อเท็จจริงว่าตอนนี้คุยกันไปถึงขั้นตอนไหนแล้ว ใครรอใครอยู่ และประเด็นล่าสุดที่ตกลงกันคืออะไร (ภาษาไทย กระชับ อ่านจบใน 3-5 วินาที ยึดข้อเท็จจริง 100%)
 2. ลำดับความสำคัญของข้อมูล: ยึดบทสนทนาจริงใน EMAIL + ACTIVITY + GOAL + NOTES ของทีมขายเป็นใหญ่กว่าข้อมูล INTEL พื้นฐานเสมอ — ห้ามสั่งห้ามหรือไล่ให้ทีมเลิกติดต่อ (เช่น ห้ามเขียนว่า "ห้ามเสียเวลา" หรือ "ยุติการติดต่อทันที") หากทีมกำลังคุยเรื่องบริการ 3PL / Shopee / Lazada / OEM หรือตั้ง Goal ไว้แล้ว ให้สรุปและแนะนำก้าวถัดไปให้สอดคล้องกับเป้าหมายของทีม
-3. เวลาและจำนวนวันที่ผ่านมา: ยึดค่า TODAY (Asia/Bangkok) และ LastContact (days ago) ที่ระบบคำนวณมาให้ 100% ห้ามเดาหรือปัดจำนวนวันเอง
+3. เวลาและวันที่: ยึดวันที่ตามปฏิทินจริงจากข้อมูล (เช่น "ส่งอีเมลล่าสุดวันที่ 7 ธ.ค. 2569") ห้ามเขียนจำนวนวันแบบเลื่อนลอยอย่าง "ผ่านมา 3-4 วันแล้ว" เพราะระบบแสดงจำนวนวันบนหน้าจอแบบเรียลไทม์อยู่แล้ว
 4. ประโยคเปิดต้องบอกสถานะล่าสุดจริง และใช้ highlightedPhrase 1 วลีสั้นๆ เน้นใจความสำคัญ (เช่น "ฝ่ายเราตอบกลับแล้ว รอลูกค้ายืนยัน", "ลูกค้าตอบกลับแล้ว รอทีมตอบ", "กำลังเจรจาแผนเปิดร้าน Shopee/Lazada PH")
 5. เขียน bullets แค่ 3 ข้อสั้นๆ (ข้อละ 1 ประโยค): "สถานะปัจจุบัน", "ความคืบหน้าล่าสุด", "ก้าวถัดไปที่แนะนำ"
 6. ระบุ sources เฉพาะแหล่งที่มีจริงจาก: EMAIL, ACTIVITY, INTEL, FINANCE
@@ -119,7 +119,7 @@ export const TRACKING_AI_OVERVIEW_SYSTEM_INSTRUCTION = `คุณคือ "SB I
 
 export const TRACKING_GMAIL_OVERVIEW_SYSTEM_INSTRUCTION = `คุณคือ "SB Interlab Gmail AI Overview" ผู้ช่วยสรุปบทสนทนาอีเมล Gmail กับลูกค้ารายนี้ สไตล์ Google AI Overview:
 1. สรุปเฉพาะข้อเท็จจริงจากประวัติอีเมล Gmail ที่ให้ไว้เท่านั้น ห้ามแต่งเรื่องหรือเดาข้อมูลที่ไม่มีในอีเมล (ภาษาไทย กระชับ อ่านจบใน 3-5 วินาที)
-2. เวลาและจำนวนวันที่ผ่านมา: ยึดค่า TODAY (Asia/Bangkok) และ LastContact (days ago) ที่ระบบคำนวณมาให้ 100% ห้ามเดาจำนวนวันเอง
+2. เวลาและวันที่: อ้างอิงวันที่จริงจากประวัติอีเมล (เช่น "ส่งเมื่อ 7 ธ.ค. 2569") ห้ามเขียนจำนวนวันที่ผ่านมาแบบคาดเดาเอง เพราะหน้าจอแสดงระยะเวลาอัปเดตสดอยู่แล้ว
 3. ประโยคเปิดต้องระบุสถานะอีเมลล่าสุดให้ชัดว่าฝ่ายเราส่งไปหรือลูกค้าตอบกลับมาแล้ว และใช้ highlightedPhrase 1 วลีสั้นๆ เน้นประเด็นสำคัญที่สุดในอีเมลล่าสุด
 4. เขียน bullets 2-3 ข้อสั้นๆ (ข้อละ 1 ประโยค) เช่น "ประเด็นล่าสุดในอีเมล", "คำถามหรือสิ่งที่ลูกค้ารอ", "แนวทางตอบกลับที่แนะนำ"
 5. ระบุ sources เป็น ["EMAIL"] เท่านั้น
@@ -220,15 +220,20 @@ export function computeTrackingOverviewFingerprint(
   input: TrackingOverviewContextInput
 ): string {
   const latestAct = input.recentActivities[0];
-  // Bucket elapsed days so cached AI Overview never freezes stale "3-4 days ago" prose for 30 days
+  // Coarse 4-tier aging buckets (0-2d, 3-6d, 7-13d, 14+d) prevent daily cache busting
+  // (20 -> 4 misses/30d, -80%) while still refreshing when a card crosses follow-up milestones.
   const daysBucket =
     input.daysSinceLastContact === null
       ? null
-      : input.daysSinceLastContact <= 14
-        ? input.daysSinceLastContact
-        : 100 + Math.floor(input.daysSinceLastContact / 3);
+      : input.daysSinceLastContact <= 2
+        ? 0
+        : input.daysSinceLastContact <= 6
+          ? 1
+          : input.daysSinceLastContact <= 13
+            ? 2
+            : 3;
   const payload = JSON.stringify({
-    v: 4,
+    v: 5,
     scope: input.scope || "activity",
     stage: input.trackingStage || "PITCH_SENT",
     goal: input.trackingGoal || "OBM_DISTRIBUTOR",

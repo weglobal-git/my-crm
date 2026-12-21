@@ -213,21 +213,6 @@ export const AI_ACTION_PLAN_SCHEMA = {
       type: 'string',
       nullable: true,
     },
-    todoContent: {
-      type: 'string',
-      nullable: true,
-      description: 'งานที่ผู้รับผิดชอบต้องทำต่อ 1 ข้อที่ชัดเจนพร้อมเบอร์โทร/ผู้ติดต่อ/ประเด็น (ถ้าไม่มีให้เป็น null)',
-    },
-    moveToStageId: {
-      type: 'string',
-      nullable: true,
-      description:
-        'ID ของ Stage ถัดไป (เฉพาะงานขาย SALES_DEAL ที่เปลี่ยนขั้นชัดเจนเท่านั้น — ห้ามย้ายงาน INTERNAL_TASK หรือ General Tasks ให้ส่ง null เสมอ)',
-    },
-    moveToStageReason: {
-      type: 'string',
-      nullable: true,
-    },
     draftQuotationOrderText: {
       type: 'string',
       nullable: true,
@@ -268,11 +253,6 @@ export const AI_ACTION_PLAN_SCHEMA = {
           type: 'array',
           items: { type: 'string' },
           description: 'รายการคำถามหรือประเด็นที่ควรถาม/แจ้ง 2-3 ข้อที่เฉพาะเจาะจงจากบริบทการ์ด',
-        },
-        suggestedTodoText: {
-          type: 'string',
-          nullable: true,
-          description: 'ข้อความสั้น 1 บรรทัด เผื่อผู้ใช้กดปุ่มบันทึกคำแนะนำนี้เป็น To-Do',
         },
       },
       required: ['recommendedAction', 'talkingPoints'],

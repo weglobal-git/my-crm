@@ -185,7 +185,7 @@ async function transcribeOrOcrLineMedia(
   try {
     const adapter = aiGateway.getAdapter('GOOGLE_GEMINI');
     const result = await adapter.generateStructured<{ extractedText: string }>({
-      providerKey: 'GOOGLE_GEMINI',
+      providerKey: 'GOOGLE_GEMINI', usageFeature: 'deal_ai_plan',
       modelId: 'gemini-2.5-flash',
       secretKey: apiKey,
       prompt,
@@ -197,7 +197,7 @@ async function transcribeOrOcrLineMedia(
         },
         required: ['extractedText'],
       },
-      temperature: 0.1,
+      temperature: 0.1, maxOutputTokens: 600,
       timeoutMs: 25_000,
     });
     const trimmed = (result.data.extractedText || '').trim();
@@ -819,8 +819,8 @@ export async function processLineStaffCopilotMessage(
           matchedDealId: string | null;
           confidence: number;
         }>({
-          providerKey: 'GOOGLE_GEMINI',
-          modelId: 'gemini-2.5-flash-lite',
+          providerKey: 'GOOGLE_GEMINI', usageFeature: 'deal_ai_plan',
+          modelId: 'gemini-3.1-flash-lite',
           secretKey: apiKey,
           prompt: `ข้อความจากพนักงาน (${linkedUser.name || 'Staff'}):\n"""\n${effectiveText.slice(0, 1000)}\n"""\n\nรายการการ์ดที่เปิดอยู่:\n${candidatesList}\n\nเลือก matchedDealId ที่ตรงกับข้อความนี้มากที่สุด (ถ้าไม่ตรงกับการ์ดใดเลยให้ตอบ null)`,
           schema: {
@@ -831,7 +831,7 @@ export async function processLineStaffCopilotMessage(
             },
             required: ['matchedDealId', 'confidence'],
           },
-          temperature: 0,
+          temperature: 0, maxOutputTokens: 100,
           timeoutMs: 10_000,
         });
         if (pick.data.matchedDealId && pick.data.confidence >= 0.6) {

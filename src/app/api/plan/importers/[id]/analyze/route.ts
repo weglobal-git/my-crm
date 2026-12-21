@@ -423,6 +423,7 @@ export async function POST(
       }>({
         providerKey: "GOOGLE_GEMINI",
         modelId: "gemini-2.5-flash",
+        usageFeature: "radar_importer_ai",
         secretKey: secrets.geminiApiKey,
         prompt,
         schema,

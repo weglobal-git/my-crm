@@ -2,6 +2,7 @@ import "server-only";
 
 import prisma from "@/lib/prisma";
 import { aiGateway } from "@/lib/ai/gateway";
+import { calculateGeminiTokenCost } from "@/lib/ai/usage-meter-core";
 import { dispatchNotification } from "@/lib/notification-dispatcher";
 import { getResolvedExportApiSecrets } from "./config";
 import { mapWithConcurrency } from "./core/gmail-helpers";
@@ -11,7 +12,6 @@ import {
   CURRENT_CLASSIFIER_VERSION,
   CURRENT_PREFILTER_VERSION,
   detectTeamRepliedInThread,
-  estimateGeminiFlashLiteCostUsd,
   estimateTargetedRecheckCost,
   extractAttachmentFilenames,
   extractSenderDisplayName,
@@ -733,8 +733,8 @@ export async function runHistoricalBackfillChunk(options: {
 
     try {
       const aiRes = await adapter.generateStructured<InboundLeadAiResult>({
-        providerKey: "GOOGLE_GEMINI",
-        modelId: "gemini-2.5-flash",
+        providerKey: "GOOGLE_GEMINI", usageFeature: "radar_inbound_triage",
+        modelId: "gemini-3.1-flash-lite",
         secretKey: geminiKey.trim(),
         systemInstruction: INBOUND_LEAD_TRIAGE_SYSTEM_INSTRUCTION,
         prompt: compactPrompt,
@@ -809,7 +809,7 @@ export async function runHistoricalBackfillChunk(options: {
           aiScore,
           aiReasonTh: reasonTh,
           tokensUsed: msgTok,
-          modelUsed: "gemini-2.5-flash",
+          modelUsed: "gemini-3.1-flash-lite",
           replyStatus: isActionableReplyCategory(category, preFull.sourceType)
             ? "UNREPLIED"
             : "NOT_NEEDED",
@@ -822,7 +822,7 @@ export async function runHistoricalBackfillChunk(options: {
       .catch(() => undefined);
   }
 
-  const estimatedCostUsd = estimateGeminiFlashLiteCostUsd(inputTokens, outputTokens);
+  const estimatedCostUsd = calculateGeminiTokenCost({ model: "gemini-3.1-flash-lite", inputTokens, outputTokens }).costUsd;
   const latencyMs = Date.now() - startedAt;
   const completedNow = !nextPageToken;
   const nextProcessed = state.backfillProcessedThreads + threadIds.length;
@@ -1159,8 +1159,8 @@ export async function executeTargetedRecheck(slice: TargetedRecheckSlice): Promi
 
     try {
       const res = await adapter.generateStructured<InboundLeadAiResult>({
-        providerKey: "GOOGLE_GEMINI",
-        modelId: "gemini-2.5-flash",
+        providerKey: "GOOGLE_GEMINI", usageFeature: "radar_inbound_triage",
+        modelId: "gemini-3.1-flash-lite",
         secretKey: geminiKey.trim(),
         systemInstruction: INBOUND_LEAD_TRIAGE_SYSTEM_INSTRUCTION,
         prompt,
@@ -1210,7 +1210,7 @@ export async function executeTargetedRecheck(slice: TargetedRecheckSlice): Promi
           aiScore,
           aiReasonTh: (d.reasonTh || row.aiReasonTh).trim().slice(0, 220),
           tokensUsed: row.tokensUsed + msgTok,
-          modelUsed: "gemini-2.5-flash",
+          modelUsed: "gemini-3.1-flash-lite",
           prefilterRuleVersion: CURRENT_PREFILTER_VERSION,
           classifierVersion: CURRENT_CLASSIFIER_VERSION,
           replyStatus:
@@ -1233,6 +1233,6 @@ export async function executeTargetedRecheck(slice: TargetedRecheckSlice): Promi
     skippedZeroToken,
     upgradedToLead,
     tokensUsed: totalTokens,
-    estimatedCostUsd: estimateGeminiFlashLiteCostUsd(inputTokens, outputTokens),
+    estimatedCostUsd: calculateGeminiTokenCost({ model: "gemini-3.1-flash-lite", inputTokens, outputTokens }).costUsd,
   };
 }

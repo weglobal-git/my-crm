@@ -6,6 +6,8 @@ import { authOptions } from "@/lib/auth";
 import { requireOpportunityAccess } from "@/lib/pipeline-security";
 import { aiGateway } from "@/lib/ai/gateway";
 import { GoogleGeminiAdapter } from "@/lib/ai/adapters/gemini";
+import { checkMonthlyAiBudget } from "@/lib/ai/usage-meter";
+import { calculateGeminiTokenCost } from "@/lib/ai/usage-meter-core";
 
 // Ensure Gemini adapter is registered
 aiGateway.registerAdapter("GOOGLE_GEMINI", new GoogleGeminiAdapter());
@@ -19,88 +21,6 @@ import {
 } from "@/lib/constants/ai-rewrite";
 
 export type { RewriteCommentResponse, RewritePromptConfig };
-
-function calculateGeminiCost(inputTokens: number, outputTokens: number) {
-  const USD_TO_THB = 35.5;
-  const inputCostUsd = (inputTokens / 1_000_000) * 0.075;
-  const outputCostUsd = (outputTokens / 1_000_000) * 0.30;
-  const costUsd = inputCostUsd + outputCostUsd;
-  const costThb = costUsd * USD_TO_THB;
-  return { costUsd, costThb };
-}
-
-async function checkAiBudget(): Promise<{ allowed: boolean; monthlyCostUsd: number; budgetLimitUsd: number }> {
-  const now = new Date();
-  const yearMonth = `${now.getFullYear()}_${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const configId = `ai_monthly_usage_${yearMonth}`;
-
-  let budgetLimitUsd = 1.00;
-  try {
-    const globalCfg = await prisma.systemConfig.findUnique({ where: { id: "ai_budget_limit" } });
-    if (globalCfg?.googleRefreshToken) {
-      const parsed = JSON.parse(globalCfg.googleRefreshToken);
-      if (typeof parsed.limitUsd === "number") budgetLimitUsd = parsed.limitUsd;
-    }
-  } catch {}
-
-  try {
-    const existing = await prisma.systemConfig.findUnique({ where: { id: configId } });
-    if (existing?.googleRefreshToken) {
-      const data = JSON.parse(existing.googleRefreshToken);
-      const monthlyCostUsd = data.costUsd || 0;
-      const effectiveLimit = budgetLimitUsd || data.budgetLimitUsd || 1.00;
-      if (monthlyCostUsd >= effectiveLimit) {
-        return { allowed: false, monthlyCostUsd, budgetLimitUsd: effectiveLimit };
-      }
-      return { allowed: true, monthlyCostUsd, budgetLimitUsd: effectiveLimit };
-    }
-  } catch {}
-
-  return { allowed: true, monthlyCostUsd: 0, budgetLimitUsd };
-}
-
-async function recordMonthlyAiUsage(inputTokens: number, outputTokens: number, totalTokens: number, costUsd: number, costThb: number) {
-  const now = new Date();
-  const yearMonth = `${now.getFullYear()}_${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const configId = `ai_monthly_usage_${yearMonth}`;
-
-  try {
-    const existing = await prisma.systemConfig.findUnique({ where: { id: configId } });
-    let data = {
-      yearMonth,
-      totalCalls: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      totalTokens: 0,
-      costUsd: 0,
-      costThb: 0,
-      budgetLimitUsd: 1.00,
-      updatedAt: now.toISOString(),
-    };
-
-    if (existing?.googleRefreshToken) {
-      try {
-        data = { ...data, ...JSON.parse(existing.googleRefreshToken) };
-      } catch {}
-    }
-
-    data.totalCalls += 1;
-    data.inputTokens += inputTokens;
-    data.outputTokens += outputTokens;
-    data.totalTokens += totalTokens;
-    data.costUsd += costUsd;
-    data.costThb += costThb;
-    data.updatedAt = now.toISOString();
-
-    await prisma.systemConfig.upsert({
-      where: { id: configId },
-      update: { googleRefreshToken: JSON.stringify(data) },
-      create: { id: configId, googleRefreshToken: JSON.stringify(data) },
-    });
-  } catch (err) {
-    console.error("[AI Usage] Failed to record monthly usage:", err);
-  }
-}
 
 /**
  * Fetch the current Prompt configuration for AI Rewriter
@@ -323,7 +243,7 @@ export async function rewriteRawComment(dealId: string, rawText: string): Promis
     return { success: false, error: "UNAUTHORIZED", message: msg };
   }
 
-  const budgetCheck = await checkAiBudget();
+  const budgetCheck = await checkMonthlyAiBudget();
   if (!budgetCheck.allowed) {
     return {
       success: false,
@@ -369,10 +289,12 @@ ${boundedText}
     const adapter = aiGateway.getAdapter("GOOGLE_GEMINI");
 
     let aiResult;
+    let modelUsed = "gemini-2.5-flash";
     try {
       aiResult = await adapter.generateStructured<{ rewrittenText: string }>({
         providerKey: "GOOGLE_GEMINI",
         modelId: "gemini-2.5-flash",
+        usageFeature: "ai_rewrite",
         secretKey: apiKey,
         systemInstruction: effectiveSystemInstruction,
         prompt,
@@ -382,10 +304,12 @@ ${boundedText}
         maxOutputTokens: 1024,
       });
     } catch (firstErr) {
-      console.warn("[AI Rewrite] gemini-2.5-flash failed, falling back to gemini-1.5-flash:", firstErr);
+      console.warn("[AI Rewrite] gemini-2.5-flash failed, falling back to gemini-3.1-flash-lite:", firstErr);
+      modelUsed = "gemini-3.1-flash-lite";
       aiResult = await adapter.generateStructured<{ rewrittenText: string }>({
         providerKey: "GOOGLE_GEMINI",
-        modelId: "gemini-1.5-flash",
+        modelId: "gemini-3.1-flash-lite",
+        usageFeature: "ai_rewrite",
         secretKey: apiKey,
         systemInstruction: effectiveSystemInstruction,
         prompt,
@@ -408,9 +332,12 @@ ${boundedText}
     const inputTokens = aiResult.usage?.inputTokens || 0;
     const outputTokens = aiResult.usage?.outputTokens || 0;
     const totalTokens = aiResult.usage?.totalTokens || (inputTokens + outputTokens);
-    const { costUsd, costThb } = calculateGeminiCost(inputTokens, outputTokens);
-
-    await recordMonthlyAiUsage(inputTokens, outputTokens, totalTokens, costUsd, costThb);
+    const { costUsd, costThb } = calculateGeminiTokenCost({
+      model: modelUsed,
+      inputTokens,
+      cachedInputTokens: aiResult.usage?.cachedInputTokens,
+      outputTokens,
+    });
 
     return {
       success: true,

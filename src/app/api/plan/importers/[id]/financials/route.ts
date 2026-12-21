@@ -165,6 +165,7 @@ export async function POST(
       const aiRes = await adapter.generateStructured<GeminiExtractedFinancials>({
         providerKey: "GOOGLE_GEMINI",
         modelId: "gemini-2.5-flash",
+        usageFeature: "radar_importer_ai",
         secretKey: secrets.geminiApiKey,
         prompt: buildFinancialPdfExtractionPrompt({
           companyName: entity.canonicalName,

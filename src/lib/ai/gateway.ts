@@ -1,3 +1,5 @@
+import type { AiUsageFeatureKey } from "./usage-meter-core";
+
 export interface InlineMediaPart {
   mimeType: string;
   dataBase64: string;
@@ -7,6 +9,7 @@ export interface StructuredAIRequest<T = unknown> {
   providerKey: string;
   modelId: string;
   secretKey: string;
+  usageFeature?: AiUsageFeatureKey;
   systemInstruction?: string;
   prompt: string;
   inlineParts?: InlineMediaPart[];
@@ -20,6 +23,8 @@ export interface StructuredAIRequest<T = unknown> {
 export interface AIUsage {
   inputTokens: number;
   outputTokens: number;
+  thoughtsTokens?: number;
+  cachedInputTokens?: number;
   totalTokens: number;
 }
 

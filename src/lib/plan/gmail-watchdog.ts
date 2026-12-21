@@ -100,12 +100,13 @@ export async function triageInboundReplyWithAi(params: {
       referredContactEmail?: string;
     }>({
       providerKey: "GOOGLE_GEMINI",
-      modelId: "gemini-2.5-flash",
+      modelId: "gemini-3.1-flash-lite",
+      usageFeature: "radar_inbound_triage",
       secretKey: secrets.geminiApiKey,
       prompt,
       schema,
       temperature: 0.2,
-      maxOutputTokens: 400,
+      maxOutputTokens: 280,
       timeoutMs: 12_000,
     });
 

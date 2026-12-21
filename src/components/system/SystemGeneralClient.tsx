@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from 'react';
+import useSWR, { useSWRConfig } from 'swr';
 import { User, Department, Role } from "@prisma/client";
 import {
   updateUserRole,
@@ -12,37 +13,38 @@ import {
   updateUserDetails
 } from "@/lib/actions/user";
 import { SettingsLayout, SettingsSidebar, SettingsSidebarItem, SettingsContent, SettingsGroup, SettingsRow } from '@/components/layout/SettingsLayout';
-import { HardDrive, Cloud, Link2, Archive, Activity, CheckCircle2, Edit2, Shield, User as UserIcon, Briefcase, Plus, Check, X, Trash2, BrainCircuit, Loader2 } from 'lucide-react';
+import { HardDrive, Link2, Archive, Edit2, Shield, User as UserIcon, Briefcase, Plus, Check, X, Trash2, BrainCircuit, Loader2 } from 'lucide-react';
 import { useDialog } from '@/providers/DialogProvider';
 import Image from "next/image";
-import { getSystemAiStats, updateAiBudgetLimit } from "@/lib/actions/ai-admin";
 import AiAutomationHealthPanel from "./AiAutomationHealthPanel";
+import SystemDashboardPanel from "./SystemDashboardPanel";
 import type { AiAutomationAdminOverview } from "@/lib/ai-agent/automation/automation-config-server";
 
 type UserWithDepts = User & { departments: Department[] };
 type Tab = 'dashboard' | 'integrations' | 'archiving' | 'ai_automation' | 'users_all' | string;
 interface Props { initialUsers?: UserWithDepts[]; initialDepartments?: Department[]; initialAiAutomation?: AiAutomationAdminOverview; currentUserRole?: string; }
 
+const fetchJson = async (url: string) => {
+  const res = await fetch(url, { cache: 'no-store' });
+  return res.json();
+};
+
 export default function SystemGeneralClient({ initialUsers = [], initialDepartments = [], initialAiAutomation, currentUserRole = "GENERAL" }: Props) {
   const { toast, confirm } = useDialog();
+  const { mutate: mutateSwr } = useSWRConfig();
   const [activeTab, setActiveTab] = useState<Tab>('dashboard');
-
-  // Storage State
-  const [cloudinaryStorage, setCloudinaryStorage] = useState({ percent: 0, usageStr: '0 B', limitStr: '25 GB' });
-  const [cloudinaryBandwidth, setCloudinaryBandwidth] = useState({ percent: 0, usageStr: '0 B', limitStr: '25 GB' });
-  const [isLoadingCloudinary, setIsLoadingCloudinary] = useState(true);
-
-  const [gdriveUsage, setGdriveUsage] = useState({ percent: 0, usageStr: '0 B', limitStr: '15 GB' });
-  const [isGoogleConnected, setIsGoogleConnected] = useState(false);
-  const [connectedGoogleEmail, setConnectedGoogleEmail] = useState<string | null>(null);
-  const [isLoadingGDrive, setIsLoadingGDrive] = useState(true);
   const [isRunningArchive, setIsRunningArchive] = useState(false);
 
-  // AI Stats State
-  const [aiStats, setAiStats] = useState<{ monthlyCost: number; monthlyCostThb?: number; totalTokens?: number; totalCalls?: number; budgetLimit: number } | null>(null);
-  const [isLoadingAiStats, setIsLoadingAiStats] = useState(true);
-  const [budgetLimitInput, setBudgetLimitInput] = useState('1.00');
-  const [isSavingBudget, setIsSavingBudget] = useState(false);
+  const { data: gdriveStatus, mutate: mutateGDrive } = useSWR<{
+    success?: boolean;
+    isConnected?: boolean;
+    email?: string | null;
+  }>(activeTab === 'integrations' ? '/api/system/google/status' : null, fetchJson, {
+    revalidateOnFocus: false,
+    dedupingInterval: 30_000,
+  });
+  const isGoogleConnected = Boolean(gdriveStatus?.isConnected);
+  const connectedGoogleEmail = gdriveStatus?.email ?? null;
 
   // User & Dept State
   const [users, setUsers] = useState(initialUsers);
@@ -75,33 +77,6 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
       toast({ title: "Department updated", type: "success" });
     } catch {
       toast({ title: "Error updating department", type: "error" });
-    }
-  };
-
-  const handleSaveBudgetLimit = async () => {
-    if (!isAdmin) return;
-    const limit = parseFloat(budgetLimitInput);
-    if (isNaN(limit) || limit <= 0) {
-      toast({ title: 'Invalid Budget', description: 'Please enter a budget greater than $0.', type: 'warning' });
-      return;
-    }
-
-    if (aiStats && limit === aiStats.budgetLimit) return;
-
-    setIsSavingBudget(true);
-    try {
-      const res = await updateAiBudgetLimit(limit);
-      if (res.success) {
-        setAiStats(prev => prev ? { ...prev, budgetLimit: limit } : { monthlyCost: 0, budgetLimit: limit });
-        toast({ title: 'Budget Updated', description: `Monthly AI budget set to $${limit.toFixed(2)} USD.`, type: 'success' });
-      } else {
-        toast({ title: 'Error', description: res.error || 'Failed to update budget', type: 'error' });
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to update budget';
-      toast({ title: 'Error', description: msg, type: 'error' });
-    } finally {
-      setIsSavingBudget(false);
     }
   };
 
@@ -203,103 +178,6 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
     }
   };
 
-  // Cache tab-level external telemetry fetches (Cloudinary / Google Drive / AI stats) for 60s
-  // so switching between Dashboard, Integrations, Users, and Departments is instant (0ms).
-  const lastDashboardFetchAtRef = React.useRef<number>(0);
-  const lastGDriveFetchAtRef = React.useRef<number>(0);
-  const TELEMETRY_CACHE_TTL_MS = 60_000;
-
-  React.useEffect(() => {
-    let cancelled = false;
-    const formatBytes = (bytes: number) => {
-      if (bytes === 0) return '0 B';
-      const k = 1024;
-      const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-      const i = Math.floor(Math.log(bytes) / Math.log(k));
-      return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
-    };
-
-    const now = Date.now();
-
-    if (activeTab === 'dashboard') {
-      if (now - lastDashboardFetchAtRef.current < TELEMETRY_CACHE_TTL_MS) {
-        return;
-      }
-      lastDashboardFetchAtRef.current = now;
-      lastGDriveFetchAtRef.current = now;
-
-      queueMicrotask(() => {
-        if (cancelled) return;
-        setIsLoadingCloudinary(true);
-        setIsLoadingGDrive(true);
-        setIsLoadingAiStats(true);
-      });
-      // 1. Lazy load Cloudinary metrics
-      fetch('/api/system/storage')
-        .then(res => res.json())
-        .then(data => {
-          if (!cancelled && data.success) {
-            setCloudinaryStorage({ percent: data.storage.used_percent, usageStr: formatBytes(data.storage.usage), limitStr: formatBytes(data.storage.limit) });
-            setCloudinaryBandwidth({ percent: data.bandwidth.used_percent, usageStr: formatBytes(data.bandwidth.usage), limitStr: formatBytes(data.bandwidth.limit) });
-          }
-        })
-        .catch(error => console.error("Failed to load Cloudinary data", error))
-        .finally(() => { if (!cancelled) setIsLoadingCloudinary(false); });
-
-      // 2. Lazy load Google Drive quota
-      fetch('/api/system/google/status')
-        .then(res => res.json())
-        .then(data => {
-          if (!cancelled && data.success) {
-            setIsGoogleConnected(data.isConnected);
-            if (data.email) setConnectedGoogleEmail(data.email);
-            if (data.quota) {
-              setGdriveUsage({ percent: data.quota.used_percent, usageStr: formatBytes(data.quota.usage), limitStr: formatBytes(data.quota.limit) });
-            }
-          }
-        })
-        .catch(error => console.error("Failed to load GDrive status", error))
-        .finally(() => { if (!cancelled) setIsLoadingGDrive(false); });
-
-      // 3. Lazy load AI Usage stats
-      getSystemAiStats()
-        .then(stats => {
-          if (!cancelled) {
-            setAiStats(stats);
-            if (stats?.budgetLimit) {
-              setBudgetLimitInput(stats.budgetLimit.toString());
-            }
-          }
-        })
-        .catch(error => console.error("Failed to load AI stats", error))
-        .finally(() => { if (!cancelled) setIsLoadingAiStats(false); });
-
-    } else if (activeTab === 'integrations') {
-      if (now - lastGDriveFetchAtRef.current < TELEMETRY_CACHE_TTL_MS) {
-        return;
-      }
-      lastGDriveFetchAtRef.current = now;
-      queueMicrotask(() => { if (!cancelled) setIsLoadingGDrive(true); });
-      fetch('/api/system/google/status')
-        .then(res => res.json())
-        .then(data => {
-          if (!cancelled && data.success) {
-            setIsGoogleConnected(data.isConnected);
-            if (data.email) setConnectedGoogleEmail(data.email);
-            if (data.quota) {
-              setGdriveUsage({ percent: data.quota.used_percent, usageStr: formatBytes(data.quota.usage), limitStr: formatBytes(data.quota.limit) });
-            }
-          }
-        })
-        .catch(error => console.error("Failed to load GDrive status", error))
-        .finally(() => { if (!cancelled) setIsLoadingGDrive(false); });
-    }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTab]);
-
   const handleConnectDrive = () => {
     window.open('/api/system/google/auth', '_self');
   };
@@ -309,10 +187,8 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
       const res = await fetch('/api/system/google/status', { method: 'DELETE' });
       const data = await res.json();
       if (data.success) {
-        setIsGoogleConnected(false);
-        setConnectedGoogleEmail(null);
-        lastGDriveFetchAtRef.current = 0;
-        lastDashboardFetchAtRef.current = 0;
+        await mutateGDrive({ success: true, isConnected: false, email: null }, { revalidate: false });
+        void mutateSwr('/api/system/google/status');
         toast({ title: 'Disconnected', description: 'Google Drive has been unlinked.', type: 'info' });
       } else {
         toast({ title: 'Error', description: 'Failed to disconnect.', type: 'error' });
@@ -334,31 +210,9 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
           description: data.message || `Archived ${data.archivedCount ?? 0} file(s) to Google Drive.`,
           type: 'success',
         });
-        // Refresh storage metrics if on dashboard
-        const fmt = (bytes: number) => {
-          if (bytes === 0) return '0 B';
-          const k = 1024;
-          const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
-          const i = Math.floor(Math.log(bytes) / Math.log(k));
-          return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
-        };
-        fetch('/api/system/storage')
-          .then((r) => r.json())
-          .then((d) => {
-            if (d.success) {
-              setCloudinaryStorage({ percent: d.storage.used_percent, usageStr: fmt(d.storage.usage), limitStr: fmt(d.storage.limit) });
-              setCloudinaryBandwidth({ percent: d.bandwidth.used_percent, usageStr: fmt(d.bandwidth.usage), limitStr: fmt(d.bandwidth.limit) });
-            }
-          })
-          .catch(() => {});
-        fetch('/api/system/google/status')
-          .then((r) => r.json())
-          .then((d) => {
-            if (d.success && d.quota) {
-              setGdriveUsage({ percent: d.quota.used_percent, usageStr: fmt(d.quota.usage), limitStr: fmt(d.quota.limit) });
-            }
-          })
-          .catch(() => {});
+        void mutateSwr('/api/system/storage');
+        void mutateSwr('/api/system/google/status');
+        void mutateSwr('/api/system/health');
       } else {
         toast({
           title: 'Archive Failed',
@@ -564,196 +418,11 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
           <AiAutomationHealthPanel initialOverview={initialAiAutomation} />
         )}
         {activeTab === 'dashboard' && (
-          <SettingsContent title="Dashboard">
-            <SettingsGroup label="Cloudinary (Image CDN)">
-              <SettingsRow>
-                <div className="flex flex-col gap-2 py-1.5 w-full">
-                  <div className="flex justify-between items-center">
-                    <span className="font-semibold text-slate-100 flex items-center gap-2">
-                      <Cloud className="w-4 h-4 text-sky-400" />
-                      Storage Usage
-                    </span>
-                    <span className="text-xs font-medium text-slate-400">
-                      {isLoadingCloudinary ? (
-                        <span className="inline-block w-24 h-4 bg-[#3A3B3C] animate-pulse rounded" />
-                      ) : (
-                        `${cloudinaryStorage.percent.toFixed(1)}% (${cloudinaryStorage.usageStr} / ${cloudinaryStorage.limitStr})`
-                      )}
-                    </span>
-                  </div>
-                  <div className="w-full h-2 bg-[#1C1C1D] rounded-full overflow-hidden border border-[#4E4F50]/60">
-                    {isLoadingCloudinary ? (
-                      <div className="h-full w-1/3 bg-[#3A3B3C] animate-pulse rounded-full" />
-                    ) : (
-                      <div className={`h-full rounded-full transition-all duration-500 ${cloudinaryStorage.percent > 80 ? 'bg-rose-500' : 'bg-sky-500'}`} style={{ width: `${Math.min(cloudinaryStorage.percent, 100)}%` }} />
-                    )}
-                  </div>
-                </div>
-              </SettingsRow>
-              <SettingsRow>
-                <div className="flex flex-col gap-2 py-1.5 w-full">
-                  <div className="flex justify-between items-center">
-                    <span className="font-semibold text-slate-100 flex items-center gap-2">
-                      <Activity className="w-4 h-4 text-emerald-400" />
-                      Monthly Bandwidth
-                    </span>
-                    <span className="text-xs font-medium text-slate-400">
-                      {isLoadingCloudinary ? (
-                        <span className="inline-block w-24 h-4 bg-[#3A3B3C] animate-pulse rounded" />
-                      ) : (
-                        `${cloudinaryBandwidth.percent.toFixed(1)}% (${cloudinaryBandwidth.usageStr} / ${cloudinaryBandwidth.limitStr})`
-                      )}
-                    </span>
-                  </div>
-                  <div className="w-full h-2 bg-[#1C1C1D] rounded-full overflow-hidden border border-[#4E4F50]/60">
-                    {isLoadingCloudinary ? (
-                      <div className="h-full w-1/4 bg-[#3A3B3C] animate-pulse rounded-full" />
-                    ) : (
-                      <div className={`h-full rounded-full transition-all duration-500 ${cloudinaryBandwidth.percent > 80 ? 'bg-rose-500' : 'bg-emerald-500'}`} style={{ width: `${Math.min(cloudinaryBandwidth.percent, 100)}%` }} />
-                    )}
-                  </div>
-                </div>
-              </SettingsRow>
-            </SettingsGroup>
-
-            <SettingsGroup label="Google Drive (Cold Storage Archive)">
-              <SettingsRow>
-                <div className="flex flex-col gap-2 py-1.5 w-full">
-                  <div className="flex justify-between items-center">
-                    <span className="font-semibold text-slate-100 flex items-center gap-2">
-                      <HardDrive className="w-4 h-4 text-yellow-400" />
-                      Drive Storage
-                    </span>
-                    <span className="text-xs font-medium text-slate-400">
-                      {isLoadingGDrive ? (
-                        <span className="inline-block w-28 h-4 bg-[#3A3B3C] animate-pulse rounded" />
-                      ) : isGoogleConnected ? (
-                        `${gdriveUsage.percent.toFixed(1)}% (${gdriveUsage.usageStr} / ${gdriveUsage.limitStr})`
-                      ) : (
-                        'Not Connected'
-                      )}
-                    </span>
-                  </div>
-                  {isLoadingGDrive ? (
-                    <div className="w-full h-2 bg-[#1C1C1D] rounded-full overflow-hidden border border-[#4E4F50]/60">
-                      <div className="h-full w-1/3 bg-[#3A3B3C] animate-pulse rounded-full" />
-                    </div>
-                  ) : isGoogleConnected ? (
-                    <div className="flex flex-col gap-2.5">
-                      <div className="w-full h-2 bg-[#1C1C1D] rounded-full overflow-hidden border border-[#4E4F50]/60">
-                        <div className="h-full bg-yellow-500 rounded-full transition-all duration-500" style={{ width: `${Math.min(gdriveUsage.percent, 100)}%` }} />
-                      </div>
-                      {isAdmin && (
-                        <div className="flex items-center justify-between pt-1">
-                          <span className="text-xs text-slate-400">
-                            Moves closed (&gt;30d) &amp; old LTC (&gt;120d) files to <code className="text-slate-300">CRM_Archive</code>
-                          </span>
-                          <button
-                            type="button"
-                            onClick={handleRunArchiveNow}
-                            disabled={isRunningArchive}
-                            className="px-3 py-1.5 rounded-lg bg-[#3A3B3C] border border-[#4E4F50] hover:border-[#C7F33C] text-xs font-semibold text-slate-200 hover:text-white transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                          >
-                            {isRunningArchive ? (
-                              <>
-                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#C7F33C]" />
-                                <span>Archiving...</span>
-                              </>
-                            ) : (
-                              <>
-                                <Archive className="w-3.5 h-3.5 text-[#C7F33C]" />
-                                <span>Archive Eligible Files Now</span>
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="text-xs text-amber-500 bg-amber-500/10 p-3 rounded-lg border border-amber-500/20">
-                      Please connect your Google Workspace account in the Integrations tab to view storage quota.
-                    </div>
-                  )}
-                </div>
-              </SettingsRow>
-            </SettingsGroup>
-
-            <SettingsGroup label="AI Usage & Budget">
-              <SettingsRow>
-                <div className="flex flex-col gap-2 py-1.5 w-full">
-                  <div className="flex justify-between items-center">
-                    <span className="font-semibold text-slate-100 flex items-center gap-2">
-                      <BrainCircuit className="w-4 h-4 text-[#C7F33C]" />
-                      Monthly Usage
-                    </span>
-                    <span className="text-xs font-medium text-slate-300 font-mono">
-                      {isLoadingAiStats ? (
-                        <span className="inline-block w-20 h-4 bg-[#3A3B3C] animate-pulse rounded" />
-                      ) : (
-                        `$${(aiStats?.monthlyCost || 0).toFixed(4)} / $${(aiStats?.budgetLimit || 1.0).toFixed(2)}`
-                      )}
-                    </span>
-                  </div>
-                  <div className="w-full h-2 bg-[#1C1C1D] rounded-full overflow-hidden border border-[#4E4F50]/60">
-                    {isLoadingAiStats ? (
-                      <div className="h-full w-1/4 bg-[#3A3B3C] animate-pulse rounded-full" />
-                    ) : (
-                      <div
-                        className={`h-full rounded-full transition-all duration-500 ${
-                          (aiStats ? (aiStats.monthlyCost / (aiStats.budgetLimit || 1)) * 100 : 0) > 80
-                            ? 'bg-rose-500'
-                            : 'bg-[#C7F33C]'
-                        }`}
-                        style={{
-                          width: `${Math.min(
-                            aiStats && aiStats.budgetLimit > 0
-                              ? (aiStats.monthlyCost / aiStats.budgetLimit) * 100
-                              : 0,
-                            100
-                          )}%`,
-                        }}
-                      />
-                    )}
-                  </div>
-                  <div className="flex justify-between items-center text-xs text-slate-400">
-                    <span>
-                      {aiStats?.totalTokens ? `${aiStats.totalTokens.toLocaleString()} tokens (${aiStats.totalCalls || 0} calls)` : 'No usage this month'}
-                    </span>
-                    <span>
-                      {(aiStats ? (aiStats.monthlyCost / (aiStats.budgetLimit || 1)) * 100 : 0).toFixed(1)}% used
-                    </span>
-                  </div>
-                </div>
-              </SettingsRow>
-
-              <SettingsRow>
-                <div className="flex items-center justify-between w-full py-1">
-                  <div className="flex flex-col">
-                    <span className="font-semibold text-slate-100">Monthly Budget Cap</span>
-                    <span className="text-xs text-slate-400">Auto-pause when limit is reached</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-mono text-slate-400">$</span>
-                    <input
-                      type="number"
-                      min="0.1"
-                      step="0.5"
-                      value={budgetLimitInput}
-                      onChange={e => setBudgetLimitInput(e.target.value)}
-                      onBlur={handleSaveBudgetLimit}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                      }}
-                      disabled={!isAdmin || isSavingBudget}
-                      className="w-16 text-right bg-transparent border-none outline-none focus:ring-0 p-0 text-[15px] font-mono text-slate-100 placeholder:text-slate-500 hover:bg-[#4E4F50]/40 focus:bg-[#4E4F50]/60 px-1.5 py-0.5 rounded transition-colors"
-                      placeholder="1.00"
-                    />
-                    <span className="text-xs text-slate-400 font-mono">USD</span>
-                  </div>
-                </div>
-              </SettingsRow>
-            </SettingsGroup>
-          </SettingsContent>
+          <SystemDashboardPanel
+            isAdmin={isAdmin}
+            isRunningArchive={isRunningArchive}
+            onRunArchiveNow={handleRunArchiveNow}
+          />
         )}
 
         {activeTab === 'integrations' && (
@@ -793,53 +462,45 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
         )}
 
         {activeTab === 'archiving' && (
-          <SettingsContent title="Archiving Policy (Cron Job)">
-            <SettingsGroup label="Automated Tasks">
+          <SettingsContent
+            title="Archiving Policy"
+            action={isAdmin && (
+              <button
+                type="button"
+                onClick={handleRunArchiveNow}
+                disabled={isRunningArchive}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#C7F33C] text-black hover:bg-[#b0d635] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isRunningArchive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Archive className="w-3.5 h-3.5" />}
+                <span>{isRunningArchive ? 'Archiving...' : 'Run Now'}</span>
+              </button>
+            )}
+          >
+            <SettingsGroup label="Rules">
               <SettingsRow>
-                <div className="flex flex-col gap-3 py-2 w-full">
-                  <div className="flex justify-between items-center">
-                    <div className="flex flex-col gap-1">
-                      <span className="font-semibold text-slate-100 flex items-center gap-2">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                        Daily Cleanup Worker
-                      </span>
-                      <span className="text-xs text-slate-400">Runs every midnight to archive files from WON/LOST deals.</span>
-                    </div>
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input type="checkbox" className="sr-only peer" defaultChecked />
-                      <div className="w-11 h-6 bg-[#3A3B3C] rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#C7F33C]"></div>
-                    </label>
+                <div className="flex items-center justify-between gap-4 w-full py-0.5">
+                  <div>
+                    <p className="font-semibold text-slate-100 text-[15px]">Auto-Archive</p>
+                    <p className="text-xs text-slate-400">Moves old files to Google Drive (CRM_Archive)</p>
                   </div>
-
-                  <div className="bg-[#1C1C1D] border border-[#3A3B3C] rounded-lg p-4 mt-2 flex flex-col gap-3">
-                    <p className="text-xs text-slate-300 leading-relaxed">
-                      <strong>Policy:</strong> Uploads compress raster images to lightweight <strong className="text-white">WebP</strong> on the browser before upload. Files on <strong className="text-white">WON / LOST / COMPLETED</strong> cards closed over <strong className="text-white">30 days</strong> ago (plus <strong className="text-white">LTC</strong> attachments older than <strong className="text-white">120 days</strong>) are moved into Google Drive (<code className="text-slate-200">CRM_Archive</code>), purged from Cloudinary, and streamed seamlessly inside CRM chat &amp; Shared Media.
-                    </p>
-                    {isAdmin && (
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={handleRunArchiveNow}
-                          disabled={isRunningArchive}
-                          className="px-3.5 py-2 rounded-lg bg-[#C7F33C] text-black hover:bg-[#b5dc35] text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                        >
-                          {isRunningArchive ? (
-                            <>
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              <span>Archiving Batch...</span>
-                            </>
-                          ) : (
-                            <>
-                              <Archive className="w-3.5 h-3.5" />
-                              <span>Run Archive Batch Now</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    )}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                    <span className="text-sm text-slate-200 font-medium">Daily · 00:00 BKK</span>
                   </div>
                 </div>
               </SettingsRow>
+              {[
+                ['Closed Deals (WON / LOST)', 'After 30 days'],
+                ['Long-Term Contacts (LTC)', 'After 120 days'],
+                ['Uploaded Images', 'Auto WebP'],
+              ].map(([label, value]) => (
+                <SettingsRow key={label}>
+                  <div className="flex items-center justify-between gap-4 w-full py-0.5">
+                    <span className="font-semibold text-slate-100 text-[15px]">{label}</span>
+                    <span className="text-sm text-slate-300">{value}</span>
+                  </div>
+                </SettingsRow>
+              ))}
             </SettingsGroup>
           </SettingsContent>
         )}

@@ -22,7 +22,7 @@ export class GoogleGeminiAdapter implements AIGatewayAdapter {
     }
     userParts.push({ text: request.prompt });
 
-    const supportsThinkingConfig = /^gemini-2\.5-/i.test(request.modelId);
+    const supportsThinkingConfig = /^gemini-(?:2\.5|3\.1)-/i.test(request.modelId);
     const generationConfig: Record<string, unknown> = {
       responseMimeType: 'application/json',
       responseSchema: request.schema,
@@ -86,13 +86,31 @@ export class GoogleGeminiAdapter implements AIGatewayAdapter {
       }
 
       const usageMetadata = data.usageMetadata || {};
-      
+      const inputTokens = usageMetadata.promptTokenCount || 0;
+      const thoughtsTokens = usageMetadata.thoughtsTokenCount || 0;
+      const cachedInputTokens = usageMetadata.cachedContentTokenCount || 0;
+      const outputTokens = (usageMetadata.candidatesTokenCount || 0) + thoughtsTokens;
+      const totalTokens = usageMetadata.totalTokenCount || (inputTokens + outputTokens);
+
+      try {
+        const { scheduleGeminiUsageRecord } = await import('../usage-meter');
+        scheduleGeminiUsageRecord({
+          feature: request.usageFeature ?? 'other',
+          model: request.modelId,
+          usageMetadata,
+        });
+      } catch {
+        // Non-blocking: unit tests or non-DB contexts skip metering safely
+      }
+
       return {
         data: parsedData,
         usage: {
-          inputTokens: usageMetadata.promptTokenCount || 0,
-          outputTokens: (usageMetadata.candidatesTokenCount || 0) + (usageMetadata.thoughtsTokenCount || 0),
-          totalTokens: usageMetadata.totalTokenCount || 0,
+          inputTokens,
+          outputTokens,
+          thoughtsTokens,
+          cachedInputTokens,
+          totalTokens,
         },
         rawResponse: data
       };

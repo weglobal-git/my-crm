@@ -56,12 +56,8 @@ const ACTIVITY_AUTO_GRADE_SCHEMA = {
       description:
         "BRIEF_9H = missed call / unanswered phone / vague claim without message text or outcome. OUTREACH_27H = real verbatim message sent to customer OR two-way contact where deal is waiting/blocked. PROGRESS_27H = concrete forward milestone, customer agreement/meeting, document/quote/sample/order completed.",
     },
-    reason: {
-      type: "string",
-      description: "Concise 1-sentence English explanation of the assigned grade.",
-    },
   },
-  required: ["grade", "reason"],
+  required: ["grade"],
 };
 
 const DUE_DATE_REASON_GRADE_SCHEMA = {
@@ -83,6 +79,10 @@ async function generateStructuredWithRetry<T>(
   try {
     return await run();
   } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (/AI_RESPONSE_BLOCKED_BY_SAFETY|Gemini API Error: 40[0134]/i.test(msg)) {
+      throw err;
+    }
     await new Promise((resolve) => setTimeout(resolve, 600));
     return await run().catch(() => {
       throw err;
@@ -190,16 +190,16 @@ New update to grade:
     const aiResult = await generateStructuredWithRetry(() =>
       adapter.generateStructured<{
         grade: Exclude<UpdateGrade, "NOTE_0H">;
-        reason: string;
       }>({
         providerKey: "GOOGLE_GEMINI",
-        modelId: "gemini-2.5-flash",
+        modelId: "gemini-3.1-flash-lite",
+        usageFeature: "ai_accelerator",
         secretKey: apiKey,
         systemInstruction,
         prompt,
         schema: ACTIVITY_AUTO_GRADE_SCHEMA,
         temperature: 0.1,
-        maxOutputTokens: 160,
+        maxOutputTokens: 32,
         timeoutMs: 12000,
       })
     );
@@ -304,13 +304,14 @@ export async function gradeDueDateReasonWithAi(params: {
         classification: "STALLING_ONLY" | "OUTREACH_ONLY" | "PROGRESS_VERIFIED";
       }>({
         providerKey: "GOOGLE_GEMINI",
-        modelId: "gemini-2.5-flash",
+        modelId: "gemini-3.1-flash-lite",
+        usageFeature: "ai_accelerator",
         secretKey: apiKey,
         systemInstruction,
         prompt: `Card: ${deal.topic}\nDue Date Reason: "${cleanReason.slice(0, 800)}"`,
         schema: DUE_DATE_REASON_GRADE_SCHEMA,
         temperature: 0.1,
-        maxOutputTokens: 80,
+        maxOutputTokens: 32,
         timeoutMs: 12000,
       })
     );

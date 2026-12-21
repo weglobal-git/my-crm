@@ -13,7 +13,12 @@ export const MY_GMAIL_ACCOUNT_SWR_KEY = ["my-gmail-account"] as const;
 async function fetchMyGmailAccount(): Promise<MyGmailAccountStatusDTO> {
   const res = await fetch("/api/user/gmail", { cache: "no-store" });
   if (!res.ok) {
-    throw new Error("Could not check your Gmail connection");
+    const json = (await res.json().catch(() => ({}))) as { error?: string };
+    const rawMsg = json.error || "";
+    if (rawMsg.includes("Unknown field") || rawMsg.includes("userGmailAccount")) {
+      throw new Error("Database schema updated — restart npm run dev and refresh.");
+    }
+    throw new Error(rawMsg || "Could not check your Gmail connection");
   }
   return (await res.json()) as MyGmailAccountStatusDTO;
 }
@@ -26,7 +31,7 @@ export function useMyGmailAccount() {
   const { mutate: globalMutate } = useSWRConfig();
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const { data, isLoading, isValidating, mutate } = useSWR<MyGmailAccountStatusDTO>(
+  const { data, error, isLoading, isValidating, mutate } = useSWR<MyGmailAccountStatusDTO>(
     MY_GMAIL_ACCOUNT_SWR_KEY,
     fetchMyGmailAccount,
     {
@@ -103,6 +108,7 @@ export function useMyGmailAccount() {
 
   return {
     status: data ?? null,
+    error: error instanceof Error ? error.message : null,
     isLoading,
     isValidating,
     isCompanyMember: Boolean(data?.isCompanyMember),

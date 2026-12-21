@@ -249,7 +249,8 @@ export async function recordExportReplyEditDiff(params: {
       reason: string;
     }>({
       providerKey: "GOOGLE_GEMINI",
-      modelId: "gemini-2.5-flash",
+      modelId: "gemini-3.1-flash-lite",
+      usageFeature: "radar_inbound_triage",
       secretKey: geminiKey.trim(),
       prompt,
       schema,

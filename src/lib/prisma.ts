@@ -21,7 +21,7 @@ const prismaClientSingleton = () => {
   })
 }
 
-const SCHEMA_VERSION = 'v18_export_inbound_inbox_backfill_20261212';
+const SCHEMA_VERSION = 'v19_hybrid_team_gmail_signature_20261221';
 
 declare global {
   var prismaGlobal: undefined | ReturnType<typeof prismaClientSingleton>;

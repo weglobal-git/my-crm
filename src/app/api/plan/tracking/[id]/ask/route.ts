@@ -423,6 +423,7 @@ export async function POST(
       aiRes = await adapter.generateStructured<RawGeminiAskOutput>({
         providerKey: "GOOGLE_GEMINI",
         modelId: "gemini-2.5-flash",
+        usageFeature: "radar_ai_mode",
         secretKey: geminiKey.trim(),
         systemInstruction,
         prompt,
@@ -434,7 +435,8 @@ export async function POST(
     } catch {
       aiRes = await adapter.generateStructured<RawGeminiAskOutput>({
         providerKey: "GOOGLE_GEMINI",
-        modelId: "gemini-2.5-flash-lite",
+        modelId: "gemini-3.1-flash-lite",
+        usageFeature: "radar_ai_mode",
         secretKey: geminiKey.trim(),
         systemInstruction,
         prompt,

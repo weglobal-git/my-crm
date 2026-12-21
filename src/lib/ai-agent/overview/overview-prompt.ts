@@ -125,9 +125,16 @@ export function buildOverviewPromptInputs(args: {
 }): { systemInstruction: string; prompt: string } {
   const { scope, dealTopic, scopedCtx, productBrainPromptBlock, playbookText } = args;
 
-  const formattedContext = formatDealContextForPrompt(scopedCtx, {
-    activityInlineLimit: 900,
-    externalInlineLimit: 900,
+  const compactScopedCtx: DealIntelligenceContext = {
+    ...scopedCtx,
+    activities: scopedCtx.activities.slice(0, 10),
+    externalMessages: scopedCtx.externalMessages.slice(0, 14),
+  };
+  const formattedContext = formatDealContextForPrompt(compactScopedCtx, {
+    activityInlineLimit: 450,
+    externalInlineLimit: 500,
+    gmailSnippetLimit: 400,
+    suppressToolCallHints: true,
   });
 
   const scopeDirective =
