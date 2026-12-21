@@ -4,6 +4,7 @@ import {
   decryptGmailRefreshToken,
   deserializeStoredGmailConfig,
   encryptGmailRefreshToken,
+  inspectStoredGmailConfig,
   serializeEncryptedGmailConfig,
 } from "./gmail-token-codec";
 
@@ -132,6 +133,12 @@ test("gmail-token-codec: rejects tampered ciphertext cleanly", () => {
         ),
         null
       );
+      const inspected = inspectStoredGmailConfig(
+        JSON.stringify({ refreshTokenEnc: tampered, emailAddress: "export@carebeau-enjoy.com" })
+      );
+      assert.equal(inspected.status, "KEY_MISMATCH");
+      assert.equal(inspected.emailAddress, "export@carebeau-enjoy.com");
+      assert.equal(inspected.encryptionPrefix, "genc1");
     }
   );
 });

@@ -13,6 +13,13 @@ import {
   X,
 } from "lucide-react";
 import { SlideOverPanel } from "@/components/ui/overlays";
+import type { AiHighlightAnnotation } from "@/lib/ai-agent/types";
+import { buildHighlightTurnDisplayText } from "@/lib/ai-agent/highlight-annotations";
+import {
+  readAiModeSessionTurns,
+  writeAiModeSessionTurns,
+} from "@/lib/ai-agent/ai-mode-session-store";
+import type { GmailOutgoingAttachment } from "@/lib/gmail/gmail-mime-core";
 import {
   doesCardNeedEmailReply,
   fetchGmailHistoryClient,
@@ -130,13 +137,22 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
   const [isPromoteDrawerOpen, setIsPromoteDrawerOpen] = useState(false);
   const [isPromoting, setIsPromoting] = useState(false);
 
-  // Shared slide-in AI Mode state (mirrors /pipeline EditDealPanel)
+  const entityId = card?.id ?? null;
+
+  // Shared slide-in AI Mode state — isolated per channel & persisted in temporary session store (0 DB bloat)
   const [isAdvisorOpen, setIsAdvisorOpen] = useState(false);
   const [hasOpenedAdvisor, setHasOpenedAdvisor] = useState(false);
-  const [advisorTurns, setAdvisorTurns] = useState<TrackingAdvisorTurn[]>([]);
+  const [advisorTurnsByScope, setAdvisorTurnsByScope] = useState<
+    Record<"activity" | "gmail", TrackingAdvisorTurn[]>
+  >(() => {
+    const saved = readAiModeSessionTurns<TrackingAdvisorTurn>("radar", entityId);
+    return { activity: saved.activity ?? [], gmail: saved.gmail ?? [] };
+  });
   const [advisorLaunchRequest, setAdvisorLaunchRequest] =
     useState<TrackingAdvisorLaunchRequest | null>(null);
-  const [activeOverview, setActiveOverview] = useState<TrackingAiOverviewDto | null>(null);
+  const [overviewByScope, setOverviewByScope] = useState<
+    Record<"activity" | "gmail", TrackingAiOverviewDto | null>
+  >({ activity: null, gmail: null });
   const [pendingComposerDraft, setPendingComposerDraft] = useState<{
     id: number;
     to?: string;
@@ -145,16 +161,45 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
   } | null>(null);
   const advisorLaunchSeqRef = useRef(0);
 
-  const entityId = card?.id ?? null;
   const [prevEntityId, setPrevEntityId] = useState<string | null>(entityId);
   if (entityId !== prevEntityId) {
     setPrevEntityId(entityId);
     setIsAdvisorOpen(false);
-    setAdvisorTurns([]);
+    const saved = readAiModeSessionTurns<TrackingAdvisorTurn>("radar", entityId);
+    setAdvisorTurnsByScope({ activity: saved.activity ?? [], gmail: saved.gmail ?? [] });
     setAdvisorLaunchRequest(null);
-    setActiveOverview(null);
+    setOverviewByScope({ activity: null, gmail: null });
     setPendingComposerDraft(null);
   }
+  const activeAdvisorScope: "activity" | "gmail" =
+    activeTab === "gmail" ? "gmail" : "activity";
+  const setAdvisorTurnsForScope = useCallback(
+    (
+      targetScope: "activity" | "gmail",
+      updater: React.SetStateAction<TrackingAdvisorTurn[]>
+    ) => {
+      setAdvisorTurnsByScope((prev) => {
+        const current = prev[targetScope] ?? [];
+        const next = typeof updater === "function" ? updater(current) : updater;
+        const nextMap = { ...prev, [targetScope]: next };
+        writeAiModeSessionTurns("radar", entityId, nextMap);
+        return nextMap;
+      });
+    },
+    [entityId]
+  );
+  const handleActivityOverviewLoaded = useCallback(
+    (ov: TrackingAiOverviewDto | null) => {
+      setOverviewByScope((prev) => (prev.activity === ov ? prev : { ...prev, activity: ov }));
+    },
+    []
+  );
+  const handleGmailOverviewLoaded = useCallback(
+    (ov: TrackingAiOverviewDto | null) => {
+      setOverviewByScope((prev) => (prev.gmail === ov ? prev : { ...prev, gmail: ov }));
+    },
+    []
+  );
 
   if (card && card !== cachedCard) {
     setCachedCard(card);
@@ -174,6 +219,19 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
     setIsAdvisorOpen(true);
     setAdvisorLaunchRequest({ ...req, id: advisorLaunchSeqRef.current });
   }, []);
+
+  const handleWorkspaceHighlightAsk = useCallback(
+    (annotation: AiHighlightAnnotation) => {
+      handleOpenAdvisor({
+        mode: "ask",
+        scope: activeAdvisorScope,
+        prompt: annotation.comment || "",
+        displayLabel: buildHighlightTurnDisplayText([annotation], annotation.comment),
+        annotations: [annotation],
+      });
+    },
+    [activeAdvisorScope, handleOpenAdvisor]
+  );
 
   const handleSelectOverviewSource = useCallback((src: AiOverviewShellSourceKind) => {
     if (src === "EMAIL") setActiveTab("gmail");
@@ -249,8 +307,12 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
   const handleSendGmailPitch = async (payload: {
     to: string;
     cc?: string | null;
+    bcc?: string | null;
     subject: string;
     body: string;
+    signatureHtml?: string | null;
+    signatureText?: string | null;
+    attachments?: GmailOutgoingAttachment[] | null;
     followUpDays: number;
     threadId?: string | null;
     inReplyTo?: string | null;
@@ -299,6 +361,9 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
         layer="drawer"
         hideHeader
         noBodyPadding
+        leftCompanionOpen={isAdvisorOpen}
+        leftCompanionHostId="tracking-panel-ai-companion-host"
+        onWorkspaceHighlightAsk={handleWorkspaceHighlightAsk}
         closeOnEscape={!isActionsOpen && !isPromoteDrawerOpen && !isAdvisorOpen}
         ariaLabel={displayCard?.companyName || "Tracking Entity"}
       >
@@ -409,9 +474,9 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
                     </div>
                   </div>
 
-                  {/* Sub Bar per Active Tab */}
-                  {activeTab === "activity" &&
-                    (isSearchingActivity ? (
+                  {/* Sub Bar per Active Tab — mirrors /pipeline (Activity | Gmail | System) */}
+                  {(activeTab === "activity" || activeTab === "gmail") &&
+                    (activeTab === "activity" && isSearchingActivity ? (
                       <div className="flex items-center gap-2 px-4 py-2 border-b border-[#1C1C1D] bg-[#252728] shrink-0 min-h-[44px]">
                         <div className="relative flex-1 flex items-center">
                           <Search className="absolute left-3 w-4 h-4 text-[#C7F33C]" />
@@ -455,40 +520,69 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
                     ) : (
                       <div className="flex items-center justify-between px-4 py-2 border-b border-[#1C1C1D] bg-[#252728] shrink-0 min-h-[44px]">
                         <div
-                          className="flex items-center gap-1 bg-[#1C1C1D] p-0.5 rounded-lg"
+                          className="flex items-center gap-1 bg-[#1C1C1D] p-1 rounded-lg"
                           role="tablist"
                         >
                           {(
                             [
                               { id: "activity", label: "Activity" },
+                              { id: "gmail", label: "Gmail" },
                               { id: "system", label: "System" },
                             ] as const
-                          ).map((st) => (
-                            <button
-                              key={st.id}
-                              type="button"
-                              role="tab"
-                              aria-selected={activitySubTab === st.id}
-                              onClick={() => setActivitySubTab(st.id)}
-                              className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                                activitySubTab === st.id
-                                  ? "bg-[#3A3B3C] text-[#C7F33C]"
-                                  : "text-slate-400 hover:text-slate-200"
-                              }`}
-                            >
-                              {st.label}
-                            </button>
-                          ))}
+                          ).map((st) => {
+                            const isSelected =
+                              st.id === "gmail"
+                                ? activeTab === "gmail"
+                                : activeTab === "activity" && activitySubTab === st.id;
+                            return (
+                              <button
+                                key={st.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={isSelected}
+                                onMouseEnter={
+                                  st.id === "gmail" ? () => preloadTab("gmail") : undefined
+                                }
+                                onFocus={
+                                  st.id === "gmail" ? () => preloadTab("gmail") : undefined
+                                }
+                                onClick={() => {
+                                  if (st.id === "gmail") {
+                                    setIsSearchingActivity(false);
+                                    setActiveTab("gmail");
+                                  } else {
+                                    setActiveTab("activity");
+                                    setActivitySubTab(st.id);
+                                  }
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? "bg-[#3A3B3C] text-[#C7F33C]"
+                                    : "text-slate-400 hover:text-slate-200"
+                                }`}
+                              >
+                                <span>{st.label}</span>
+                                {st.id === "gmail" && cardNeedsEmailReply && (
+                                  <span
+                                    className="inline-flex items-center justify-center w-2 h-2 rounded-full bg-[#C7F33C]"
+                                    aria-label="Unread email reply"
+                                  />
+                                )}
+                              </button>
+                            );
+                          })}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setIsSearchingActivity(true)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C] transition-colors cursor-pointer"
-                          title="Search updates"
-                          aria-label="Search updates"
-                        >
-                          <Search className="w-4 h-4" />
-                        </button>
+                        {activeTab === "activity" && (
+                          <button
+                            type="button"
+                            onClick={() => setIsSearchingActivity(true)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C] transition-colors cursor-pointer"
+                            title="Search updates"
+                            aria-label="Search updates"
+                          >
+                            <Search className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
                     ))}
 
@@ -519,10 +613,10 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
                       searchQuery={activitySearchQuery}
                       activities={activities}
                       isLoadingActivities={isLoadingActivities}
-                      advisorTurnCount={advisorTurns.length}
+                      advisorTurnCount={advisorTurnsByScope.activity.length}
                       onOpenAdvisor={handleOpenAdvisor}
                       onSelectSource={handleSelectOverviewSource}
-                      onOverviewLoaded={setActiveOverview}
+                      onOverviewLoaded={handleActivityOverviewLoaded}
                       onChangeGoal={(nextGoal) =>
                         onUpdateCard(card.id, { trackingGoal: nextGoal })
                       }
@@ -535,11 +629,11 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
                       card={card}
                       importerDetail={importerDetail}
                       gmailStatus={gmailStatus}
-                      advisorTurnCount={advisorTurns.length}
+                      advisorTurnCount={advisorTurnsByScope.gmail.length}
                       pendingComposerDraft={pendingComposerDraft}
                       onConsumeComposerDraft={() => setPendingComposerDraft(null)}
                       onOpenAdvisor={handleOpenAdvisor}
-                      onOverviewLoaded={setActiveOverview}
+                      onOverviewLoaded={handleGmailOverviewLoaded}
                       onChangeGoal={(nextGoal) =>
                         onUpdateCard(card.id, { trackingGoal: nextGoal })
                       }
@@ -578,11 +672,12 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
           onClose={() => setIsAdvisorOpen(false)}
           entityId={card.id}
           companyName={card.companyName}
+          scope={activeAdvisorScope}
           connectedEmail={gmailStatus.emailAddress}
           fallbackRecipient={card.email}
-          overview={activeOverview}
-          turns={advisorTurns}
-          setTurns={setAdvisorTurns}
+          overview={overviewByScope[activeAdvisorScope]}
+          turns={advisorTurnsByScope[activeAdvisorScope]}
+          setTurnsForScope={setAdvisorTurnsForScope}
           launchRequest={advisorLaunchRequest}
           onLaunchHandled={() => setAdvisorLaunchRequest(null)}
           onSendGmailPitch={handleSendGmailPitch}

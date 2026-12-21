@@ -6,6 +6,7 @@ import {
   AiQueueChannelDraftBox,
   type ActiveChannelDraftState,
 } from "@/components/pipeline/ai-queue/AiQueueChannelDraftBox";
+import type { UnifiedGmailComposeExtras } from "@/components/ui/gmail/UnifiedGmailComposer";
 import { AiQueueDueDateForm } from "@/components/pipeline/ai-queue/AiQueueDueDateForm";
 import { AiQueueInlinePlanCard } from "@/components/pipeline/ai-queue/AiQueueInlinePlanCard";
 import { useDialog } from "@/providers/DialogProvider";
@@ -217,7 +218,10 @@ export function AiQueueDecisionPanel({
     }
   };
 
-  const handleExecuteChannelReply = async (saveAsGmailDraft: boolean) => {
+  const handleExecuteChannelReply = async (
+    saveAsGmailDraft: boolean,
+    extras?: UnifiedGmailComposeExtras
+  ) => {
     if (isSubmitting || !selectedOption || !draftState) return;
     const cleanBody = draftState.draftText.trim();
     if (!cleanBody) {
@@ -234,9 +238,13 @@ export function AiQueueDecisionPanel({
         originalDraftText: draftState.originalDraftText || cleanBody,
         channel: isGmail ? "EMAIL" : "WHATSAPP_COEX",
         emailTo: isGmail ? draftState.emailTo.trim() : null,
+        emailBcc: isGmail ? extras?.bcc || null : null,
         emailSubject: isGmail ? draftState.emailSubject.trim() : null,
         emailThreadId: isGmail ? draftState.emailThreadId : null,
         emailMailboxSlot: isGmail ? draftState.emailMailboxSlot : null,
+        signatureHtml: isGmail ? extras?.signatureHtml ?? null : null,
+        signatureText: isGmail ? extras?.signatureText ?? null : null,
+        attachments: isGmail ? extras?.attachments ?? null : null,
         saveAsGmailDraft: isGmail ? saveAsGmailDraft : false,
       });
       if (!res.success) {

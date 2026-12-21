@@ -14,7 +14,11 @@ import {
   B2B_HUMANIZER_PROMPT_RULES,
   humanizeOutreachText,
 } from "@/lib/plan/core/pitch-humanizer";
-import { ensureFullCompanySignature } from "@/lib/plan/core/gmail-helpers";
+import {
+  ensureFullCompanySignature,
+  formatEmailDraftParagraphs,
+} from "@/lib/plan/core/gmail-helpers";
+import { formatBangkokDateAnchor } from "@/lib/plan/core/tracking-ai-overview";
 import type {
   AiReplySuggestionDto,
   GmailHistoryMessageDto,
@@ -31,6 +35,9 @@ export async function POST(request: NextRequest) {
       entityId?: string;
       messages?: GmailHistoryMessageDto[];
       userGuidance?: string;
+      mode?: "reply" | "replyAll" | "forward" | "new";
+      currentDraft?: string;
+      refineMode?: "shorter" | "polite" | "regenerate";
     };
 
     const entityId = typeof body.entityId === "string" ? body.entityId.trim() : "";
@@ -155,9 +162,29 @@ export async function POST(request: NextRequest) {
         : "No Gmail conversation yet. Draft a polite initial outreach or follow-up.";
 
     const userGuidance = typeof body.userGuidance === "string" ? body.userGuidance.trim() : "";
+    const currentDraft = typeof body.currentDraft === "string" ? body.currentDraft.trim() : "";
+    const refineNote =
+      body.refineMode === "shorter"
+        ? "Rewrite the current draft to be noticeably shorter and crisper (3-5 lines) while keeping all facts intact."
+        : body.refineMode === "polite"
+          ? "Rewrite the current draft to sound warmer and more executive B2B polite without stiff AI phrasing."
+          : body.refineMode === "regenerate"
+            ? "Write a fresh alternative version keeping the same factual intent."
+            : "";
+    const modeNote =
+      body.mode === "forward"
+        ? "COMPOSE MODE: FORWARD — Write a concise cover note introducing the forwarded email below (do NOT duplicate the forwarded email text)."
+        : body.mode === "replyAll"
+          ? "COMPOSE MODE: REPLY ALL — Address the primary recipient while keeping Cc colleagues in mind."
+          : body.mode === "new"
+            ? "COMPOSE MODE: NEW EMAIL"
+            : "COMPOSE MODE: REPLY / FOLLOW-UP IN THREAD";
+    const { todayThaiDisplay } = formatBangkokDateAnchor();
 
     const prompt = [
       `You are an expert B2B Export Sales Coach advising ${senderName} (Overseas Sales Manager at SB Interlab Co., Ltd., Thailand — direct manufacturer of Carebeau skincare/hair care, 40+ years, 300+ SKUs, 40+ countries, ASEAN ATIGA Form D, ISO 22716 GMP, CICOT Halal).`,
+      `CURRENT DATE (Asia/Bangkok): ${todayThaiDisplay}`,
+      modeNote,
       ``,
       `COMPANY CONTEXT:`,
       `- Company: ${entity.canonicalName} (call them "${shortCompany}" in prose) | Market: ${cfg.name} (${entity.countryCode})`,
@@ -175,6 +202,8 @@ export async function POST(request: NextRequest) {
       ``,
       `GMAIL CONVERSATION HISTORY (chronological, oldest to newest):`,
       threadTranscript,
+      ...(currentDraft ? ["", `CURRENT DRAFT IN COMPOSER:\n${currentDraft.slice(0, 2000)}`] : []),
+      ...(refineNote ? ["", `REFINE INSTRUCTION: ${refineNote}`] : []),
       ...(userGuidance ? ["", `USER SPECIAL INSTRUCTION FOR THIS REPLY: ${userGuidance}`] : []),
       ...(learningBlock ? ["", learningBlock] : []),
       ``,
@@ -230,10 +259,12 @@ export async function POST(request: NextRequest) {
       timeoutMs: 25_000,
     });
 
-    const cleanBodyEn = humanizeOutreachText(aiRes.data.replyBodyEn);
+    const cleanBodyEn = formatEmailDraftParagraphs(
+      humanizeOutreachText(aiRes.data.replyBodyEn)
+    );
     const finalBodyEn = ensureFullCompanySignature(cleanBodyEn, signatureEn, "EN");
 
-    const cleanBodyTh = (aiRes.data.replyBodyTh || "").trim();
+    const cleanBodyTh = formatEmailDraftParagraphs((aiRes.data.replyBodyTh || "").trim());
     const finalBodyTh = ensureFullCompanySignature(cleanBodyTh, signatureTh, "TH");
 
     const suggestion: AiReplySuggestionDto = {

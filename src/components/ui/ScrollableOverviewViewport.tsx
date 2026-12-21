@@ -2,6 +2,15 @@
 
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown } from "lucide-react";
+import { useSlideOverCompanion } from "./SlideOverPanel";
+import {
+  AiHighlightAnnotationLayer,
+  type AiHighlightLayerHandle,
+} from "./AiHighlightAnnotationLayer";
+import type { AiHighlightAnnotation } from "@/lib/ai-agent/types";
+
+const EMPTY_WORKSPACE_ANNOTATIONS: AiHighlightAnnotation[] = [];
+const NOOP_CHANGE_ANNOTATIONS = () => {};
 
 export interface ScrollableOverviewViewportProps {
   /**
@@ -56,6 +65,18 @@ export function ScrollableOverviewViewport({
   const prevContentLenRef = useRef(contentLength);
 
   const [showWarpBottom, setShowWarpBottom] = useState(false);
+  const workspaceHighlightRef = useRef<AiHighlightLayerHandle | null>(null);
+  const { hasLeftCompanion, leftCompanionOpen, onWorkspaceHighlightAsk } =
+    useSlideOverCompanion();
+  const isOverviewDockedLeft = hasLeftCompanion && leftCompanionOpen;
+  const [hasReturnedFromLeft, setHasReturnedFromLeft] = useState(false);
+  const [prevDockedLeft, setPrevDockedLeft] = useState(isOverviewDockedLeft);
+  if (isOverviewDockedLeft !== prevDockedLeft) {
+    setPrevDockedLeft(isOverviewDockedLeft);
+    if (!isOverviewDockedLeft) {
+      setHasReturnedFromLeft(true);
+    }
+  }
 
   const [prevResetKey, setPrevResetKey] = useState(resetKey);
   if (resetKey !== prevResetKey) {
@@ -157,21 +178,52 @@ export function ScrollableOverviewViewport({
 
   return (
     <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
-      {/* Dedicated Top Flex Slot for AI Overview (uniform px-3 py-2 across ALL tabs, ZERO overlap!) */}
+      {/* Dedicated Top Flex Slot for AI Overview — smoothly tucks into divider when Left AI Mode opens */}
       {topOverview && (
-        <div className="shrink-0 w-full p-1 bg-[#252728]">
-          {topOverview}
+        <div
+          data-ai-overview-right-slot="true"
+          aria-hidden={isOverviewDockedLeft || undefined}
+          className={`shrink-0 w-full bg-[#252728] grid lg:transition-[grid-template-rows,opacity,transform,padding] lg:duration-[300ms] lg:ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            isOverviewDockedLeft
+              ? "p-1 lg:grid-rows-[0fr] lg:opacity-0 lg:-translate-x-5 lg:p-0 lg:pointer-events-none"
+              : "p-1 lg:grid-rows-[1fr] lg:opacity-100 lg:translate-x-0"
+          }`}
+        >
+          <div
+            className={`min-h-0 overflow-hidden ${
+              !isOverviewDockedLeft && hasReturnedFromLeft ? "crm-ai-launcher-return" : ""
+            }`}
+          >
+            {topOverview}
+          </div>
         </div>
       )}
 
-      {/* 100% Unobstructed Scrollable Chat / Activity Area */}
+      {/* 100% Unobstructed Scrollable Chat / Activity Area (with Highlight-to-Ask support) */}
       <div
         ref={scrollRef}
-        onScroll={recomputeScrollFlags}
+        onScroll={() => {
+          recomputeScrollFlags();
+          workspaceHighlightRef.current?.dismissFloating();
+        }}
         className={scrollClassName}
       >
-        <div ref={contentInnerRef} className={contentClassName}>
-          {children}
+        <div ref={contentInnerRef} className={onWorkspaceHighlightAsk ? "min-w-0" : contentClassName}>
+          {onWorkspaceHighlightAsk ? (
+            <AiHighlightAnnotationLayer
+              ref={workspaceHighlightRef}
+              surface="workspace"
+              highlightKey="crm-ai-workspace-pin"
+              annotations={EMPTY_WORKSPACE_ANNOTATIONS}
+              onChangeAnnotations={NOOP_CHANGE_ANNOTATIONS}
+              onQuickAsk={onWorkspaceHighlightAsk}
+              className={contentClassName}
+            >
+              {children}
+            </AiHighlightAnnotationLayer>
+          ) : (
+            children
+          )}
         </div>
       </div>
 

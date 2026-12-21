@@ -29,7 +29,21 @@ import type {
   AiAdvisorAskResponse,
   AiAdvisorChatMessage,
   AiAdvisorDraftAction,
+  AiHighlightAnnotation,
+  AiOverviewScope,
 } from '../types';
+import {
+  buildHighlightAnnotationsPromptBlock,
+  sanitizeHighlightAnnotations,
+} from '../highlight-annotations';
+import {
+  formatDealMediaIndexForPrompt,
+  replyTextMentionsImageFilename,
+  resolveVerifiedResponseMedia,
+  shouldExposeMediaIndexForQuestion,
+  type DealMediaCatalogEntry,
+} from '../deal-media-core';
+import { loadVerifiedDealMediaCatalog } from './advisor-media-loader';
 import { loadPlaybookAndFewShot, loadSharedProductBrain } from './product-brain-loader';
 import { parseCachedSnapshot, sanitizeSources } from './snapshot-codec';
 import {
@@ -53,6 +67,8 @@ interface AdvisorAskLlmResponse {
   replyText: string;
   sources?: string[];
   clarifyingQuestions?: string[];
+  followUpSuggestions?: string[];
+  attachedMediaIds?: string[];
   suggestedNextCommand?: 'reply' | 'activity' | 'todo' | 'due' | null;
   draftAction?: {
     actionType: AiAdvisorActionType;
@@ -100,13 +116,71 @@ const ADVISOR_STATIC_SYSTEM_INSTRUCTION = `คุณคือ "SB Interlab AI Se
      * **คำแปลไทยตรงตัว (\`draftTextTh\` / \`emailSubjectTh\`):** ทุกครั้งที่ \`draftText\` เป็นภาษาอังกฤษหรือภาษาต่างประเทศ **ต้องใส่คำแปลภาษาไทยแบบตรงตัว 100% ลงใน \`draftTextTh\`** โดยเว้นบรรทัดและแบ่งย่อหน้าให้ตรงกับ \`draftText\` ทุกย่อหน้า (ใช้การขึ้นบรรทัดจริง ห้ามพิมพ์ \`\\n\`) และแปลหัวข้อเมลใส่ \`emailSubjectTh\` เมื่อเป็น Gmail — ห้ามใส่คำเกริ่นอย่าง "ระบบได้ร่างข้อความให้แล้ว" เด็ดขาด (ถ้า \`draftText\` เป็นภาษาไทยอยู่แล้วไม่ต้องใส่)
    - เมื่อตรวจสอบข้อมูลครบถ้วนแล้ว ให้เรียกเครื่องมือ \`submit_advisor_response\` เป็นขั้นตอนสุดท้ายเสมอ`;
 
+function buildChannelScopeIsolationDirective(
+  scope: AiOverviewScope | undefined
+): string | null {
+  switch (scope) {
+    case 'activity':
+      return '=== ขอบเขตช่องทางที่ใช้งานอยู่: ACTIVITY & QUOTATION ===\n- ผู้ใช้กำลังถามอยู่ในแท็บ Activity ของการ์ดนี้ ให้สรุป วิเคราะห์ และตอบโดยยึดข้อมูลจาก Activity Logs และ Quotations ของดีลนี้เป็นหลักเท่านั้น\n- ห้ามนำข้อความจาก Gmail / WhatsApp / LINE มาปนในคำตอบ เว้นแต่ผู้ใช้ระบุชื่อช่องทางนั้นโดยตรง';
+    case 'gmail':
+      return '=== ขอบเขตช่องทางที่ใช้งานอยู่: GMAIL ===\n- ผู้ใช้กำลังถามอยู่ในแท็บ Gmail ของลูกค้ารายนี้ ให้สรุป วิเคราะห์ และตอบจากประวัติอีเมล (Gmail) เท่านั้น\n- หากยังไม่มีประวัติอีเมลหรือไม่มีข้อมูลในอีเมล ให้บอกตรงๆ ว่ายังไม่มีอีเมลที่เกี่ยวข้อง ห้ามเอาข้อมูลจาก Activity / WhatsApp / LINE มาตอบแทนเด็ดขาด';
+    case 'whatsapp':
+      return '=== ขอบเขตช่องทางที่ใช้งานอยู่: WHATSAPP ===\n- ผู้ใช้กำลังถามอยู่ในแท็บ WhatsApp ของลูกค้ารายนี้ ให้สรุป วิเคราะห์ และตอบจากประวัติแชท WhatsApp เท่านั้น\n- หากยังไม่มีข้อความใน WhatsApp ให้บอกตรงๆ ว่ายังไม่มีประวัติแชท WhatsApp กับลูกค้ารายนี้ ห้ามเอาข้อมูลจาก Activity / Gmail / LINE มาตอบแทนเด็ดขาด';
+    case 'line':
+      return '=== ขอบเขตช่องทางที่ใช้งานอยู่: LINE ===\n- ผู้ใช้กำลังถามอยู่ในแท็บ LINE ของลูกค้ารายนี้ ให้สรุป วิเคราะห์ และตอบจากประวัติแชทกลุ่ม LINE เท่านั้น\n- หากยังไม่มีข้อความใน LINE หรือไม่มีข้อมูลเรื่องที่ถามใน LINE ให้บอกตรงๆ ห้ามเอาข้อมูลจาก Activity / Gmail / WhatsApp มาตอบแทนเด็ดขาด';
+    default:
+      return null;
+  }
+}
+
+function selectScopedToolDeclarations(
+  scope: AiOverviewScope | undefined,
+  questionText: string
+) {
+  if (!scope || scope === 'all') return ADVISOR_TOOL_DECLARATIONS;
+  const mentionsGmail = /gmail|email|e-mail|mail|อีเมล|เมล/i.test(questionText);
+  const mentionsChat = /line|whatsapp|ไลน์|วอทส์แอพ|แชท/i.test(questionText);
+  const mentionsActivity = /activity|quotation|quote|ใบเสนอราคา|โพสต์|การ์ด|ต้นทุน/i.test(
+    questionText
+  );
+
+  const allowed = new Set<string>([
+    ADVISOR_TERMINAL_TOOL_NAME,
+    'search_product_catalog',
+    'get_account_purchase_history',
+  ]);
+  if (scope === 'activity') {
+    allowed.add('get_activity_details');
+    allowed.add('get_quotation_details');
+    if (mentionsGmail) allowed.add('search_account_gmail');
+    if (mentionsChat) allowed.add('search_deal_messages');
+  } else if (scope === 'gmail') {
+    allowed.add('search_account_gmail');
+    if (mentionsActivity) {
+      allowed.add('get_activity_details');
+      allowed.add('get_quotation_details');
+    }
+    if (mentionsChat) allowed.add('search_deal_messages');
+  } else if (scope === 'whatsapp' || scope === 'line') {
+    allowed.add('search_deal_messages');
+    if (mentionsActivity) {
+      allowed.add('get_activity_details');
+      allowed.add('get_quotation_details');
+    }
+    if (mentionsGmail) allowed.add('search_account_gmail');
+  }
+  return ADVISOR_TOOL_DECLARATIONS.filter((t) => allowed.has(t.name));
+}
+
 export async function askDealAiAdvisorForActor(
   _actor: PipelineActor,
   input: {
     dealId: string;
+    scope?: AiOverviewScope;
     question: string;
     history?: AiAdvisorChatMessage[];
     requestedActionType?: AiAdvisorActionType;
+    annotations?: AiHighlightAnnotation[];
   }
 ): Promise<{ success: boolean; data?: AiAdvisorAskResponse; error?: string }> {
   const apiKey =
@@ -118,13 +192,24 @@ export async function askDealAiAdvisorForActor(
     return { success: false, error: 'GOOGLE_GEMINI_API_KEY is not configured.' };
   }
 
-  const ctx = await buildDealIntelligenceContext(input.dealId);
+  const effectiveScope: AiOverviewScope | undefined =
+    input.scope && input.scope !== 'all' ? input.scope : undefined;
+  const ctx = await buildDealIntelligenceContext(
+    input.dealId,
+    effectiveScope ? { scope: effectiveScope } : undefined
+  );
   if (!ctx) {
     return { success: false, error: 'Deal not found.' };
   }
 
+  const cleanAnnotations = sanitizeHighlightAnnotations(input.annotations);
+  const annotationSearchText = cleanAnnotations
+    .map((a) => `${a.exact} ${a.comment} ${a.surroundingText}`)
+    .join('\n');
+
   const searchBlob = [
     input.question,
+    annotationSearchText,
     ...(input.history ?? []).slice(-4).map((h) => h.text),
     ctx.deal.topic,
     ctx.aiSummaryText || '',
@@ -134,7 +219,12 @@ export async function askDealAiAdvisorForActor(
     ...ctx.activities.slice(0, 20).map((a) => a.content),
   ].join('\n');
 
-  const [productBrain, playbookText, intelligenceRow] = await Promise.all([
+  const userAskedForImages = shouldExposeMediaIndexForQuestion(
+    input.question,
+    cleanAnnotations
+  );
+
+  const [productBrain, playbookText, intelligenceRow, initialMediaCatalog] = await Promise.all([
     loadSharedProductBrain({
       companyId: ctx.deal.companyId,
       searchText: searchBlob,
@@ -144,6 +234,9 @@ export async function askDealAiAdvisorForActor(
       where: { opportunityId: input.dealId },
       select: { commercialSnapshotJson: true },
     }),
+    userAskedForImages
+      ? loadVerifiedDealMediaCatalog(input.dealId)
+      : Promise.resolve([] as DealMediaCatalogEntry[]),
   ]);
 
   const cached = parseCachedSnapshot(intelligenceRow?.commercialSnapshotJson);
@@ -178,24 +271,52 @@ export async function askDealAiAdvisorForActor(
     ...(playbookText ? ['', '=== ความจำ Playbook ของทีม ===', playbookText] : []),
   ].join('\n');
 
+  const annotationsPromptBlock = buildHighlightAnnotationsPromptBlock(
+    cleanAnnotations,
+    effectiveUserInstruction
+  );
+
+  const isDeepDiveRequest =
+    !effectiveActionType &&
+    (cleanAnnotations.length > 0 ||
+      /(?:อธิบาย|ละเอียด|เจาะลึก|วิเคราะห์|เปรียบเทียบ|ตาราง|ไทม์ไลน์|explain|detail|analy|compare|breakdown|timeline|why|ทำไม|ยังไง|อย่างไร)/i.test(
+        effectiveUserInstruction
+      ));
+
+  const mediaIndexPromptBlock =
+    initialMediaCatalog.length > 0
+      ? formatDealMediaIndexForPrompt(initialMediaCatalog)
+      : '';
+  const channelScopeDirective = buildChannelScopeIsolationDirective(effectiveScope);
+  const scopedToolDeclarations = selectScopedToolDeclarations(
+    effectiveScope,
+    `${effectiveUserInstruction} ${annotationSearchText}`
+  );
+
   const dynamicUserTurn = [
     dynamicTail,
+    ...(channelScopeDirective ? ['', channelScopeDirective] : []),
     '',
     '=== แค็ตตาล็อกสินค้าจริงและพจนานุกรม AI Quick Quote (Shared Product Brain เบื้องต้น) ===',
     productBrain.promptBlock,
+    ...(mediaIndexPromptBlock ? ['', mediaIndexPromptBlock] : []),
     '',
     '=== โหมดการทำงานในรอบนี้ ===',
     scopedDirective,
     ...(recentHistoryText ? ['', '=== บทสนทนาก่อนหน้าในห้องนี้ ===', recentHistoryText] : []),
     '',
-    parsedSlash.command
-      ? `คำสั่งที่ทีมขายเลือก: ${parsedSlash.command.slash} (${effectiveActionType})\nแนวทาง/คำอธิบายจากทีมขาย:`
-      : 'คำถาม/คำสั่งล่าสุดจากทีมขาย:',
-    '"""',
-    effectiveUserInstruction.slice(0, 2000),
-    '"""',
+    ...(annotationsPromptBlock
+      ? [annotationsPromptBlock]
+      : [
+          parsedSlash.command
+            ? `คำสั่งที่ทีมขายเลือก: ${parsedSlash.command.slash} (${effectiveActionType})\nแนวทาง/คำอธิบายจากทีมขาย:`
+            : 'คำถาม/คำสั่งล่าสุดจากทีมขาย:',
+          '"""',
+          effectiveUserInstruction.slice(0, 2000),
+          '"""',
+        ]),
     '',
-    'ตรวจสอบก่อนตอบ: หากข้อมูลที่เกี่ยวข้องถูกตัดทอน ([TRUNCATED ...]) หรือต้องตรวจรายการสินค้า/ใบเสนอราคา/แค็ตตาล็อกเพิ่มเติม ให้เรียกเครื่องมืออ่านข้อมูลจริงก่อน แล้วปิดท้ายด้วยการเรียก submit_advisor_response',
+    'ตรวจสอบก่อนตอบ: ตอบให้ตรงกับขอบเขตช่องทางที่ใช้งานอยู่ หากข้อมูลที่เกี่ยวข้องถูกตัดทอน ([TRUNCATED ...]) หรือต้องตรวจข้อมูลเพิ่มในช่องทางนี้ให้เรียกเครื่องมืออ่านข้อมูลจริงก่อน แล้วปิดท้ายด้วยการเรียก submit_advisor_response (พร้อมใส่ followUpSuggestions 2-3 ข้อเมื่อเป็นคำถามวิเคราะห์/อธิบาย)',
   ].join('\n');
 
   const toolScope = {
@@ -210,13 +331,13 @@ export async function askDealAiAdvisorForActor(
     systemInstruction: ADVISOR_STATIC_SYSTEM_INSTRUCTION,
     staticContextPrefix,
     dynamicUserTurn,
-    toolDeclarations: ADVISOR_TOOL_DECLARATIONS,
+    toolDeclarations: scopedToolDeclarations,
     terminalToolName: ADVISOR_TERMINAL_TOOL_NAME,
     executeTool: (name, args) => executeAdvisorReadTool(toolScope, name, args),
-    maxToolRounds: 3,
-    thinkingBudget: 512,
+    maxToolRounds: isDeepDiveRequest ? 4 : 3,
+    thinkingBudget: isDeepDiveRequest ? 1024 : 512,
     temperature: 0.2,
-    timeoutMs: 35000,
+    timeoutMs: isDeepDiveRequest ? 42000 : 35000,
   });
 
   const parsed = loopRes.data;
@@ -239,10 +360,16 @@ export async function askDealAiAdvisorForActor(
             requestedChannel === 'WHATSAPP_COEX' ||
             requestedChannel === 'LINE_GROUP'
             ? requestedChannel
-            : activeInteractiveChannel === 'LINE_GROUP' ||
-                activeInteractiveChannel === 'WHATSAPP_COEX'
-              ? activeInteractiveChannel
-              : null
+            : effectiveScope === 'gmail'
+              ? 'EMAIL'
+              : effectiveScope === 'whatsapp'
+                ? 'WHATSAPP_COEX'
+                : effectiveScope === 'line'
+                  ? 'LINE_GROUP'
+                  : activeInteractiveChannel === 'LINE_GROUP' ||
+                      activeInteractiveChannel === 'WHATSAPP_COEX'
+                    ? activeInteractiveChannel
+                    : null
           : null;
       const fallbackEmail =
         ctx.deal.company?.emails?.[0] ||
@@ -318,6 +445,18 @@ export async function askDealAiAdvisorForActor(
       ).slice(0, 2)
     : [];
 
+  const followUpSuggestions = Array.isArray(parsed.followUpSuggestions)
+    ? Array.from(
+        new Set(
+          parsed.followUpSuggestions
+            .filter((s): s is string => typeof s === 'string')
+            .map((s) => s.trim())
+            .filter((s) => s.length >= 4)
+            .map((s) => s.slice(0, 120))
+        )
+      ).slice(0, 3)
+    : [];
+
   const validCommands = new Set(['reply', 'activity', 'todo', 'due']);
   const suggestedNextCommand =
     !draftAction &&
@@ -365,12 +504,34 @@ export async function askDealAiAdvisorForActor(
     });
   }
 
+  const replyTextTrimmed = (parsed.replyText || '').trim();
+  const shouldResolveMedia =
+    userAskedForImages ||
+    (Array.isArray(parsed.attachedMediaIds) && parsed.attachedMediaIds.length > 0) ||
+    replyTextMentionsImageFilename(replyTextTrimmed);
+
+  const effectiveMediaCatalog =
+    shouldResolveMedia && initialMediaCatalog.length === 0
+      ? await loadVerifiedDealMediaCatalog(input.dealId)
+      : initialMediaCatalog;
+
+  const attachments = shouldResolveMedia
+    ? resolveVerifiedResponseMedia({
+        catalog: effectiveMediaCatalog,
+        requestedIdsOrNames: parsed.attachedMediaIds,
+        replyText: replyTextTrimmed,
+        userAskedForImages,
+      })
+    : [];
+
   return {
     success: true,
     data: {
-      replyText: (parsed.replyText || '').trim(),
+      replyText: replyTextTrimmed,
       sources: sanitizeSources(parsed.sources),
       clarifyingQuestions,
+      followUpSuggestions,
+      attachments: attachments.length > 0 ? attachments : undefined,
       suggestedNextCommand,
       draftAction,
       unknownProducts,

@@ -531,6 +531,13 @@ export interface GmailHistoryMessageDto {
   messageIdHeader?: string | null;
   referencesHeader?: string | null;
   isAutomatedNoise?: boolean;
+  attachmentNames?: string[];
+  attachments?: Array<{
+    attachmentId: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes?: number;
+  }>;
 }
 
 export interface GmailHistoryResponseDto {

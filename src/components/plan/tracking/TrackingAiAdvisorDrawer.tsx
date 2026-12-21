@@ -7,12 +7,22 @@ import type {
   TrackingOverviewSource,
 } from "@/lib/plan/core/tracking-ai-overview";
 import type {
+  AiReplySuggestionDto,
   GmailHistoryMessageDto,
   TrackingActivityType,
 } from "@/lib/plan/core/tracking-types";
 import { parseEmailAddressList } from "@/lib/plan/core/gmail-helpers";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
+import { AiOverviewShell } from "@/components/ui/AiOverviewShell";
+import { AiTurnAnnotationBadges } from "@/components/ui/AiAnnotationChipBar";
 import { DrawerChatDock } from "@/components/ui/DrawerChatDock";
+import type { AiHighlightAnnotation } from "@/lib/ai-agent/types";
+import { buildHighlightTurnDisplayText } from "@/lib/ai-agent/highlight-annotations";
+import {
+  UnifiedGmailComposer,
+  type UnifiedGmailComposeExtras,
+} from "@/components/ui/gmail/UnifiedGmailComposer";
+import type { GmailOutgoingAttachment } from "@/lib/gmail/gmail-mime-core";
 import {
   AiModeDraftActionCard,
   AiModeFormattedText,
@@ -49,6 +59,7 @@ export interface TrackingAdvisorTurn {
   id: string;
   role: "user" | "assistant";
   text: string;
+  annotations?: AiHighlightAnnotation[];
   sources?: TrackingOverviewSource[];
   clarifyingQuestions?: string[];
   suggestedNextAction?: TrackingAdvisorActionType | null;
@@ -67,6 +78,7 @@ export interface TrackingAdvisorLaunchPayload {
   prompt?: string;
   requestedActionType?: TrackingAdvisorActionType;
   displayLabel?: string;
+  annotations?: AiHighlightAnnotation[];
   threadMessages?: GmailHistoryMessageDto[];
   emailContext?: TrackingAdvisorEmailContext;
 }
@@ -80,18 +92,26 @@ export interface TrackingAiAdvisorDrawerProps {
   onClose: () => void;
   entityId: string;
   companyName: string;
+  scope?: TrackingOverviewScope;
   connectedEmail?: string | null;
   fallbackRecipient?: string | null;
   overview: TrackingAiOverviewDto | null;
   turns: TrackingAdvisorTurn[];
-  setTurns: React.Dispatch<React.SetStateAction<TrackingAdvisorTurn[]>>;
+  setTurnsForScope: (
+    targetScope: TrackingOverviewScope,
+    updater: React.SetStateAction<TrackingAdvisorTurn[]>
+  ) => void;
   launchRequest: TrackingAdvisorLaunchRequest | null;
   onLaunchHandled: () => void;
   onSendGmailPitch: (payload: {
     to: string;
     cc?: string | null;
+    bcc?: string | null;
     subject: string;
     body: string;
+    signatureHtml?: string | null;
+    signatureText?: string | null;
+    attachments?: GmailOutgoingAttachment[] | null;
     followUpDays: number;
     threadId?: string | null;
     inReplyTo?: string | null;
@@ -132,11 +152,12 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
   onClose,
   entityId,
   companyName,
+  scope = "activity",
   connectedEmail,
   fallbackRecipient,
   overview,
   turns,
-  setTurns,
+  setTurnsForScope,
   launchRequest,
   onLaunchHandled,
   onSendGmailPitch,
@@ -144,14 +165,18 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
   onEditInGmailComposer,
 }: TrackingAiAdvisorDrawerProps) {
   const [question, setQuestion] = useState("");
-  const [isAsking, setIsAsking] = useState(false);
+  const [askingScope, setAskingScope] = useState<TrackingOverviewScope | null>(null);
+  const isAsking = askingScope === scope;
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [activeScope, setActiveScope] = useState<TrackingOverviewScope>("gmail");
   const [activeEmailCtx, setActiveEmailCtx] =
     useState<TrackingAdvisorEmailContext | null>(null);
   const [activeThreadMsgs, setActiveThreadMsgs] = useState<
     GmailHistoryMessageDto[] | undefined
   >(undefined);
+
+  const setTurns = (updater: React.SetStateAction<TrackingAdvisorTurn[]>) => {
+    setTurnsForScope(scope, updater);
+  };
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const lastDispatchedLaunchIdRef = useRef<number>(0);
@@ -162,26 +187,37 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
       scope?: TrackingOverviewScope;
       requestedActionType?: TrackingAdvisorActionType;
       displayLabel?: string;
+      annotations?: AiHighlightAnnotation[];
       snapshotTurns?: TrackingAdvisorTurn[];
       threadMessages?: GmailHistoryMessageDto[];
       emailContext?: TrackingAdvisorEmailContext | null;
     }
   ) => {
     const trimmed = rawPrompt.trim();
-    if (!trimmed) return;
+    const attachedAnnotations =
+      opts?.annotations && opts.annotations.length > 0 ? opts.annotations : undefined;
+    if (!trimmed && !attachedAnnotations) return;
 
     const currentTurns = opts?.snapshotTurns ?? turns;
-    const effectiveScope = opts?.scope ?? activeScope;
+    const effectiveScope: TrackingOverviewScope = opts?.scope ?? scope;
     const effectiveEmailCtx =
       opts?.emailContext !== undefined ? opts.emailContext : activeEmailCtx;
     const effectiveThreadMsgs =
-      opts?.threadMessages !== undefined ? opts.threadMessages : activeThreadMsgs;
+      effectiveScope === "gmail"
+        ? opts?.threadMessages !== undefined
+          ? opts.threadMessages
+          : activeThreadMsgs
+        : undefined;
 
-    const userText = opts?.displayLabel || trimmed;
+    const userText =
+      opts?.displayLabel ||
+      (attachedAnnotations
+        ? buildHighlightTurnDisplayText(attachedAnnotations, trimmed)
+        : trimmed);
     const userTurnId = `u_${currentTurns.length + 1}_${userText.length}`;
 
     const overviewSeed =
-      currentTurns.length === 0 && overview
+      currentTurns.length === 0 && overview && (!overview.scope || overview.scope === effectiveScope)
         ? [{ role: "assistant" as const, text: buildOverviewSeedHistoryText(overview) }]
         : [];
 
@@ -198,10 +234,18 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
       })),
     ];
 
-    setTurns((prev) => [...prev, { id: userTurnId, role: "user", text: userText }]);
+    setTurnsForScope(effectiveScope, (prev) => [
+      ...prev,
+      {
+        id: userTurnId,
+        role: "user",
+        text: attachedAnnotations && !trimmed ? "" : userText,
+        annotations: attachedAnnotations,
+      },
+    ]);
     setQuestion("");
     setErrorBanner(null);
-    setIsAsking(true);
+    setAskingScope(effectiveScope);
 
     try {
       const res = await fetch(`/api/plan/tracking/${entityId}/ask`, {
@@ -212,6 +256,7 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
           scope: effectiveScope,
           history: historySnapshot,
           requestedActionType: opts?.requestedActionType,
+          annotations: attachedAnnotations,
           threadMessages: effectiveThreadMsgs,
           emailContext: effectiveEmailCtx
             ? {
@@ -260,7 +305,7 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
           : data.draftAction
         : null;
 
-      setTurns((prev) => [
+      setTurnsForScope(effectiveScope, (prev) => [
         ...prev,
         {
           id: `a_${prev.length + 1}_${data.replyText.length}`,
@@ -288,7 +333,7 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
         err instanceof Error ? err.message : "Failed to get AI response"
       );
     } finally {
-      setIsAsking(false);
+      setAskingScope((prev) => (prev === effectiveScope ? null : prev));
     }
   };
 
@@ -302,15 +347,18 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
 
     queueMicrotask(() => {
       onLaunchHandled();
-      if (req.scope) setActiveScope(req.scope);
       if (req.emailContext) setActiveEmailCtx(req.emailContext);
       if (req.threadMessages) setActiveThreadMsgs(req.threadMessages);
 
-      if (req.mode === "ask" && req.prompt?.trim()) {
-        void runAsk(req.prompt, {
-          scope: req.scope ?? activeScope,
+      if (
+        req.mode === "ask" &&
+        (req.prompt?.trim() || (req.annotations && req.annotations.length > 0))
+      ) {
+        void runAsk(req.prompt ?? "", {
+          scope: req.scope ?? scope,
           requestedActionType: req.requestedActionType,
           displayLabel: req.displayLabel,
+          annotations: req.annotations,
           snapshotTurns: currentTurns,
           threadMessages: req.threadMessages ?? activeThreadMsgs,
           emailContext: req.emailContext ?? activeEmailCtx,
@@ -328,7 +376,10 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
     void runAsk(trimmed);
   };
 
-  const handleApproveDraft = async (turn: TrackingAdvisorTurn) => {
+  const handleApproveDraft = async (
+    turn: TrackingAdvisorTurn,
+    extras?: UnifiedGmailComposeExtras
+  ) => {
     if (!turn.draftAction || turn.actionStatus === "EXECUTING") return;
     const finalText = (turn.editedDraftText ?? turn.draftAction.draftText).trim();
     if (!finalText) return;
@@ -369,8 +420,12 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
         await onSendGmailPitch({
           to: validRecipients.join(", "),
           cc: cleanCc || null,
+          bcc: extras?.bcc || null,
           subject,
           body: finalText,
+          signatureHtml: extras?.signatureHtml ?? null,
+          signatureText: extras?.signatureText ?? null,
+          attachments: extras?.attachments ?? null,
           followUpDays: activeEmailCtx?.followUpDays ?? 5,
           threadId: turn.draftAction.emailThreadId ?? null,
           inReplyTo: turn.draftAction.emailInReplyTo ?? null,
@@ -429,16 +484,23 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
     isOpen &&
       launchRequest &&
       launchRequest.mode !== "resume" &&
-      launchRequest.prompt?.trim()
+      (launchRequest.prompt?.trim() ||
+        (launchRequest.annotations && launchRequest.annotations.length > 0))
   );
+
+  const channelLabel = scope === "gmail" ? "Gmail" : "Activity";
+  const scopedOverview =
+    overview && (!overview.scope || overview.scope === scope) ? overview : null;
 
   return (
     <AiModeSlideContainer
       isOpen={isOpen}
       onClose={onClose}
-      portalHostId="tracking-panel-slide-host"
+      portalHostId="tracking-panel-ai-companion-host"
+      splitLayout
       title={companyName}
-      backAriaLabel="Back to drawer"
+      scopeBadge={channelLabel}
+      backAriaLabel={`Back to ${channelLabel}`}
       canReset={turns.length > 0}
       onReset={() => {
         setTurns([]);
@@ -447,15 +509,26 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
       isEmpty={turns.length === 0}
       isThinking={isAsking || isLaunchingPrompt}
       scrollTrigger={turns.length}
+      dockedOverview={
+        scopedOverview ? (
+          <AiOverviewShell
+            variant="bubble"
+            scopeBadge={scope === "gmail" ? "Gmail" : null}
+            content={scopedOverview}
+            isLoading={false}
+            resetKey={`${entityId}:${scope}:docked`}
+          />
+        ) : undefined
+      }
       emptyState={
-        <div className="my-auto flex flex-col items-center text-center px-4 py-8 gap-3">
-          <GeminiIcon className="w-7 h-7 text-[#8AB4F8]" />
-          <div className="space-y-1.5 max-w-sm">
-            <h3 className="text-[15px] font-medium text-[#E8EAED]">
-              Ask anything about {companyName}
+        <div className="my-auto flex flex-col items-center text-center px-4 py-6 gap-3">
+          <GeminiIcon className="w-6 h-6 text-[#8AB4F8]" />
+          <div className="space-y-1 max-w-sm">
+            <h3 className="text-[14.5px] font-medium text-[#E8EAED]">
+              Ask anything about {channelLabel}
             </h3>
-            <p className="text-[13px] text-[#9AA0A6] leading-relaxed">
-              Discuss strategy first, then tell AI how you want to reply or what to log.
+            <p className="text-[12.5px] text-[#9AA0A6] leading-relaxed">
+              Isolated to this {channelLabel} channel for {companyName} — ask to summarize or draft a reply.
             </p>
           </div>
         </div>
@@ -499,8 +572,11 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
             }`}
           >
             {turn.role === "user" ? (
-              <div className="max-w-[85%] rounded-[20px] rounded-tr-[6px] bg-[#28292C] px-4 py-2.5 text-[14px] text-[#E8EAED] leading-relaxed whitespace-pre-wrap">
-                {turn.text}
+              <div className="max-w-[85%] rounded-[20px] rounded-tr-[6px] bg-[#28292C] px-4 py-2.5 text-[14px] text-[#E8EAED] leading-relaxed whitespace-pre-wrap flex flex-col gap-1.5">
+                {turn.annotations && turn.annotations.length > 0 && (
+                  <AiTurnAnnotationBadges annotations={turn.annotations} />
+                )}
+                {turn.text && <span>{turn.text}</span>}
               </div>
             ) : (
               <div className="w-full flex flex-col gap-3.5">
@@ -526,111 +602,173 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
                   )}
 
                 {turn.draftAction && turn.actionStatus !== "DISMISSED" && (
-                  <AiModeDraftActionCard
-                    badgeLabel={
-                      isEmailDraft
-                        ? "Gmail Reply Draft"
-                        : "Activity Update Draft"
-                    }
-                    draftText={
-                      turn.editedDraftText ?? turn.draftAction.draftText
-                    }
-                    onChangeDraftText={(val) =>
-                      setTurns((prev) =>
-                        prev.map((t) =>
-                          t.id === turn.id ? { ...t, editedDraftText: val } : t
+                  isEmailDraft ? (
+                    <UnifiedGmailComposer
+                      mode="reply"
+                      replyTo={turn.editedEmailTo ?? turn.draftAction.emailTo ?? ""}
+                      onReplyToChange={(val) =>
+                        setTurns((prev) =>
+                          prev.map((t) => (t.id === turn.id ? { ...t, editedEmailTo: val } : t))
                         )
-                      )
-                    }
-                    draftTextTh={
-                      isEmailDraft ? turn.draftAction.draftTextTh : null
-                    }
-                    emailConfig={
-                      isEmailDraft
-                        ? {
-                            to:
-                              turn.editedEmailTo ??
-                              turn.draftAction.emailTo ??
-                              "",
-                            onChangeTo: (val) =>
-                              setTurns((prev) =>
-                                prev.map((t) =>
-                                  t.id === turn.id
-                                    ? { ...t, editedEmailTo: val }
-                                    : t
-                                )
-                              ),
-                            cc:
-                              turn.editedEmailCc ??
-                              turn.draftAction.emailCc ??
-                              "",
-                            onChangeCc: (val) =>
-                              setTurns((prev) =>
-                                prev.map((t) =>
-                                  t.id === turn.id
-                                    ? { ...t, editedEmailCc: val }
-                                    : t
-                                )
-                              ),
-                            subject:
+                      }
+                      replyCc={turn.editedEmailCc ?? turn.draftAction.emailCc ?? ""}
+                      onReplyCcChange={(val) =>
+                        setTurns((prev) =>
+                          prev.map((t) => (t.id === turn.id ? { ...t, editedEmailCc: val } : t))
+                        )
+                      }
+                      showCc={Boolean((turn.editedEmailCc ?? turn.draftAction.emailCc ?? "").trim())}
+                      replySubject={turn.editedEmailSubject ?? turn.draftAction.emailSubject ?? ""}
+                      onReplySubjectChange={(val) =>
+                        setTurns((prev) =>
+                          prev.map((t) =>
+                            t.id === turn.id ? { ...t, editedEmailSubject: val } : t
+                          )
+                        )
+                      }
+                      isEditingSubject
+                      replyBody={turn.editedDraftText ?? turn.draftAction.draftText}
+                      onReplyBodyChange={(val) =>
+                        setTurns((prev) =>
+                          prev.map((t) =>
+                            t.id === turn.id ? { ...t, editedDraftText: val } : t
+                          )
+                        )
+                      }
+                      draftBodyTh={turn.draftAction.draftTextTh ?? null}
+                      rows={6}
+                      isSending={turn.actionStatus === "EXECUTING"}
+                      isDone={turn.actionStatus === "DONE"}
+                      doneNote={turn.actionNote || "Sent via Gmail"}
+                      primaryActionLabel="Send via Gmail"
+                      secondaryAction={
+                        onEditInGmailComposer
+                          ? {
+                              label: "Full editor",
+                              onClick: () => {
+                                onEditInGmailComposer({
+                                  to:
+                                    turn.editedEmailTo ??
+                                    turn.draftAction?.emailTo ??
+                                    undefined,
+                                  subject:
+                                    turn.editedEmailSubject ??
+                                    turn.draftAction?.emailSubject ??
+                                    "",
+                                  body:
+                                    turn.editedDraftText ??
+                                    turn.draftAction?.draftText ??
+                                    "",
+                                });
+                              },
+                            }
+                          : undefined
+                      }
+                      onSaveDraft={async (extras) => {
+                        const res = await fetch("/api/plan/gmail/draft", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            to: (turn.editedEmailTo ?? turn.draftAction?.emailTo ?? "").trim(),
+                            cc: (turn.editedEmailCc ?? turn.draftAction?.emailCc ?? "").trim() || null,
+                            bcc: extras.bcc || null,
+                            subject: (
                               turn.editedEmailSubject ??
-                              turn.draftAction.emailSubject ??
-                              "",
-                            onChangeSubject: (val) =>
-                              setTurns((prev) =>
-                                prev.map((t) =>
-                                  t.id === turn.id
-                                    ? { ...t, editedEmailSubject: val }
-                                    : t
-                                )
-                              ),
-                            fromLabel: connectedEmail || null,
-                          }
-                        : undefined
-                    }
-                    rows={isEmailDraft ? 6 : 4}
-                    canApprove={true}
-                    isExecuting={turn.actionStatus === "EXECUTING"}
-                    isDone={turn.actionStatus === "DONE"}
-                    doneNote={turn.actionNote}
-                    approveLabel={
-                      isEmailDraft ? "Send via Gmail" : "Approve & Post"
-                    }
-                    onApprove={() => void handleApproveDraft(turn)}
-                    onDismiss={() =>
-                      setTurns((prev) =>
-                        prev.map((t) =>
-                          t.id === turn.id
-                            ? { ...t, actionStatus: "DISMISSED" }
-                            : t
+                              turn.draftAction?.emailSubject ??
+                              `Carebeau from Thailand for ${companyName}`
+                            ).trim(),
+                            body: (turn.editedDraftText ?? turn.draftAction?.draftText ?? "").trim(),
+                            signatureHtml: extras.signatureHtml,
+                            signatureText: extras.signatureText,
+                            attachments: extras.attachments,
+                            threadId: turn.draftAction?.emailThreadId ?? null,
+                            inReplyTo: turn.draftAction?.emailInReplyTo ?? null,
+                            references: turn.draftAction?.emailReferences ?? null,
+                            quotedText: turn.draftAction?.emailQuotedText ?? null,
+                          }),
+                        });
+                        const json = (await res.json()) as {
+                          error?: string;
+                          draft?: { savedToGmail: boolean; warning?: string };
+                        };
+                        if (!res.ok || !json.draft) {
+                          return { saved: false, note: json.error || "Could not save draft" };
+                        }
+                        if (!json.draft.savedToGmail) {
+                          return {
+                            saved: false,
+                            note: json.draft.warning || "Reconnect Gmail to enable Drafts",
+                          };
+                        }
+                        return { saved: true, note: "Saved to Gmail Drafts" };
+                      }}
+                      onAiDraft={async ({ instruction, refineMode }) => {
+                        const res = await fetch("/api/plan/gmail/suggest-reply", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            entityId,
+                            messages: activeThreadMsgs,
+                            mode: "reply",
+                            userGuidance: instruction || undefined,
+                            currentDraft:
+                              (turn.editedDraftText ?? turn.draftAction?.draftText ?? "").trim() ||
+                              undefined,
+                            refineMode: refineMode ?? undefined,
+                          }),
+                        });
+                        const json = (await res.json()) as {
+                          error?: string;
+                          suggestion?: AiReplySuggestionDto;
+                        };
+                        if (!res.ok || !json.suggestion) {
+                          throw new Error(json.error || "Could not generate email draft");
+                        }
+                        return {
+                          subject: json.suggestion.replySubject,
+                          bodyEn: json.suggestion.replyBodyEn,
+                          bodyTh: json.suggestion.replyBodyTh,
+                        };
+                      }}
+                      onDiscard={() =>
+                        setTurns((prev) =>
+                          prev.map((t) =>
+                            t.id === turn.id ? { ...t, actionStatus: "DISMISSED" } : t
+                          )
                         )
-                      )
-                    }
-                    secondaryAction={
-                      isEmailDraft && onEditInGmailComposer
-                        ? {
-                            label: "Full editor",
-                            onClick: () => {
-                              onEditInGmailComposer({
-                                to:
-                                  turn.editedEmailTo ??
-                                  turn.draftAction?.emailTo ??
-                                  undefined,
-                                subject:
-                                  turn.editedEmailSubject ??
-                                  turn.draftAction?.emailSubject ??
-                                  "",
-                                body:
-                                  turn.editedDraftText ??
-                                  turn.draftAction?.draftText ??
-                                  "",
-                              });
-                              onClose();
-                            },
-                          }
-                        : undefined
-                    }
-                  />
+                      }
+                      onSubmit={(e, extras) => {
+                        e.preventDefault();
+                        void handleApproveDraft(turn, extras);
+                      }}
+                    />
+                  ) : (
+                    <AiModeDraftActionCard
+                      badgeLabel="Activity Update Draft"
+                      draftText={turn.editedDraftText ?? turn.draftAction.draftText}
+                      onChangeDraftText={(val) =>
+                        setTurns((prev) =>
+                          prev.map((t) =>
+                            t.id === turn.id ? { ...t, editedDraftText: val } : t
+                          )
+                        )
+                      }
+                      rows={4}
+                      canApprove={true}
+                      isExecuting={turn.actionStatus === "EXECUTING"}
+                      isDone={turn.actionStatus === "DONE"}
+                      doneNote={turn.actionNote}
+                      approveLabel="Approve & Post"
+                      onApprove={() => void handleApproveDraft(turn)}
+                      onDismiss={() =>
+                        setTurns((prev) =>
+                          prev.map((t) =>
+                            t.id === turn.id ? { ...t, actionStatus: "DISMISSED" } : t
+                          )
+                        )
+                      }
+                    />
+                  )
                 )}
               </div>
             )}

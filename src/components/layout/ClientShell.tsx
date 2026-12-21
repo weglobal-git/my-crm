@@ -8,6 +8,7 @@ import { PermissionProvider } from "@/providers/PermissionProvider";
 import { SidebarProvider } from "./SidebarContext";
 
 import { initPusherConnectionHygiene, teardownPusherConnectionHygiene } from "@/lib/pusher-connection-manager";
+import { installAutoHideScrollbars } from "@/lib/ui/auto-hide-scrollbar";
 
 import { MenuDefinition } from "@/lib/menu-registry";
 
@@ -25,6 +26,7 @@ export function ClientShell({
   const { data: session, status } = useSession();
 
   useEffect(() => {
+    installAutoHideScrollbars();
     if (session?.user?.id) {
       initPusherConnectionHygiene(session.user.id);
       return () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useRef } from "react";
+import React, { useCallback, useRef, useState } from "react";
 import type { OpportunityWithRelations } from "./KanbanCard";
 import type { SubBarTab } from "./EditDealSubBar";
 import type { AiAdvisorLaunchRequest } from "./DealAiAdvisorDrawer";
@@ -139,12 +139,16 @@ export const DealInboxTab = React.memo(function DealInboxTab({
   const accountName =
     deal.company?.displayName || deal.company?.name || deal.topic;
   const activeGmailCtxRef = useRef<ActiveGmailReplyContext | null>(null);
+  const [gmailCollapseSignal, setGmailCollapseSignal] = useState(0);
   const handleActiveGmailContextChange = useCallback(
     (ctx: ActiveGmailReplyContext | null) => {
       activeGmailCtxRef.current = ctx;
     },
     []
   );
+  const handleCollapseGmailOverview = useCallback(() => {
+    setGmailCollapseSignal((n) => n + 1);
+  }, []);
 
   const channelState =
     channel === "gmail"
@@ -165,6 +169,7 @@ export const DealInboxTab = React.memo(function DealInboxTab({
         scopeBadge={channelTitle}
         ctaLabel={onOpenChannelSettings ? btnLabel : undefined}
         onCtaClick={onOpenChannelSettings}
+        onOpenAiMode={onOpenAdvisor ? () => onOpenAdvisor({ mode: "resume" }) : undefined}
       />
     );
   })();
@@ -183,6 +188,7 @@ export const DealInboxTab = React.memo(function DealInboxTab({
             canDecide={canDecideAiPlan}
             hasPendingAiPlan={Boolean(deal.hasPendingAiPlan)}
             advisorTurnCount={advisorTurnCount}
+            collapseSignal={channel === "gmail" ? gmailCollapseSignal : 0}
             onOpenAdvisor={(req) =>
               onOpenAdvisor?.({
                 ...req,
@@ -196,6 +202,11 @@ export const DealInboxTab = React.memo(function DealInboxTab({
             onOverviewUpdated={onOverviewUpdated}
             onSelectSource={onSelectSource}
             toast={toast}
+          />
+        ) : onOpenAdvisor ? (
+          <AiOverviewEmptyCtaBar
+            scopeBadge={channelTitle}
+            onOpenAiMode={() => onOpenAdvisor({ mode: "resume" })}
           />
         ) : null;
 
@@ -212,6 +223,7 @@ export const DealInboxTab = React.memo(function DealInboxTab({
         activeSubBarTab={activeSubBarTab}
         onSubBarTabChange={onSubBarTabChange}
         onActiveEmailContextChange={handleActiveGmailContextChange}
+        onRequestCollapseOverview={handleCollapseGmailOverview}
         topOverview={scopedOverviewNode}
         dockPortalId="deal-panel-activity-dock"
         toast={toast}

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import { sendTrackedPitchEmail } from "@/lib/plan/gmail-client";
+import type { GmailOutgoingAttachment } from "@/lib/gmail/gmail-mime-core";
 
 export const dynamic = "force-dynamic";
 
@@ -11,8 +12,12 @@ export async function POST(request: NextRequest) {
       entityId?: string;
       to?: string;
       cc?: string | null;
+      bcc?: string | null;
       subject?: string;
       body?: string;
+      signatureHtml?: string | null;
+      signatureText?: string | null;
+      attachments?: GmailOutgoingAttachment[] | null;
       followUpDays?: number;
       threadId?: string | null;
       inReplyTo?: string | null;
@@ -23,6 +28,7 @@ export async function POST(request: NextRequest) {
     const entityId = typeof body.entityId === "string" ? body.entityId.trim() : "";
     const to = typeof body.to === "string" ? body.to.trim() : "";
     const cc = typeof body.cc === "string" ? body.cc.trim() : null;
+    const bcc = typeof body.bcc === "string" ? body.bcc.trim() : null;
     const subject = typeof body.subject === "string" ? body.subject.trim() : "";
     const messageBody = typeof body.body === "string" ? body.body.trim() : "";
 
@@ -37,8 +43,12 @@ export async function POST(request: NextRequest) {
       entityId,
       to,
       cc,
+      bcc,
       subject,
       body: messageBody,
+      signatureHtml: typeof body.signatureHtml === "string" ? body.signatureHtml : null,
+      signatureText: typeof body.signatureText === "string" ? body.signatureText : null,
+      attachments: Array.isArray(body.attachments) ? body.attachments : null,
       userId: actor.userId,
       followUpDays: typeof body.followUpDays === "number" ? body.followUpDays : 5,
       threadId: typeof body.threadId === "string" ? body.threadId : null,

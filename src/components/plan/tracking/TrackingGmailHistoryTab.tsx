@@ -2,10 +2,11 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
-import { SquarePen, X } from "lucide-react";
+import { RefreshCw, SquarePen } from "lucide-react";
 import {
   fetchGmailHistoryClient,
   gmailHistoryKey,
+  type AiReplySuggestionDto,
   type GmailConnectionStatusDto,
   type GmailHistoryMessageDto,
   type GmailHistoryResponseDto,
@@ -18,29 +19,31 @@ import {
   parseEmailAddressList,
   resolveReplyDraftContext,
 } from "@/lib/plan/core/gmail-helpers";
+import {
+  buildForwardSubject,
+  formatForwardedMessageBlock,
+  type UnifiedGmailComposeMode,
+  type UnifiedGmailMessageItem,
+  type UnifiedGmailThreadItem,
+} from "@/lib/gmail/unified-gmail-core";
 import type { ExportImporterItem } from "@/lib/plan/plan-snapshot";
 import { AiOverviewEmptyCtaBar } from "@/components/ui/AiOverviewShell";
-import {
-  DrawerChatDock,
-  DRAWER_CHAT_ICON_BUTTON_CLASS,
-} from "@/components/ui/DrawerChatDock";
 import { ScrollableOverviewViewport } from "@/components/ui/ScrollableOverviewViewport";
 import { TrackingAiOverviewCard } from "@/components/plan/tracking/TrackingAiOverviewCard";
 import type { TrackingAdvisorLaunchPayload } from "@/components/plan/tracking/TrackingAiAdvisorDrawer";
-import { TrackingGmailReplyCard } from "@/components/plan/tracking/TrackingGmailReplyCard";
 import {
   TrackingGmailDisconnectedState,
   TrackingGmailEmptyState,
-  TrackingGmailThreadActionPills,
-  TrackingGmailThreadMessages,
 } from "@/components/plan/tracking/TrackingGmailThreadMessages";
 import {
-  TrackingGmailInboxList,
-  TrackingGmailThreadHeader,
-  type GmailThreadViewMode,
-} from "@/components/plan/tracking/TrackingGmailThreadHeader";
-
-const GMAIL_VIEW_MODE_STORAGE_KEY = "radar_gmail_thread_view_mode";
+  UnifiedGmailThreadDetail,
+  UnifiedGmailThreadList,
+} from "@/components/ui/gmail/UnifiedGmailThreadView";
+import {
+  UnifiedGmailComposer,
+  type UnifiedGmailComposeExtras,
+} from "@/components/ui/gmail/UnifiedGmailComposer";
+import type { GmailOutgoingAttachment } from "@/lib/gmail/gmail-mime-core";
 
 interface TrackingGmailHistoryTabProps {
   card: TrackingCardDto;
@@ -60,8 +63,12 @@ interface TrackingGmailHistoryTabProps {
   onSendGmailPitch: (payload: {
     to: string;
     cc?: string | null;
+    bcc?: string | null;
     subject: string;
     body: string;
+    signatureHtml?: string | null;
+    signatureText?: string | null;
+    attachments?: GmailOutgoingAttachment[] | null;
     followUpDays: number;
     threadId?: string | null;
     inReplyTo?: string | null;
@@ -70,11 +77,31 @@ interface TrackingGmailHistoryTabProps {
   }) => Promise<void>;
 }
 
+function toUnifiedMessage(msg: GmailHistoryMessageDto): UnifiedGmailMessageItem {
+  return {
+    id: msg.id,
+    key: msg.id,
+    direction: msg.direction,
+    from: msg.from,
+    to: msg.to,
+    cc: msg.cc ?? null,
+    subject: msg.subject,
+    date: msg.date,
+    snippet: msg.snippet,
+    bodyText: msg.bodyText,
+    isAutomatedNoise: Boolean(msg.isAutomatedNoise),
+    attachmentNames: msg.attachmentNames,
+    attachments: msg.attachments,
+    mailboxSlot: "primary",
+    mailboxTag: "Me",
+  };
+}
+
 /**
- * Unified Gmail Thread View for /radar matching /pipeline AccountGmailInboxView:
- * - Shared docked AI Overview (Ask anything -> Slide-in AI Mode + smart reply chips)
- * - Lime-green border on the latest email message for instant visual focus
- * - Shared Activity-matched bottom quick-reply DrawerChatDock + full inline composer
+ * Unified High-Vertical-Space Gmail Thread View for /radar matching /pipeline 100%:
+ * - Shared UnifiedGmailThreadList / UnifiedGmailThreadDetail / UnifiedGmailComposer
+ * - Auto-collapsing AI Overview when opening a thread or composer
+ * - Reply / Reply all / Forward + inline Gmail "Describe your message" AI bar + Save Draft
  */
 export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryTab({
   card,
@@ -103,31 +130,24 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
     }
   );
 
-  const [viewMode, setViewMode] = useState<GmailThreadViewMode>("inbox");
   const [inboxViewingThread, setInboxViewingThread] = useState(false);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const saved = window.localStorage.getItem(GMAIL_VIEW_MODE_STORAGE_KEY);
-    if (saved === "dropdown" || saved === "inbox") {
-      queueMicrotask(() => setViewMode(saved));
-    }
-  }, []);
-
-  const handleChangeViewMode = (next: GmailThreadViewMode) => {
-    setViewMode(next);
-    if (next === "inbox") {
-      setInboxViewingThread(false);
-    }
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(GMAIL_VIEW_MODE_STORAGE_KEY, next);
-    }
-  };
+  const [overviewCollapseSignal, setOverviewCollapseSignal] = useState(0);
 
   const allMessages = useMemo(() => history?.messages ?? [], [history?.messages]);
   const threadGroups = useMemo(
     () => groupMessagesByThread(allMessages),
     [allMessages]
+  );
+
+  const unifiedThreads: UnifiedGmailThreadItem[] = useMemo(
+    () =>
+      threadGroups.map((g) => ({
+        threadKey: g.threadKey,
+        subject: g.subject,
+        messages: g.messages.map(toUnifiedMessage),
+        lastMessage: toUnifiedMessage(g.lastMessage),
+      })),
+    [threadGroups]
   );
 
   const [selectedThreadKey, setSelectedThreadKey] = useState<string | null>(null);
@@ -140,10 +160,12 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
     return threadGroups[0];
   }, [threadGroups, selectedThreadKey]);
 
-  const messages = useMemo(
-    () => activeThread?.messages ?? [],
-    [activeThread]
-  );
+  const activeUnifiedThread = useMemo(() => {
+    if (!activeThread) return null;
+    return unifiedThreads.find((t) => t.threadKey === activeThread.threadKey) ?? null;
+  }, [activeThread, unifiedThreads]);
+
+  const messages = useMemo(() => activeThread?.messages ?? [], [activeThread]);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const bottomAnchorRef = useRef<HTMLDivElement>(null);
 
@@ -188,8 +210,9 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
     return { subject, body };
   }, [importerDetail?.aiAnalysis]);
 
-  // Inline Gmail Reply / Follow-up / Compose state
   const [isComposerOpen, setIsComposerOpen] = useState(false);
+  const [composerMode, setComposerMode] = useState<UnifiedGmailComposeMode>("reply");
+  const [composerTargetMsg, setComposerTargetMsg] = useState<GmailHistoryMessageDto | null>(null);
   const [isEditingSubject, setIsEditingSubject] = useState(false);
   const [showCc, setShowCc] = useState(false);
   const [replyTo, setReplyTo] = useState(knownEmails[0] || "");
@@ -205,10 +228,6 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
   const [followUpDays, setFollowUpDays] = useState(5);
   const [isSending, setIsSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
-
-  // Quick-reply bottom dock state (mirrors /pipeline AccountGmailInboxView)
-  const [quickReplyText, setQuickReplyText] = useState("");
-  const [quickSendError, setQuickSendError] = useState<string | null>(null);
 
   const primaryReplyTarget =
     activeThread?.lastHumanMessage ?? activeThread?.lastMessage ?? null;
@@ -236,47 +255,68 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
     });
   };
 
+  const findRadarMessageById = (
+    item?: UnifiedGmailMessageItem
+  ): GmailHistoryMessageDto | null => {
+    if (!item) return null;
+    return messages.find((m) => m.id === item.id) ?? null;
+  };
+
   const openInlineComposer = (opts?: {
-    mode?: "reply" | "replyAll" | "new";
+    mode?: UnifiedGmailComposeMode;
     targetMsg?: GmailHistoryMessageDto | null;
     to?: string;
     subject?: string;
     body?: string;
+    preserveBody?: boolean;
   }) => {
-    const isNew = opts?.mode === "new" || !primaryReplyTarget;
+    const requestedMode = opts?.mode ?? "reply";
+    const isNew = requestedMode === "new" || !primaryReplyTarget;
+    const isForward = requestedMode === "forward" && !isNew;
     const refMsg = isNew ? null : opts?.targetMsg ?? primaryReplyTarget;
     const resolved = resolveReplyDraftContext({
-      targetMsg: refMsg,
+      targetMsg: isForward ? null : refMsg,
       myEmail,
-      fallbackEmail: knownEmails[0] || "",
+      fallbackEmail: isForward ? "" : knownEmails[0] || "",
       fallbackSubject:
-        aiPitchDraft?.subject || `Carebeau from Thailand for ${card.companyName}`,
-      replyAll: opts?.mode === "replyAll",
+        isForward && refMsg
+          ? buildForwardSubject(refMsg.subject)
+          : aiPitchDraft?.subject || `Carebeau from Thailand for ${card.companyName}`,
+      replyAll: requestedMode === "replyAll",
     });
 
-    setReplyTo(opts?.to || resolved.to);
-    setReplyCc(resolved.cc);
-    setShowCc(Boolean(resolved.cc));
-    setReplySubject(opts?.subject || resolved.subject);
+    setComposerMode(isNew ? "new" : requestedMode);
+    setComposerTargetMsg(isForward ? null : refMsg);
+    setReplyTo(opts?.to ?? (isForward ? "" : resolved.to));
+    setReplyCc(isForward ? "" : resolved.cc);
+    setShowCc(!isForward && Boolean(resolved.cc));
+    setReplySubject(
+      opts?.subject ||
+        (isForward && refMsg ? buildForwardSubject(refMsg.subject) : resolved.subject)
+    );
     if (opts?.body !== undefined) {
       setReplyBody(opts.body);
-      setQuickReplyText("");
+    } else if (!opts?.preserveBody) {
+      setReplyBody("");
     }
-    setReplyThreadId(resolved.threadId);
-    setReplyInReplyTo(resolved.inReplyTo);
-    setReplyReferences(resolved.references);
-    setReplyQuotedText(resolved.quotedText);
-    setIncludeQuotedContext(Boolean(resolved.quotedText));
-    setComposerIsFollowUp(resolved.isFollowUp);
-    setIsEditingSubject(isNew);
+    setReplyThreadId(isForward ? null : resolved.threadId);
+    setReplyInReplyTo(isForward ? null : resolved.inReplyTo);
+    setReplyReferences(isForward ? null : resolved.references);
+    const quoted =
+      isForward && refMsg
+        ? formatForwardedMessageBlock(refMsg)
+        : resolved.quotedText;
+    setReplyQuotedText(quoted);
+    setIncludeQuotedContext(Boolean(quoted));
+    setComposerIsFollowUp(!isForward && resolved.isFollowUp);
+    setIsEditingSubject(isNew || isForward);
     setSendError(null);
-    setQuickSendError(null);
     setIsComposerOpen(true);
     setInboxViewingThread(true);
+    setOverviewCollapseSignal((n) => n + 1);
     scrollToBottom();
   };
 
-  // Consume optional draft handed off from AI Mode ("Full editor")
   const consumedDraftIdRef = useRef<number>(0);
   useEffect(() => {
     if (!pendingComposerDraft || pendingComposerDraft.id === consumedDraftIdRef.current) {
@@ -330,41 +370,10 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
     });
   };
 
-  const handleQuickReplySend = async () => {
-    const body = quickReplyText.trim();
-    if (!body || isSending || !defaultReplyCtx.to) return;
-    const validRecipients = parseEmailAddressList(defaultReplyCtx.to).filter(
-      (addr) => addr !== myEmail
-    );
-    if (validRecipients.length === 0) {
-      setQuickSendError("Please add a valid customer email address first.");
-      return;
-    }
-
-    setIsSending(true);
-    setQuickSendError(null);
-    try {
-      await onSendGmailPitch({
-        to: validRecipients.join(", "),
-        cc: defaultReplyCtx.cc || null,
-        subject: defaultReplyCtx.subject,
-        body,
-        followUpDays,
-        threadId: defaultReplyCtx.threadId,
-        inReplyTo: defaultReplyCtx.inReplyTo,
-        references: defaultReplyCtx.references,
-        quotedText: defaultReplyCtx.quotedText || null,
-      });
-      setQuickReplyText("");
-      void refreshHistory();
-    } catch (err) {
-      setQuickSendError(err instanceof Error ? err.message : "Failed to send email");
-    } finally {
-      setIsSending(false);
-    }
-  };
-
-  const handleSendSubmit = async (e: React.FormEvent) => {
+  const handleSendSubmit = async (
+    e: React.FormEvent,
+    extras?: UnifiedGmailComposeExtras
+  ) => {
     e.preventDefault();
     if (!replyTo.trim() || !replySubject.trim() || !replyBody.trim() || isSending) {
       return;
@@ -388,12 +397,16 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
       await onSendGmailPitch({
         to: validRecipients.join(", "),
         cc: replyCc.trim() || null,
+        bcc: extras?.bcc || null,
         subject: replySubject.trim(),
         body: replyBody.trim(),
+        signatureHtml: extras?.signatureHtml ?? null,
+        signatureText: extras?.signatureText ?? null,
+        attachments: extras?.attachments ?? null,
         followUpDays,
-        threadId: replyThreadId,
-        inReplyTo: replyInReplyTo,
-        references: replyReferences,
+        threadId: composerMode === "forward" ? null : replyThreadId,
+        inReplyTo: composerMode === "forward" ? null : replyInReplyTo,
+        references: composerMode === "forward" ? null : replyReferences,
         quotedText: includeQuotedContext ? replyQuotedText || null : null,
       });
       setReplyBody("");
@@ -406,6 +419,41 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
     }
   };
 
+  const handleSaveDraft = async (
+    extras?: UnifiedGmailComposeExtras
+  ): Promise<{ saved: boolean; note?: string }> => {
+    const res = await fetch("/api/plan/gmail/draft", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        to: replyTo.trim(),
+        cc: replyCc.trim() || null,
+        bcc: extras?.bcc || null,
+        subject: replySubject.trim() || `Carebeau from Thailand for ${card.companyName}`,
+        body: replyBody.trim(),
+        signatureHtml: extras?.signatureHtml ?? null,
+        signatureText: extras?.signatureText ?? null,
+        attachments: extras?.attachments ?? null,
+        threadId: composerMode === "forward" ? null : replyThreadId,
+        inReplyTo: composerMode === "forward" ? null : replyInReplyTo,
+        references: composerMode === "forward" ? null : replyReferences,
+        quotedText: includeQuotedContext ? replyQuotedText || null : null,
+      }),
+    });
+    const json = (await res.json()) as {
+      success?: boolean;
+      error?: string;
+      draft?: { savedToGmail: boolean; warning?: string };
+    };
+    if (!res.ok || !json.draft) {
+      return { saved: false, note: json.error || "Could not save draft" };
+    }
+    if (!json.draft.savedToGmail) {
+      return { saved: false, note: json.draft.warning || "Reconnect Gmail to enable Drafts" };
+    }
+    return { saved: true, note: "Saved to Gmail Drafts" };
+  };
+
   if (!gmailStatus.connected) {
     return (
       <TrackingGmailDisconnectedState
@@ -416,15 +464,13 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
   }
 
   const showInboxList =
-    viewMode === "inbox" &&
-    threadGroups.length > 1 &&
-    !inboxViewingThread &&
-    !isComposerOpen;
+    threadGroups.length > 1 && !inboxViewingThread && !isComposerOpen;
 
   const handleSelectThread = (threadKey: string) => {
     setSelectedThreadKey(threadKey);
     setInboxViewingThread(true);
     setIsComposerOpen(false);
+    setOverviewCollapseSignal((n) => n + 1);
   };
 
   const latestMessageId =
@@ -435,6 +481,7 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
       <AiOverviewEmptyCtaBar
         scopeBadge="Gmail"
         ctaLabel="Compose Email"
+        onOpenAiMode={() => launchAiModeWithContext({ mode: "resume", scope: "gmail" })}
         onCtaClick={() =>
           openInlineComposer({
             mode: "new",
@@ -454,6 +501,7 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
         activitiesCount={allMessages.length}
         isAwaitingCustomerReply={isAwaitingCustomerReply}
         advisorTurnCount={advisorTurnCount}
+        collapseSignal={overviewCollapseSignal}
         onChangeGoal={onChangeGoal}
         onOpenAdvisor={launchAiModeWithContext}
         onOverviewLoaded={onOverviewLoaded}
@@ -462,29 +510,10 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
 
   return (
     <div className="flex flex-col flex-1 min-h-0">
-      {/* Single 44px Gmail Header with 2-Mode Thread Switcher (Inbox List | Dropdown) */}
-      <TrackingGmailThreadHeader
-        threadGroups={threadGroups}
-        activeThread={activeThread}
-        viewMode={viewMode}
-        isShowingInboxList={showInboxList}
-        onChangeViewMode={handleChangeViewMode}
-        onBackToInbox={() => {
-          setInboxViewingThread(false);
-          setIsComposerOpen(false);
-        }}
-        onSelectThread={handleSelectThread}
-        isValidating={isValidating}
-        connectedEmail={gmailStatus.emailAddress}
-        onRefresh={() => void refreshHistory()}
-        onComposeNew={() => openInlineComposer({ mode: "new" })}
-      />
-
-      {/* Shared Split Viewport (docked fixed-height AI Overview on top, unobstructed Gmail below) */}
       <ScrollableOverviewViewport
         topOverview={gmailOverviewNode}
-        scrollClassName="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-3 hide-scrollbar"
-        contentClassName="flex flex-col gap-3 min-w-0"
+        scrollClassName="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-2.5 hide-scrollbar"
+        contentClassName="flex flex-col gap-2 min-w-0"
         initialScrollToBottom={!showInboxList && messages.length > 0}
         contentLength={showInboxList ? threadGroups.length : messages.length}
         warpBottomLabel="Jump to latest email"
@@ -494,20 +523,50 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
           <div className="space-y-4 pt-2">
             {[1, 2].map((i) => (
               <div key={i} className="flex gap-3 animate-pulse">
-                <div className="w-8 h-8 rounded-full bg-[#3A3B3C] shrink-0" />
+                <div className="w-7 h-7 rounded-full bg-[#3A3B3C] shrink-0" />
                 <div className="flex-1 space-y-2">
                   <div className="h-3 w-40 rounded bg-[#3A3B3C]" />
-                  <div className="h-16 w-full rounded-xl bg-[#3A3B3C]/70" />
+                  <div className="h-14 w-full rounded-xl bg-[#3A3B3C]/70" />
                 </div>
               </div>
             ))}
           </div>
         ) : showInboxList ? (
-          <TrackingGmailInboxList
-            threadGroups={threadGroups}
-            onOpenThread={handleSelectThread}
-          />
-        ) : messages.length === 0 ? (
+          <>
+            {/* Minimal 28px list utility row (Refresh + Compose) — zero extra 44px bar */}
+            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#3A3B3C]/60">
+              <span className="text-[11.5px] font-medium text-slate-400">
+                {threadGroups.length} conversations
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => void refreshHistory()}
+                  disabled={isValidating}
+                  title="Refresh Gmail"
+                  aria-label="Refresh Gmail"
+                  className="p-1 rounded-full text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C] transition-colors cursor-pointer disabled:opacity-40"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isValidating ? "animate-spin" : ""}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openInlineComposer({ mode: "new" })}
+                  title="Compose new email"
+                  aria-label="Compose new email"
+                  className="p-1 rounded-full text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C] transition-colors cursor-pointer"
+                >
+                  <SquarePen className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <UnifiedGmailThreadList
+              threads={unifiedThreads}
+              onSelectThread={handleSelectThread}
+            />
+          </>
+        ) : messages.length === 0 || !activeUnifiedThread ? (
           <TrackingGmailEmptyState
             companyName={card.companyName}
             checkedEmail={history?.connectedEmail || gmailStatus.emailAddress}
@@ -521,30 +580,49 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
             }
           />
         ) : (
-          <TrackingGmailThreadMessages
-            messages={messages}
+          <UnifiedGmailThreadDetail
+            thread={activeUnifiedThread}
+            canGoBack={threadGroups.length > 1}
+            totalThreadsCount={threadGroups.length}
+            onBackToList={() => {
+              setInboxViewingThread(false);
+              setIsComposerOpen(false);
+            }}
+            headerActions={{
+              isValidating,
+              onRefresh: () => void refreshHistory(),
+              onComposeNew: () => openInlineComposer({ mode: "new" }),
+            }}
             expandedIds={expandedIds}
             onToggleExpand={(msgId, nextVal) =>
               setExpandedIds((prev) => ({ ...prev, [msgId]: nextVal }))
             }
-            onReplyMessage={(msg) => openInlineComposer({ mode: "reply", targetMsg: msg })}
-          />
-        )}
-
-        {/* Bottom-of-Thread Action Pills (Matches /pipeline AccountGmailInboxView) */}
-        {!showInboxList && messages.length > 0 && !isComposerOpen && (
-          <TrackingGmailThreadActionPills
+            isComposerOpen={isComposerOpen}
             isAwaitingCustomerReply={isAwaitingCustomerReply}
-            recipientEmail={defaultReplyCtx.to}
             canReplyAll={defaultReplyCtx.canReplyAll}
-            onReply={() => openInlineComposer({ mode: "reply" })}
-            onReplyAll={() => openInlineComposer({ mode: "replyAll" })}
+            onReply={(msg) =>
+              openInlineComposer({ mode: "reply", targetMsg: findRadarMessageById(msg) })
+            }
+            onReplyAll={(msg) =>
+              openInlineComposer({ mode: "replyAll", targetMsg: findRadarMessageById(msg) })
+            }
+            onForward={(msg) =>
+              openInlineComposer({ mode: "forward", targetMsg: findRadarMessageById(msg) })
+            }
           />
         )}
 
-        {/* Native Gmail Inline Reply / Follow-up / Compose Card */}
         {isComposerOpen && (
-          <TrackingGmailReplyCard
+          <UnifiedGmailComposer
+            mode={composerMode}
+            canReplyAll={defaultReplyCtx.canReplyAll}
+            onChangeMode={(nextMode) =>
+              openInlineComposer({
+                mode: nextMode,
+                targetMsg: composerTargetMsg ?? primaryReplyTarget,
+                preserveBody: true,
+              })
+            }
             replyTo={replyTo}
             onReplyToChange={setReplyTo}
             replyCc={replyCc}
@@ -553,15 +631,15 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
             onEnableCc={() => setShowCc(true)}
             replySubject={replySubject}
             onReplySubjectChange={setReplySubject}
-            replyBody={replyBody}
-            onReplyBodyChange={setReplyBody}
             isEditingSubject={isEditingSubject}
             onEnableSubjectEdit={() => setIsEditingSubject(true)}
-            isFollowUp={composerIsFollowUp}
+            replyBody={replyBody}
+            onReplyBodyChange={setReplyBody}
+            knownEmails={knownEmails}
             hasQuotedContext={Boolean(replyQuotedText)}
             includeQuotedContext={includeQuotedContext}
             onToggleQuotedContext={() => setIncludeQuotedContext((v) => !v)}
-            knownEmails={knownEmails}
+            isFollowUp={composerIsFollowUp}
             followUpDays={followUpDays}
             onFollowUpDaysChange={setFollowUpDays}
             isSending={isSending}
@@ -571,6 +649,34 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
               if (!aiPitchDraft) return;
               if (aiPitchDraft.subject) setReplySubject(aiPitchDraft.subject);
               setReplyBody(aiPitchDraft.body);
+            }}
+            onSaveDraft={handleSaveDraft}
+            onAiDraft={async ({ instruction, refineMode }) => {
+              const res = await fetch("/api/plan/gmail/suggest-reply", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  entityId: card.id,
+                  messages,
+                  mode: composerMode,
+                  userGuidance: instruction || undefined,
+                  currentDraft: replyBody.trim() || undefined,
+                  refineMode: refineMode ?? undefined,
+                }),
+              });
+              const json = (await res.json()) as {
+                success?: boolean;
+                error?: string;
+                suggestion?: AiReplySuggestionDto;
+              };
+              if (!res.ok || !json.suggestion) {
+                throw new Error(json.error || "Could not generate email draft");
+              }
+              return {
+                subject: json.suggestion.replySubject,
+                bodyEn: json.suggestion.replyBodyEn,
+                bodyTh: json.suggestion.replyBodyTh,
+              };
             }}
             onDiscard={() => {
               setIsComposerOpen(false);
@@ -582,67 +688,6 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
 
         <div ref={bottomAnchorRef} />
       </ScrollableOverviewViewport>
-
-      {/* Activity-Matched Bottom Quick-Reply Dock (Matches /pipeline AccountGmailInboxView) */}
-      {!showInboxList && activeThread && defaultReplyCtx.to && !isComposerOpen && (
-        <DrawerChatDock
-          dockPortalId="tracking-panel-activity-dock"
-          value={quickReplyText}
-          onChange={(val) => {
-            setQuickReplyText(val);
-            if (quickSendError) setQuickSendError(null);
-          }}
-          onSubmit={() => void handleQuickReplySend()}
-          submitOnEnter={false}
-          isSending={isSending}
-          placeholder={`Reply to ${defaultReplyCtx.to}...`}
-          sendTitle="Send email reply (⌘Enter)"
-          sendAriaLabel="Send email reply"
-          topBanner={
-            quickSendError ? (
-              <div className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-rose-300">
-                <span className="truncate">{quickSendError}</span>
-                <button
-                  type="button"
-                  onClick={() => setQuickSendError(null)}
-                  className="p-0.5 text-slate-400 hover:text-white cursor-pointer shrink-0"
-                  aria-label="Dismiss error"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            ) : quickReplyText.trim() ? (
-              <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-slate-400">
-                <span className="truncate">
-                  Replying to <span className="text-slate-200">{defaultReplyCtx.to}</span> · ⌘↵ to send
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    openInlineComposer({ mode: "reply", body: quickReplyText })
-                  }
-                  className="text-[#C7F33C] hover:underline font-medium shrink-0 cursor-pointer"
-                >
-                  Full editor
-                </button>
-              </div>
-            ) : undefined
-          }
-          leftActions={
-            <button
-              type="button"
-              onClick={() =>
-                openInlineComposer({ mode: "reply", body: quickReplyText })
-              }
-              className={DRAWER_CHAT_ICON_BUTTON_CLASS}
-              title="Open full email editor (To, Cc, Subject)"
-              aria-label="Open full email editor"
-            >
-              <SquarePen className="w-3.5 h-3.5" />
-            </button>
-          }
-        />
-      )}
     </div>
   );
 });

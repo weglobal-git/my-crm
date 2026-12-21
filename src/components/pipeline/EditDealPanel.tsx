@@ -65,7 +65,7 @@ const SharedMediaTab = dynamic(loadSharedMediaTab, { ssr: false });
 const loadDealSystemLogsTab = () => import("./DealSystemLogsTab").then((m) => m.DealSystemLogsTab);
 const DealSystemLogsTab = dynamic(loadDealSystemLogsTab, { ssr: false });
 import { buildActivityWorkspaceSubTabs } from "./DealInboxTab";
-import type { AiAdvisorLaunchRequest, AiAdvisorTurn } from "./DealAiAdvisorDrawer";
+import { useDealAdvisorSession } from "./useDealAdvisorSession";
 const loadDealInboxTab = () => import("./DealInboxTab").then((m) => m.DealInboxTab);
 const DealInboxTab = dynamic(loadDealInboxTab, { ssr: false });
 const DealAiAdvisorDrawer = dynamic(() => import("./DealAiAdvisorDrawer").then((m) => m.DealAiAdvisorDrawer), { ssr: false });
@@ -625,25 +625,17 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     }
   };
 
-  const [hasOpenedAdvisor, setHasOpenedAdvisor] = useState(false);
-  const [isAdvisorOpen, setIsAdvisorOpen] = useState(false);
-  const [advisorTurns, setAdvisorTurns] = useState<AiAdvisorTurn[]>([]);
-  const [advisorLaunch, setAdvisorLaunch] = useState<AiAdvisorLaunchRequest | null>(null);
-  const advisorLaunchSeqRef = useRef(0);
-  const [prevAdvisorDealId, setPrevAdvisorDealId] = useState(deal.id);
-  if (deal.id !== prevAdvisorDealId) {
-    setPrevAdvisorDealId(deal.id);
-    setHasOpenedAdvisor(false);
-    setIsAdvisorOpen(false);
-    setAdvisorTurns([]);
-    setAdvisorLaunch(null);
-  }
-  const openAiAdvisor = (req: Omit<AiAdvisorLaunchRequest, 'id'>) => {
-    advisorLaunchSeqRef.current += 1;
-    setHasOpenedAdvisor(true);
-    setAdvisorLaunch({ ...req, id: advisorLaunchSeqRef.current });
-    setIsAdvisorOpen(true);
-  };
+  const {
+    hasOpenedAdvisor,
+    isAdvisorOpen,
+    setIsAdvisorOpen,
+    activeAdvisorTurns,
+    setAdvisorTurnsForScope,
+    advisorLaunch,
+    setAdvisorLaunch,
+    openAiAdvisor,
+    handleWorkspaceHighlightAsk,
+  } = useDealAdvisorSession(deal.id, activeOverviewScope);
 
   const handleAdvisorActionExecuted = (result: {
     actionType: AiAdvisorActionType;
@@ -1066,10 +1058,9 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       <SlideOverPanel
         isOpen={isOpen}
         onClose={onClose}
-        size="default"
-        layer="drawer"
-        hideHeader
-        noBodyPadding
+        size="default" layer="drawer" hideHeader noBodyPadding
+        leftCompanionOpen={isAdvisorOpen} leftCompanionHostId="deal-panel-ai-companion-host"
+        onWorkspaceHighlightAsk={handleWorkspaceHighlightAsk}
         closeOnEscape={false}
         ariaLabel={topic || "Deal Details"}
       >
@@ -1302,7 +1293,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                 void mutateAiOverview({ success: true, data: next }, false);
               }}
               onOpenAdvisor={openAiAdvisor}
-              advisorTurnCount={advisorTurns.length}
+              advisorTurnCount={activeAdvisorTurns.length}
               onSelectSource={(src) => {
                 if (!canShowInboxSubTabs) return;
                 if (src === 'EMAIL') setActiveTab('gmail');
@@ -1334,7 +1325,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                   : undefined
               }
               canDecideAiPlan={canDecideAiPlan}
-              advisorTurnCount={advisorTurns.length}
+              advisorTurnCount={activeAdvisorTurns.length}
               onOpenAdvisor={openAiAdvisor}
               onRefreshAiOverview={handleRefreshAiOverview}
               onMarkAiHandled={handleMarkAiHandled}
@@ -1455,20 +1446,16 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       {/* Slide-in Omnichannel AI Advisor (shared across Activity / Gmail / WhatsApp / LINE) */}
       {hasOpenedAdvisor && (
         <DealAiAdvisorDrawer
-          isOpen={isAdvisorOpen}
-          onClose={() => setIsAdvisorOpen(false)}
-          dealId={deal.id}
-          dealTopic={topic}
+          isOpen={isAdvisorOpen} onClose={() => setIsAdvisorOpen(false)}
+          dealId={deal.id} dealTopic={topic} scope={activeOverviewScope}
           companyId={deal.company?.id ?? null}
           companyName={deal.company?.displayName || deal.company?.name || null}
-          overview={aiOverview}
+          overview={isActiveChannelReadyForAi ? aiOverview : null}
           canDecide={canDecideAiPlan}
           hasPendingAiPlan={Boolean(deal.hasPendingAiPlan)}
           isEmptyNewCard={localActivityLogs.length === 0 && (aiOverview?.sourcePreviews.length ?? 0) === 0 && !deal.hasPendingAiPlan}
-          turns={advisorTurns}
-          setTurns={setAdvisorTurns}
-          launchRequest={advisorLaunch}
-          onLaunchHandled={() => setAdvisorLaunch(null)}
+          turns={activeAdvisorTurns} setTurnsForScope={setAdvisorTurnsForScope}
+          launchRequest={advisorLaunch} onLaunchHandled={() => setAdvisorLaunch(null)}
           onRefreshOverview={handleRefreshAiOverview}
           onOverviewUpdated={(next) => void mutateAiOverview({ success: true, data: next }, false)}
           onActionExecuted={handleAdvisorActionExecuted}

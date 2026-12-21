@@ -3,7 +3,9 @@ import test from "node:test";
 import {
   buildCompactTrackingOverviewPrompt,
   buildZeroTokenEmptyOverview,
+  computeBangkokCalendarDaysDiff,
   computeTrackingOverviewFingerprint,
+  formatBangkokDateAnchor,
   type TrackingOverviewContextInput,
 } from "./tracking-ai-overview";
 
@@ -81,4 +83,28 @@ test("tracking-ai-overview: empty card returns deterministic 0-token Thai overvi
   assert.equal(empty.tokensUsed, 0);
   assert.equal(empty.modelUsed, "zero-token-local");
   assert.equal(empty.bullets.length, 3);
+});
+
+test("tracking-ai-overview: Bangkok date anchor, exact elapsed days (Dec 7 -> Dec 21 = 14d), and cache busting", () => {
+  const dec21Bkk = new Date("2026-12-21T03:35:00.000Z"); // 10:35 Asia/Bangkok
+  const anchor = formatBangkokDateAnchor(dec21Bkk);
+  assert.equal(anchor.todayIso, "2026-12-21");
+  assert.match(anchor.todayThaiDisplay, /21.*2569.*2026-12-21/);
+
+  // Regression: Nirvasian email sent 7 Dec 2026 -> on 21 Dec 2026 MUST be 14 days (never 3-4 days)
+  assert.equal(computeBangkokCalendarDaysDiff("2026-12-07T08:00:00.000Z", dec21Bkk), 14);
+  assert.equal(computeBangkokCalendarDaysDiff("2026-12-20T18:00:00.000Z", dec21Bkk), 0); // 01:00 BKK on 21 Dec
+
+  // Cache fingerprint MUST change when daysSinceLastContact progresses from 4 to 14
+  const fpDay4 = computeTrackingOverviewFingerprint(makeInput({ daysSinceLastContact: 4 }));
+  const fpDay14 = computeTrackingOverviewFingerprint(makeInput({ daysSinceLastContact: 14 }));
+  assert.notEqual(fpDay4, fpDay14);
+
+  const prompt = buildCompactTrackingOverviewPrompt(
+    makeInput({ daysSinceLastContact: 14 }),
+    dec21Bkk
+  );
+  assert.ok(prompt.includes("TODAY (Asia/Bangkok):"));
+  assert.ok(prompt.includes("2026-12-21"));
+  assert.ok(prompt.includes("14 calendar days ago"));
 });

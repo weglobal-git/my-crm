@@ -3,27 +3,39 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useSWRConfig } from 'swr';
 import { clearPipelineCardChannelAlert } from '@/lib/pipeline-board-alerts';
-import {
-  Check,
-  Loader2,
-  Search,
-  X,
-} from 'lucide-react';
+import { CornerDownRight } from 'lucide-react';
 import {
   askDealAiAdvisor,
   executeDealAiAdvisorAction,
-  getCatalogOptionsForAiProductMapping,
-  resolveDealUnknownProductTerm,
 } from '@/lib/actions/ai-agent';
 import {
   parseAdvisorSlashCommand,
   type AdvisorSlashCommandName,
 } from '@/lib/ai-agent/slash-commands';
-import { expandThaiCosmeticSearchText } from '@/lib/ai-agent/product-brain-policy';
-import { FlatSelect } from '@/components/ui/FormControls';
+import {
+  buildHighlightTurnDisplayText,
+  reindexAnnotations,
+} from '@/lib/ai-agent/highlight-annotations';
 import { GeminiIcon } from '@/components/ui/GeminiIcon';
+import { AiOverviewShell } from '@/components/ui/AiOverviewShell';
 import { DrawerChatDock } from '@/components/ui/DrawerChatDock';
+import {
+  AiAnnotationChipBar,
+  AiTurnAnnotationBadges,
+} from '@/components/ui/AiAnnotationChipBar';
+import {
+  AiHighlightAnnotationLayer,
+  type AiHighlightLayerHandle,
+} from '@/components/ui/AiHighlightAnnotationLayer';
+import { AiModeMediaGallery } from '@/components/ui/AiModeMediaGallery';
+import {
+  UnifiedGmailComposer,
+  type UnifiedGmailComposeExtras,
+} from '@/components/ui/gmail/UnifiedGmailComposer';
+import { draftAccountGmailWithAiAction } from '@/lib/actions/account-gmail';
+import { createDealEmailBilingualHandlers } from '@/lib/gmail/unified-gmail-bilingual-client';
 import { BilingualDraftEditor } from '@/components/pipeline/BilingualDraftEditor';
+import { DealUnknownProductsMapper } from '@/components/pipeline/DealUnknownProductsMapper';
 import {
   AiModeDraftActionCard,
   AiModeFormattedText,
@@ -32,9 +44,11 @@ import {
 import type {
   AiAdvisorActionType,
   AiAdvisorDraftAction,
+  AiAdvisorMediaAttachment,
+  AiHighlightAnnotation,
+  AiOverviewScope,
   AiOverviewSourceKind,
   AiOverviewUnknownProduct,
-  CatalogProductPickerOption,
   DealAiOverviewDTO,
 } from '@/lib/ai-agent/types';
 
@@ -52,8 +66,11 @@ export interface AiAdvisorTurn {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  annotations?: AiHighlightAnnotation[];
   sources?: AiOverviewSourceKind[];
   clarifyingQuestions?: string[];
+  followUpSuggestions?: string[];
+  attachments?: AiAdvisorMediaAttachment[];
   suggestedNextCommand?: AdvisorSlashCommandName | null;
   draftAction?: AiAdvisorDraftAction | null;
   editedDraftText?: string;
@@ -75,6 +92,7 @@ export interface AiAdvisorLaunchRequest {
   prompt?: string;
   requestedActionType?: AiAdvisorActionType;
   displayLabel?: string;
+  annotations?: AiHighlightAnnotation[];
   emailContext?: AiAdvisorEmailContext;
 }
 
@@ -83,6 +101,7 @@ export interface DealAiAdvisorDrawerProps {
   onClose: () => void;
   dealId: string;
   dealTopic: string;
+  scope?: AiOverviewScope;
   companyId?: string | null;
   companyName?: string | null;
   overview: DealAiOverviewDTO | null;
@@ -90,7 +109,10 @@ export interface DealAiAdvisorDrawerProps {
   hasPendingAiPlan?: boolean;
   isEmptyNewCard?: boolean;
   turns: AiAdvisorTurn[];
-  setTurns: React.Dispatch<React.SetStateAction<AiAdvisorTurn[]>>;
+  setTurnsForScope: (
+    targetScope: AiOverviewScope,
+    updater: React.SetStateAction<AiAdvisorTurn[]>
+  ) => void;
   launchRequest: AiAdvisorLaunchRequest | null;
   onLaunchHandled: () => void;
   onRefreshOverview?: () => Promise<void>;
@@ -164,6 +186,7 @@ export function DealAiAdvisorDrawer({
   onClose,
   dealId,
   dealTopic,
+  scope = 'activity',
   companyId,
   companyName,
   overview,
@@ -171,7 +194,7 @@ export function DealAiAdvisorDrawer({
   hasPendingAiPlan = false,
   isEmptyNewCard = false,
   turns,
-  setTurns,
+  setTurnsForScope,
   launchRequest,
   onLaunchHandled,
   onRefreshOverview,
@@ -180,17 +203,21 @@ export function DealAiAdvisorDrawer({
   toast,
 }: DealAiAdvisorDrawerProps) {
   const [question, setQuestion] = useState('');
-  const [isAsking, setIsAsking] = useState(false);
+  const [askingScope, setAskingScope] = useState<AiOverviewScope | null>(null);
+  const isAsking = askingScope === scope;
+  const [pendingAnnotations, setPendingAnnotations] = useState<AiHighlightAnnotation[]>([]);
+  const highlightLayerRef = useRef<AiHighlightLayerHandle | null>(null);
 
-  // Shared Product Brain mapper state
-  const [mappingPhrase, setMappingPhrase] = useState<string | null>(null);
-  const [catalogOptions, setCatalogOptions] = useState<CatalogProductPickerOption[]>([]);
-  const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
-  const [catalogSearch, setCatalogSearch] = useState('');
-  const [selectedProductId, setSelectedProductId] = useState('');
-  const [selectedVariantId, setSelectedVariantId] = useState('');
-  const [mappingScope, setMappingScope] = useState<'GLOBAL' | 'CUSTOMER'>('GLOBAL');
-  const [resolvingPhrase, setResolvingPhrase] = useState<string | null>(null);
+  const setTurns = (updater: React.SetStateAction<AiAdvisorTurn[]>) => {
+    setTurnsForScope(scope, updater);
+  };
+
+  const scopeResetKey = `${dealId}:${scope}`;
+  const [prevScopeResetKey, setPrevScopeResetKey] = useState(scopeResetKey);
+  if (scopeResetKey !== prevScopeResetKey) {
+    setPrevScopeResetKey(scopeResetKey);
+    setPendingAnnotations([]);
+  }
 
   const { mutate: globalMutate } = useSWRConfig();
   const [activeEmailCtx, setActiveEmailCtx] = useState<AiAdvisorEmailContext | null>(null);
@@ -202,21 +229,28 @@ export function DealAiAdvisorDrawer({
     requestedActionType?: AiAdvisorActionType,
     displayLabel?: string,
     snapshotTurns: AiAdvisorTurn[] = turns,
-    emailContext?: AiAdvisorEmailContext | null
+    emailContext?: AiAdvisorEmailContext | null,
+    annotations?: AiHighlightAnnotation[]
   ) => {
     const trimmed = rawPrompt.trim();
-    if (!trimmed) return;
+    const attachedAnnotations = annotations && annotations.length > 0 ? annotations : undefined;
+    if (!trimmed && !attachedAnnotations) return;
 
     const effectiveEmailCtx = emailContext !== undefined ? emailContext : activeEmailCtx;
 
     const parsedSlash = parseAdvisorSlashCommand(trimmed);
     const effectiveActionType = requestedActionType ?? parsedSlash.actionType ?? undefined;
-    const userText = displayLabel || trimmed;
+    const userText =
+      displayLabel ||
+      (attachedAnnotations
+        ? buildHighlightTurnDisplayText(attachedAnnotations, trimmed)
+        : trimmed);
     const baseSeq = snapshotTurns.length + 1;
     const userTurnId = `u_${baseSeq}_${userText.length}`;
 
+    const requestScope = scope;
     const overviewSeed =
-      snapshotTurns.length === 0 && overview
+      snapshotTurns.length === 0 && overview && (!overview.scope || overview.scope === requestScope)
         ? [{ role: 'assistant' as const, text: buildOverviewSeedHistoryText(overview) }]
         : [];
 
@@ -231,16 +265,29 @@ export function DealAiAdvisorDrawer({
       })),
     ];
 
-    setTurns((prev) => [...prev, { id: userTurnId, role: 'user', text: userText }]);
+    setTurnsForScope(requestScope, (prev) => [
+      ...prev,
+      {
+        id: userTurnId,
+        role: 'user',
+        text: attachedAnnotations && !trimmed ? '' : userText,
+        annotations: attachedAnnotations,
+      },
+    ]);
     setQuestion('');
-    setIsAsking(true);
+    setPendingAnnotations([]);
+    highlightLayerRef.current?.syncVisuals([]);
+    highlightLayerRef.current?.dismissFloating();
+    setAskingScope(requestScope);
 
     try {
       const res = await askDealAiAdvisor({
         dealId,
+        scope: requestScope,
         question: trimmed,
         history: historySnapshot,
         requestedActionType: effectiveActionType,
+        annotations: attachedAnnotations,
       });
 
       if (!res.success || !res.data) {
@@ -273,7 +320,7 @@ export function DealAiAdvisorDrawer({
           : data.draftAction
         : null;
 
-      setTurns((prev) => [
+      setTurnsForScope(requestScope, (prev) => [
         ...prev,
         {
           id: `a_${prev.length + 1}_${data.replyText.length}`,
@@ -281,6 +328,8 @@ export function DealAiAdvisorDrawer({
           text: data.replyText,
           sources: data.sources,
           clarifyingQuestions: data.clarifyingQuestions ?? [],
+          followUpSuggestions: data.followUpSuggestions ?? [],
+          attachments: data.attachments ?? [],
           suggestedNextCommand: data.suggestedNextCommand ?? null,
           draftAction: mergedDraft,
           editedDraftText: mergedDraft?.draftText ?? '',
@@ -300,7 +349,7 @@ export function DealAiAdvisorDrawer({
         type: 'error',
       });
     } finally {
-      setIsAsking(false);
+      setAskingScope((prev) => (prev === requestScope ? null : prev));
     }
   };
 
@@ -317,13 +366,14 @@ export function DealAiAdvisorDrawer({
       if (req.emailContext) {
         setActiveEmailCtx(req.emailContext);
       }
-      if (req.mode === 'ask' && req.prompt?.trim()) {
+      if (req.mode === 'ask' && (req.prompt?.trim() || (req.annotations && req.annotations.length > 0))) {
         void runAsk(
-          req.prompt,
+          req.prompt ?? '',
           req.requestedActionType,
           req.displayLabel,
           currentTurns,
-          req.emailContext ?? activeEmailCtx
+          req.emailContext ?? activeEmailCtx,
+          req.annotations
         );
       } else {
         inputRef.current?.focus();
@@ -334,13 +384,32 @@ export function DealAiAdvisorDrawer({
 
   const handleSubmitInput = () => {
     const trimmed = question.trim();
-    if (!trimmed || isAsking) return;
-    void runAsk(trimmed);
+    if ((!trimmed && pendingAnnotations.length === 0) || isAsking) return;
+    void runAsk(
+      trimmed,
+      undefined,
+      undefined,
+      turns,
+      activeEmailCtx,
+      pendingAnnotations.length > 0 ? pendingAnnotations : undefined
+    );
+  };
+
+  const handleRemoveAnnotation = (id: string) => {
+    const next = reindexAnnotations(pendingAnnotations.filter((a) => a.id !== id));
+    setPendingAnnotations(next);
+    highlightLayerRef.current?.syncVisuals(next);
+  };
+
+  const handleClearAnnotations = () => {
+    setPendingAnnotations([]);
+    highlightLayerRef.current?.syncVisuals([]);
+    highlightLayerRef.current?.dismissFloating();
   };
 
   const handleApproveDraft = async (
     turn: AiAdvisorTurn,
-    options?: { saveAsGmailDraft?: boolean }
+    options?: { saveAsGmailDraft?: boolean; extras?: UnifiedGmailComposeExtras }
   ) => {
     if (!canDecide || !turn.draftAction || turn.actionStatus === 'EXECUTING') return;
     const finalText = (turn.editedDraftText ?? turn.draftAction.draftText).trim();
@@ -377,6 +446,7 @@ export function DealAiAdvisorDrawer({
           turn.draftAction.channel === 'EMAIL'
             ? (turn.editedEmailCc ?? turn.draftAction.emailCc ?? '').trim() || null
             : null,
+        emailBcc: turn.draftAction.channel === 'EMAIL' ? options?.extras?.bcc || null : null,
         emailSubject:
           turn.draftAction.channel === 'EMAIL'
             ? (turn.editedEmailSubject ?? turn.draftAction.emailSubject ?? '').trim()
@@ -388,6 +458,12 @@ export function DealAiAdvisorDrawer({
         emailThreadId: turn.draftAction.emailThreadId ?? null,
         emailInReplyTo: turn.draftAction.emailInReplyTo ?? null,
         emailReferences: turn.draftAction.emailReferences ?? null,
+        signatureHtml:
+          turn.draftAction.channel === 'EMAIL' ? options?.extras?.signatureHtml ?? null : null,
+        signatureText:
+          turn.draftAction.channel === 'EMAIL' ? options?.extras?.signatureText ?? null : null,
+        attachments:
+          turn.draftAction.channel === 'EMAIL' ? options?.extras?.attachments ?? null : null,
         saveAsGmailDraft: saveAsDraft,
         grade: turn.draftAction.grade,
         dueDateIso: turn.draftAction.dueDateIso,
@@ -440,26 +516,6 @@ export function DealAiAdvisorDrawer({
     }
   };
 
-  const handleOpenProductMapper = async (rawPhrase: string) => {
-    setMappingPhrase(rawPhrase);
-    setCatalogSearch(rawPhrase);
-    setSelectedProductId('');
-    setSelectedVariantId('');
-    setMappingScope('GLOBAL');
-
-    if (catalogOptions.length === 0 && !isLoadingCatalog) {
-      setIsLoadingCatalog(true);
-      try {
-        const res = await getCatalogOptionsForAiProductMapping();
-        if (res.success && res.data) {
-          setCatalogOptions(res.data);
-        }
-      } finally {
-        setIsLoadingCatalog(false);
-      }
-    }
-  };
-
   const removeUnknownPhraseLocally = (phrase: string) => {
     const lower = phrase.trim().toLowerCase();
     if (overview && onOverviewUpdated) {
@@ -484,76 +540,6 @@ export function DealAiAdvisorDrawer({
     );
   };
 
-  const handleSaveProductMapping = async () => {
-    if (!mappingPhrase || !selectedProductId || resolvingPhrase) return;
-    setResolvingPhrase(mappingPhrase);
-    try {
-      const res = await resolveDealUnknownProductTerm({
-        dealId,
-        rawPhrase: mappingPhrase,
-        decision: 'MAP_TO_PRODUCT',
-        productId: selectedProductId,
-        variantId: selectedVariantId || null,
-        scope: mappingScope,
-      });
-      if (!res.success) {
-        toast({ title: 'Failed to save product mapping', description: res.error, type: 'error' });
-        return;
-      }
-      removeUnknownPhraseLocally(mappingPhrase);
-      setMappingPhrase(null);
-      toast({
-        title: 'Saved to Shared AI Product Memory',
-        description: 'Both AI Advisor and AI Quick Quote now recognize this term.',
-        type: 'success',
-      });
-      void onRefreshOverview?.();
-    } finally {
-      setResolvingPhrase(null);
-    }
-  };
-
-  const handleDismissNotOurProduct = async (rawPhrase: string) => {
-    if (resolvingPhrase) return;
-    setResolvingPhrase(rawPhrase);
-    try {
-      const res = await resolveDealUnknownProductTerm({
-        dealId,
-        rawPhrase,
-        decision: 'NOT_OUR_PRODUCT',
-      });
-      if (!res.success) {
-        toast({ title: 'Could not dismiss term', description: res.error, type: 'error' });
-        return;
-      }
-      removeUnknownPhraseLocally(rawPhrase);
-      if (mappingPhrase === rawPhrase) setMappingPhrase(null);
-      toast({
-        title: 'Marked as non-catalog product',
-        description: `"${rawPhrase}" will not be saved to Product Memory.`,
-        type: 'info',
-      });
-    } finally {
-      setResolvingPhrase(null);
-    }
-  };
-
-  const filteredCatalog = catalogOptions
-    .filter((p) => {
-      const q = catalogSearch.trim().toLowerCase();
-      if (!q) return true;
-      const expandedTokens = expandThaiCosmeticSearchText(q)
-        .split(/\s+/)
-        .filter((tok) => tok.length >= 2);
-      const target = [p.productName, p.brand || '', ...p.variants.map((v) => v.formula)]
-        .join(' ')
-        .toLowerCase();
-      return target.includes(q) || expandedTokens.some((tok) => target.includes(tok));
-    })
-    .slice(0, 12);
-
-  const selectedProductObj = catalogOptions.find((p) => p.productId === selectedProductId) || null;
-
   const turnUnknownProducts: AiOverviewUnknownProduct[] = [];
   const seenUnknowns = new Set<string>();
   for (const item of turns.flatMap((t) => t.unknownProducts ?? [])) {
@@ -567,30 +553,81 @@ export function DealAiAdvisorDrawer({
   void isEmptyNewCard;
 
   const isLaunchingPrompt = Boolean(
-    isOpen && launchRequest && launchRequest.mode !== 'resume' && launchRequest.prompt?.trim()
+    isOpen &&
+      launchRequest &&
+      launchRequest.mode !== 'resume' &&
+      (launchRequest.prompt?.trim() || (launchRequest.annotations && launchRequest.annotations.length > 0))
   );
+
+  const lastAssistantTurnId =
+    [...turns].reverse().find((t) => t.role === 'assistant')?.id ?? null;
+
+  const channelLabel =
+    scope === 'gmail'
+      ? 'Gmail'
+      : scope === 'whatsapp'
+        ? 'WhatsApp'
+        : scope === 'line'
+          ? 'LINE'
+          : 'Activity';
+  const scopedOverview =
+    overview && (!overview.scope || overview.scope === scope) ? overview : null;
 
   return (
     <AiModeSlideContainer
       isOpen={isOpen}
-      onClose={onClose}
-      portalHostId="deal-panel-slide-host"
+      onClose={() => {
+        highlightLayerRef.current?.dismissFloating();
+        onClose();
+      }}
+      portalHostId="deal-panel-ai-companion-host"
+      splitLayout
       title={dealTopic}
-      backAriaLabel="Back to Activity"
+      scopeBadge={channelLabel}
+      backAriaLabel={`Back to ${channelLabel}`}
       canReset={turns.length > 0}
-      onReset={() => setTurns([])}
+      onReset={() => {
+        setTurns([]);
+        handleClearAnnotations();
+      }}
       isEmpty={turns.length === 0}
       isThinking={isAsking || isLaunchingPrompt}
       scrollTrigger={turns.length}
+      onStreamScroll={() => highlightLayerRef.current?.dismissFloating()}
+      dockedOverview={
+        scopedOverview ? (
+          <AiOverviewShell
+            variant="bubble"
+            scopeBadge={scope === 'activity' ? null : channelLabel}
+            content={scopedOverview}
+            isLoading={false}
+            onRefresh={onRefreshOverview ? () => void onRefreshOverview() : undefined}
+            resetKey={`${dealId}:${scope}:docked`}
+          />
+        ) : undefined
+      }
+      wrapStream={(stream) => (
+        <AiHighlightAnnotationLayer
+          ref={highlightLayerRef}
+          surface="advisor"
+          highlightKey="crm-ai-mode-pin"
+          annotations={pendingAnnotations}
+          onChangeAnnotations={setPendingAnnotations}
+          disabled={isAsking}
+          className="flex flex-col gap-5 flex-1"
+        >
+          {stream}
+        </AiHighlightAnnotationLayer>
+      )}
       emptyState={
-        <div className="my-auto flex flex-col items-center text-center px-4 py-8 gap-3">
-          <GeminiIcon className="w-7 h-7 text-[#8AB4F8]" />
-          <div className="space-y-1.5 max-w-sm">
-            <h3 className="text-[15px] font-medium text-[#E8EAED]">
-              Ask anything about this deal
+        <div className="my-auto flex flex-col items-center text-center px-4 py-6 gap-3">
+          <GeminiIcon className="w-6 h-6 text-[#8AB4F8]" />
+          <div className="space-y-1 max-w-sm">
+            <h3 className="text-[14.5px] font-medium text-[#E8EAED]">
+              Ask anything about {channelLabel}
             </h3>
-            <p className="text-[13px] text-[#9AA0A6] leading-relaxed">
-              Discuss strategy, check catalog specs, or tell AI how you want to reply.
+            <p className="text-[12.5px] text-[#9AA0A6] leading-relaxed">
+              Isolated to this {channelLabel} channel — highlight text above to pin questions or ask AI to summarize or draft replies.
             </p>
           </div>
         </div>
@@ -598,368 +635,337 @@ export function DealAiAdvisorDrawer({
       bottomDock={
         <DrawerChatDock
           inputRef={inputRef}
+          topBanner={
+            <AiAnnotationChipBar
+              annotations={pendingAnnotations}
+              onRemove={handleRemoveAnnotation}
+              onClearAll={handleClearAnnotations}
+            />
+          }
           value={question}
           onChange={setQuestion}
           onSubmit={handleSubmitInput}
+          allowEmptySubmit={pendingAnnotations.length > 0}
           isSending={isAsking}
-          placeholder="Ask anything or tell AI how to reply..."
+          placeholder={
+            pendingAnnotations.length > 0
+              ? 'Add an optional note or press Enter to ask about pinned highlights...'
+              : 'Ask anything, highlight text to pin, or tell AI how to reply...'
+          }
           sendTitle="Send (Enter)"
           sendAriaLabel="Send message"
         />
       }
     >
-      {turns.map((turn) => {
-        const isEmailDraft =
-          turn.draftAction?.actionType === 'SEND_EXTERNAL_REPLY' &&
-          turn.draftAction?.channel === 'EMAIL';
+      <div className="flex flex-col gap-6">
+        {turns.map((turn) => {
+          const isEmailDraft =
+            turn.draftAction?.actionType === 'SEND_EXTERNAL_REPLY' &&
+            turn.draftAction?.channel === 'EMAIL';
+          const isLatestAssistant = turn.id === lastAssistantTurnId;
 
-        return (
-          <div
-            key={turn.id}
-            className={`flex flex-col gap-3 ${
-              turn.role === 'user' ? 'items-end' : 'items-start'
-            }`}
-          >
-            {turn.role === 'user' ? (
-              <div className="max-w-[85%] rounded-[20px] rounded-tr-[6px] bg-[#28292C] px-4 py-2.5 text-[14px] text-[#E8EAED] leading-relaxed whitespace-pre-wrap">
-                {turn.text}
-              </div>
-            ) : (
-              <div className="w-full flex flex-col gap-3.5">
-                <AiModeFormattedText text={turn.text} sources={turn.sources} />
-
-                {turn.clarifyingQuestions && turn.clarifyingQuestions.length > 0 && (
-                  <div className="rounded-2xl bg-[#252728] px-4 py-3 flex flex-col gap-1.5">
-                    <span className="text-[11px] font-medium text-[#8AB4F8]">
-                      Quick details to confirm
-                    </span>
-                    <ol className="flex flex-col gap-1 text-[13px] leading-relaxed text-[#E8EAED]">
-                      {turn.clarifyingQuestions.map((q, idx) => (
-                        <li key={idx} className="flex items-start gap-2">
-                          <span className="text-[#8AB4F8] font-medium shrink-0">
-                            {idx + 1}.
-                          </span>
-                          <span>{q}</span>
-                        </li>
-                      ))}
-                    </ol>
+          return (
+            <div
+              key={turn.id}
+              className={`flex flex-col gap-3 ${
+                turn.role === 'user' ? 'items-end' : 'items-start'
+              }`}
+            >
+              {turn.role === 'user' ? (
+                <div
+                  data-annotation-ignore="true"
+                  className="max-w-[88%] rounded-[20px] rounded-tr-[6px] bg-[#28292C] px-4 py-2.5 text-[14px] text-[#E8EAED] leading-relaxed whitespace-pre-wrap"
+                >
+                  <AiTurnAnnotationBadges annotations={turn.annotations} />
+                  {turn.text ? <div>{turn.text}</div> : null}
+                </div>
+              ) : (
+                <div className="w-full flex flex-col gap-3.5">
+                  <div data-annotation-turn-id={turn.id}>
+                    <AiModeFormattedText text={turn.text} sources={turn.sources} />
                   </div>
-                )}
 
-                {turn.draftAction && turn.actionStatus !== 'DISMISSED' && (
-                  <AiModeDraftActionCard
-                    badgeLabel={actionBadgeLabel(turn.draftAction)}
-                    draftText={turn.editedDraftText ?? turn.draftAction.draftText}
-                    onChangeDraftText={(val) =>
-                      setTurns((prev) =>
-                        prev.map((t) =>
-                          t.id === turn.id ? { ...t, editedDraftText: val } : t
-                        )
-                      )
-                    }
-                    approveDisabled={Boolean(turn.isThaiDirty)}
-                    customEditor={
-                      turn.draftAction.actionType === 'SEND_EXTERNAL_REPLY' ? (
-                        <BilingualDraftEditor
-                          dealId={dealId}
-                          dealTopic={dealTopic}
-                          channel={
-                            isEmailDraft
-                              ? 'EMAIL'
-                              : turn.draftAction.channel === 'WHATSAPP_COEX'
-                                ? 'WHATSAPP_COEX'
-                                : 'LINE_GROUP'
+                  <AiModeMediaGallery attachments={turn.attachments} />
+
+                  {turn.clarifyingQuestions && turn.clarifyingQuestions.length > 0 && (
+                    <div
+                      data-annotation-ignore="true"
+                      className="rounded-2xl bg-[#252728] px-4 py-3 flex flex-col gap-1.5"
+                    >
+                      <span className="text-[11px] font-medium text-[#8AB4F8]">
+                        Quick details to confirm
+                      </span>
+                      <ol className="flex flex-col gap-1 text-[13px] leading-relaxed text-[#E8EAED]">
+                        {turn.clarifyingQuestions.map((q, idx) => (
+                          <li key={idx} className="flex items-start gap-2">
+                            <span className="text-[#8AB4F8] font-medium shrink-0">
+                              {idx + 1}.
+                            </span>
+                            <span>{q}</span>
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+
+                  {isLatestAssistant &&
+                    !isAsking &&
+                    turn.followUpSuggestions &&
+                    turn.followUpSuggestions.length > 0 && (
+                      <div
+                        data-annotation-ignore="true"
+                        className="flex flex-wrap items-center gap-1.5 pt-0.5"
+                      >
+                        {turn.followUpSuggestions.map((suggestion, sIdx) => (
+                          <button
+                            key={sIdx}
+                            type="button"
+                            onClick={() => void runAsk(suggestion)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#28292C] hover:bg-[#35373A] border border-[#3C4043] hover:border-[#8AB4F8]/50 text-[12px] text-[#D8DBE0] hover:text-white transition-colors cursor-pointer text-left"
+                          >
+                            <CornerDownRight className="w-3 h-3 text-[#8AB4F8] shrink-0" />
+                            <span>{suggestion}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                  {turn.draftAction && turn.actionStatus !== 'DISMISSED' && (
+                    <div data-annotation-ignore="true">
+                      {isEmailDraft ? (
+                        <UnifiedGmailComposer
+                          mode="reply"
+                          connectedMailboxes={[
+                            { slot: 'primary', emailAddress: 'export@carebeau-enjoy.com' },
+                            { slot: 'secondary', emailAddress: 'salesexport@carebeau-enjoy.com' },
+                          ]}
+                          selectedMailboxSlot={turn.editedEmailMailboxSlot ?? 'primary'}
+                          onChangeMailboxSlot={(slot) =>
+                            setTurns((prev) =>
+                              prev.map((t) =>
+                                t.id === turn.id ? { ...t, editedEmailMailboxSlot: slot } : t
+                              )
+                            )
                           }
-                          draftText={turn.editedDraftText ?? turn.draftAction.draftText}
-                          onChangeDraftText={(val) =>
-                            setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, editedDraftText: val } : t)))
+                          replyTo={turn.editedEmailTo ?? turn.draftAction.emailTo ?? ''}
+                          onReplyToChange={(val) =>
+                            setTurns((prev) =>
+                              prev.map((t) => (t.id === turn.id ? { ...t, editedEmailTo: val } : t))
+                            )
                           }
-                          draftTextTh={
+                          replyCc={turn.editedEmailCc ?? turn.draftAction.emailCc ?? ''}
+                          onReplyCcChange={(val) =>
+                            setTurns((prev) =>
+                              prev.map((t) => (t.id === turn.id ? { ...t, editedEmailCc: val } : t))
+                            )
+                          }
+                          showCc={Boolean((turn.editedEmailCc ?? turn.draftAction.emailCc ?? '').trim())}
+                          replySubject={turn.editedEmailSubject ?? turn.draftAction.emailSubject ?? ''}
+                          onReplySubjectChange={(val) =>
+                            setTurns((prev) =>
+                              prev.map((t) =>
+                                t.id === turn.id ? { ...t, editedEmailSubject: val } : t
+                              )
+                            )
+                          }
+                          isEditingSubject
+                          replyBody={turn.editedDraftText ?? turn.draftAction.draftText}
+                          onReplyBodyChange={(val) =>
+                            setTurns((prev) =>
+                              prev.map((t) =>
+                                t.id === turn.id ? { ...t, editedDraftText: val } : t
+                              )
+                            )
+                          }
+                          draftBodyTh={
                             turn.editedDraftTextTh !== undefined
                               ? turn.editedDraftTextTh
                               : turn.draftAction.draftTextTh ?? null
                           }
-                          onChangeDraftTextTh={(val) =>
-                            setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, editedDraftTextTh: val } : t)))
-                          }
-                          emailSubject={isEmailDraft ? turn.editedEmailSubject ?? turn.draftAction.emailSubject ?? '' : null}
-                          onChangeEmailSubject={
-                            isEmailDraft
-                              ? (val) =>
-                                  setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, editedEmailSubject: val } : t)))
-                              : undefined
+                          onDraftBodyThChange={(val) =>
+                            setTurns((prev) =>
+                              prev.map((t) =>
+                                t.id === turn.id ? { ...t, editedDraftTextTh: val } : t
+                              )
+                            )
                           }
                           emailSubjectTh={
-                            isEmailDraft
-                              ? turn.editedEmailSubjectTh !== undefined
-                                ? turn.editedEmailSubjectTh
-                                : turn.draftAction.emailSubjectTh ?? null
-                              : null
+                            turn.editedEmailSubjectTh !== undefined
+                              ? turn.editedEmailSubjectTh
+                              : turn.draftAction.emailSubjectTh ?? null
                           }
-                          onChangeEmailSubjectTh={
-                            isEmailDraft
-                              ? (val) =>
-                                  setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, editedEmailSubjectTh: val } : t)))
-                              : undefined
+                          onEmailSubjectThChange={(val) =>
+                            setTurns((prev) =>
+                              prev.map((t) =>
+                                t.id === turn.id ? { ...t, editedEmailSubjectTh: val } : t
+                              )
+                            )
                           }
-                          rows={isEmailDraft ? 7 : 5}
-                          disabled={turn.actionStatus === 'DONE' || !canDecide || turn.actionStatus === 'EXECUTING'}
+                          rows={6}
+                          isSending={turn.actionStatus === 'EXECUTING'}
+                          isDone={turn.actionStatus === 'DONE' || !canDecide}
+                          doneNote={turn.actionNote || (!canDecide ? 'Read-only' : 'Sent')}
+                          primaryActionLabel="Send via Gmail"
+                          {...createDealEmailBilingualHandlers({
+                            dealId,
+                            dealTopic,
+                            getEnglishBody: () =>
+                              turn.editedDraftText ?? turn.draftAction?.draftText ?? '',
+                            getEnglishSubject: () =>
+                              turn.editedEmailSubject ?? turn.draftAction?.emailSubject ?? '',
+                            onSubjectEnSynced: (nextSubj) =>
+                              setTurns((prev) =>
+                                prev.map((t) =>
+                                  t.id === turn.id ? { ...t, editedEmailSubject: nextSubj } : t
+                                )
+                              ),
+                          })}
                           onSyncDirtyChange={(dirty) =>
-                            setTurns((prev) => prev.map((t) => (t.id === turn.id ? { ...t, isThaiDirty: dirty } : t)))
+                            setTurns((prev) =>
+                              prev.map((t) => (t.id === turn.id ? { ...t, isThaiDirty: dirty } : t))
+                            )
+                          }
+                          onAiDraft={async ({ instruction, refineMode }) => {
+                            const res = await draftAccountGmailWithAiAction({
+                              companyId,
+                              dealId,
+                              mode: 'reply',
+                              instruction,
+                              currentDraft:
+                                (turn.editedDraftText ?? turn.draftAction?.draftText ?? '').trim() ||
+                                null,
+                              refineMode: refineMode ?? null,
+                              recipientEmail:
+                                (turn.editedEmailTo ?? turn.draftAction?.emailTo ?? '').trim() ||
+                                null,
+                              threadSubject:
+                                (
+                                  turn.editedEmailSubject ??
+                                  turn.draftAction?.emailSubject ??
+                                  ''
+                                ).trim() || null,
+                            });
+                            if (!res.success || !res.data) {
+                              throw new Error(res.error || 'Could not draft email with AI');
+                            }
+                            return {
+                              subject: res.data.subject,
+                              subjectTh: res.data.subjectTh,
+                              bodyEn: res.data.bodyEn,
+                              bodyTh: res.data.bodyTh,
+                            };
+                          }}
+                          onSaveDraft={async (extras) => {
+                            await handleApproveDraft(turn, { saveAsGmailDraft: true, extras });
+                            return { saved: true, note: 'Saved to Gmail Drafts' };
+                          }}
+                          onDiscard={() =>
+                            setTurns((prev) =>
+                              prev.map((t) =>
+                                t.id === turn.id ? { ...t, actionStatus: 'DISMISSED' } : t
+                              )
+                            )
+                          }
+                          onSubmit={(e, extras) => {
+                            e.preventDefault();
+                            void handleApproveDraft(turn, { extras });
+                          }}
+                        />
+                      ) : (
+                        <AiModeDraftActionCard
+                          badgeLabel={actionBadgeLabel(turn.draftAction)}
+                          draftText={turn.editedDraftText ?? turn.draftAction.draftText}
+                          onChangeDraftText={(val) =>
+                            setTurns((prev) =>
+                              prev.map((t) =>
+                                t.id === turn.id ? { ...t, editedDraftText: val } : t
+                              )
+                            )
+                          }
+                          approveDisabled={Boolean(turn.isThaiDirty)}
+                          customEditor={
+                            turn.draftAction.actionType === 'SEND_EXTERNAL_REPLY' ? (
+                              <BilingualDraftEditor
+                                dealId={dealId}
+                                dealTopic={dealTopic}
+                                channel={
+                                  turn.draftAction.channel === 'WHATSAPP_COEX'
+                                    ? 'WHATSAPP_COEX'
+                                    : 'LINE_GROUP'
+                                }
+                                draftText={turn.editedDraftText ?? turn.draftAction.draftText}
+                                onChangeDraftText={(val) =>
+                                  setTurns((prev) =>
+                                    prev.map((t) =>
+                                      t.id === turn.id ? { ...t, editedDraftText: val } : t
+                                    )
+                                  )
+                                }
+                                draftTextTh={
+                                  turn.editedDraftTextTh !== undefined
+                                    ? turn.editedDraftTextTh
+                                    : turn.draftAction.draftTextTh ?? null
+                                }
+                                onChangeDraftTextTh={(val) =>
+                                  setTurns((prev) =>
+                                    prev.map((t) =>
+                                      t.id === turn.id ? { ...t, editedDraftTextTh: val } : t
+                                    )
+                                  )
+                                }
+                                rows={5}
+                                disabled={
+                                  turn.actionStatus === 'DONE' ||
+                                  !canDecide ||
+                                  turn.actionStatus === 'EXECUTING'
+                                }
+                                onSyncDirtyChange={(dirty) =>
+                                  setTurns((prev) =>
+                                    prev.map((t) =>
+                                      t.id === turn.id ? { ...t, isThaiDirty: dirty } : t
+                                    )
+                                  )
+                                }
+                              />
+                            ) : undefined
+                          }
+                          rows={turn.draftAction.actionType === 'SEND_EXTERNAL_REPLY' ? 5 : 4}
+                          canApprove={canDecide}
+                          isExecuting={turn.actionStatus === 'EXECUTING'}
+                          isDone={turn.actionStatus === 'DONE'}
+                          doneNote={turn.actionNote}
+                          approveLabel={approveButtonLabel(turn.draftAction)}
+                          onApprove={() => void handleApproveDraft(turn)}
+                          onDismiss={() =>
+                            setTurns((prev) =>
+                              prev.map((t) =>
+                                t.id === turn.id ? { ...t, actionStatus: 'DISMISSED' } : t
+                              )
+                            )
                           }
                         />
-                      ) : undefined
-                    }
-                    emailConfig={
-                      isEmailDraft
-                        ? {
-                            to: turn.editedEmailTo ?? turn.draftAction.emailTo ?? '',
-                            onChangeTo: (val) =>
-                              setTurns((prev) =>
-                                prev.map((t) =>
-                                  t.id === turn.id ? { ...t, editedEmailTo: val } : t
-                                )
-                              ),
-                            cc: turn.editedEmailCc ?? turn.draftAction.emailCc ?? '',
-                            onChangeCc: (val) =>
-                              setTurns((prev) =>
-                                prev.map((t) =>
-                                  t.id === turn.id ? { ...t, editedEmailCc: val } : t
-                                )
-                              ),
-                            subject:
-                              turn.editedEmailSubject ?? turn.draftAction.emailSubject ?? '',
-                            onChangeSubject: (val) =>
-                              setTurns((prev) =>
-                                prev.map((t) =>
-                                  t.id === turn.id ? { ...t, editedEmailSubject: val } : t
-                                )
-                              ),
-                            mailboxSlot: turn.editedEmailMailboxSlot ?? 'primary',
-                            onChangeMailboxSlot: (slot) =>
-                              setTurns((prev) =>
-                                prev.map((t) =>
-                                  t.id === turn.id
-                                    ? { ...t, editedEmailMailboxSlot: slot }
-                                    : t
-                                )
-                              ),
-                          }
-                        : undefined
-                    }
-                    rows={turn.draftAction.actionType === 'SEND_EXTERNAL_REPLY' ? 5 : 4}
-                    canApprove={canDecide}
-                    isExecuting={turn.actionStatus === 'EXECUTING'}
-                    isDone={turn.actionStatus === 'DONE'}
-                    doneNote={turn.actionNote}
-                    approveLabel={approveButtonLabel(turn.draftAction)}
-                    onApprove={() => void handleApproveDraft(turn)}
-                    secondaryAction={
-                      isEmailDraft
-                        ? {
-                            label: 'Save to Gmail Drafts',
-                            onClick: () => void handleApproveDraft(turn, { saveAsGmailDraft: true }),
-                          }
-                        : undefined
-                    }
-                    onDismiss={() =>
-                      setTurns((prev) =>
-                        prev.map((t) =>
-                          t.id === turn.id ? { ...t, actionStatus: 'DISMISSED' } : t
-                        )
-                      )
-                    }
-                  />
-                )}
-              </div>
-            )}
-          </div>
-        );
-      })}
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
 
       {/* Shared Product Brain Clarification */}
       {turnUnknownProducts.length > 0 && canDecide && (
-        <div className="flex flex-col gap-2">
-          {turnUnknownProducts.map((item) => {
-            const isMappingThis = mappingPhrase === item.rawPhrase;
-            const isBusy = resolvingPhrase === item.rawPhrase;
-            return (
-              <div
-                key={item.rawPhrase}
-                className="rounded-2xl bg-[#28292C] px-3.5 py-3 flex flex-col gap-2"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs text-[#D2D5DA] min-w-0">
-                    <span className="text-[#9AA0A6]">Not in Product Catalog: </span>
-                    <span className="font-semibold text-[#E8EAED]">
-                      &ldquo;{item.rawPhrase}&rdquo;
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleOpenProductMapper(item.rawPhrase)}
-                      className="px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#35373A] hover:bg-[#424549] text-[#E8EAED] cursor-pointer disabled:opacity-40"
-                    >
-                      Map to Catalog
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleDismissNotOurProduct(item.rawPhrase)}
-                      className="px-2.5 py-1 rounded-full text-[11px] font-medium text-[#9AA0A6] hover:text-[#E8EAED] hover:bg-[#35373A] cursor-pointer disabled:opacity-40"
-                    >
-                      Not our product
-                    </button>
-                  </div>
-                </div>
-
-                {isMappingThis && (
-                  <div className="pt-2 flex flex-col gap-2">
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-[#9AA0A6] absolute left-2.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={catalogSearch}
-                        onChange={(e) => setCatalogSearch(e.target.value)}
-                        placeholder="Search SB Interlab product catalog..."
-                        className="w-full bg-[#1F2023] border border-[#3C4043] rounded-xl pl-8 pr-7 py-1.5 text-xs text-[#E8EAED] placeholder:text-[#9AA0A6] focus:outline-none focus:border-[#C7F33C]"
-                      />
-                      {catalogSearch && (
-                        <button
-                          type="button"
-                          onClick={() => setCatalogSearch('')}
-                          aria-label="Clear search"
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-[#9AA0A6] hover:text-[#E8EAED] cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    {isLoadingCatalog ? (
-                      <div className="py-3 flex items-center justify-center gap-2 text-xs text-[#9AA0A6]">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Loading catalog...</span>
-                      </div>
-                    ) : (
-                      <div className="max-h-36 overflow-y-auto flex flex-col gap-1 custom-scrollbar">
-                        {filteredCatalog.length === 0 ? (
-                          <span className="text-[11px] text-[#9AA0A6] py-2 text-center">
-                            No matching products in catalog
-                          </span>
-                        ) : (
-                          filteredCatalog.map((prod) => {
-                            const active = selectedProductId === prod.productId;
-                            return (
-                              <button
-                                key={prod.productId}
-                                type="button"
-                                onClick={() => {
-                                  setSelectedProductId(prod.productId);
-                                  setSelectedVariantId(
-                                    prod.variants.length === 1 ? prod.variants[0].id : ''
-                                  );
-                                }}
-                                className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                                  active
-                                    ? 'bg-[#35373A] text-white border border-[#C7F33C]/70'
-                                    : 'bg-[#1F2023] text-[#D2D5DA] hover:bg-[#303134] border border-transparent'
-                                }`}
-                              >
-                                <span className="truncate font-medium">
-                                  {prod.productName}
-                                </span>
-                                {prod.cartonQuantity && (
-                                  <span className="text-[10px] text-[#9AA0A6] shrink-0">
-                                    {prod.cartonQuantity}/ctn
-                                  </span>
-                                )}
-                              </button>
-                            );
-                          })
-                        )}
-                      </div>
-                    )}
-
-                    {selectedProductObj && selectedProductObj.variants.length > 1 && (
-                      <FlatSelect
-                        compact
-                        value={selectedVariantId}
-                        onChange={setSelectedVariantId}
-                        ariaLabel="Select product formula"
-                        options={[
-                          { value: '', label: 'All formulas (product-level)' },
-                          ...selectedProductObj.variants.map((v) => ({
-                            value: v.id,
-                            label: `${v.formula}${v.price > 0 ? ` (฿${v.price})` : ''}`,
-                          })),
-                        ]}
-                      />
-                    )}
-
-                    <div className="flex items-center justify-between gap-2 pt-1">
-                      {companyId ? (
-                        <div className="flex items-center gap-1 text-[11px]">
-                          <button
-                            type="button"
-                            onClick={() => setMappingScope('GLOBAL')}
-                            className={`px-2 py-0.5 rounded-md cursor-pointer ${
-                              mappingScope === 'GLOBAL'
-                                ? 'bg-[#35373A] text-[#E8EAED] font-medium'
-                                : 'text-[#9AA0A6]'
-                            }`}
-                          >
-                            Global
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setMappingScope('CUSTOMER')}
-                            className={`px-2 py-0.5 rounded-md cursor-pointer ${
-                              mappingScope === 'CUSTOMER'
-                                ? 'bg-[#35373A] text-[#E8EAED] font-medium'
-                                : 'text-[#9AA0A6]'
-                            }`}
-                          >
-                            {companyName || 'This customer'}
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="text-[10px] text-[#9AA0A6]">
-                          Shared with AI Quick Quote
-                        </span>
-                      )}
-
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setMappingPhrase(null)}
-                          className="px-2.5 py-1 rounded-full text-[11px] text-[#9AA0A6] hover:text-[#E8EAED] cursor-pointer"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!selectedProductId || isBusy}
-                          onClick={() => void handleSaveProductMapping()}
-                          className="px-3 py-1 rounded-full text-[11px] font-semibold bg-[#C7F33C] text-black inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                        >
-                          {isBusy ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Check className="w-3 h-3" />
-                          )}
-                          <span>Save</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+        <DealUnknownProductsMapper
+          dealId={dealId}
+          companyId={companyId}
+          companyName={companyName}
+          unknownProducts={turnUnknownProducts}
+          variant="advisor"
+          onResolvedPhrase={removeUnknownPhraseLocally}
+          onAfterMapSaved={() => void onRefreshOverview?.()}
+          toast={toast}
+        />
       )}
     </AiModeSlideContainer>
   );

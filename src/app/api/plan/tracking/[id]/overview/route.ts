@@ -11,6 +11,7 @@ import { formatCompactCurrency } from "@/lib/plan/core/financial-profile";
 import {
   buildCompactTrackingOverviewPrompt,
   buildZeroTokenEmptyOverview,
+  computeBangkokCalendarDaysDiff,
   computeTrackingOverviewFingerprint,
   TRACKING_AI_OVERVIEW_SCHEMA,
   TRACKING_AI_OVERVIEW_SYSTEM_INSTRUCTION,
@@ -21,10 +22,7 @@ import {
   type TrackingOverviewSource,
 } from "@/lib/plan/core/tracking-ai-overview";
 import { fetchEntityGmailHistory } from "@/lib/plan/gmail-client";
-import {
-  computeDaysSinceContact,
-  doesCardNeedEmailReply,
-} from "@/lib/plan/core/tracking-types";
+import { doesCardNeedEmailReply } from "@/lib/plan/core/tracking-types";
 
 export const dynamic = "force-dynamic";
 
@@ -200,7 +198,7 @@ export async function GET(
       lastContactCandidates.length > 0
         ? new Date(Math.max(...lastContactCandidates.map((d) => d.getTime())))
         : null;
-    const daysSinceLastContact = computeDaysSinceContact(latestContactDate);
+    const daysSinceLastContact = computeBangkokCalendarDaysDiff(latestContactDate);
 
     const realNeedsReply = doesCardNeedEmailReply({
       trackingStage: entity.trackingStage,

@@ -18,10 +18,19 @@ import {
   B2B_HUMANIZER_PROMPT_RULES,
   humanizeOutreachText,
 } from "@/lib/plan/core/pitch-humanizer";
-import type { TrackingOverviewSource } from "@/lib/plan/core/tracking-ai-overview";
+import {
+  computeBangkokCalendarDaysDiff,
+  formatBangkokDateAnchor,
+  type TrackingOverviewSource,
+} from "@/lib/plan/core/tracking-ai-overview";
 import type { GmailHistoryMessageDto } from "@/lib/plan/core/tracking-types";
 import { fetchExportLearningPromptBlock } from "@/lib/plan/export-ai-learning";
 import { fetchEntityGmailHistory } from "@/lib/plan/gmail-client";
+import type { AiHighlightAnnotation } from "@/lib/ai-agent/types";
+import {
+  buildHighlightAnnotationsPromptBlock,
+  sanitizeHighlightAnnotations,
+} from "@/lib/ai-agent/highlight-annotations";
 
 export const dynamic = "force-dynamic";
 
@@ -132,6 +141,7 @@ export async function POST(
       scope?: "activity" | "gmail";
       history?: Array<{ role: "user" | "assistant"; text: string }>;
       requestedActionType?: TrackingAdvisorActionType;
+      annotations?: AiHighlightAnnotation[];
       threadMessages?: GmailHistoryMessageDto[];
       emailContext?: {
         to?: string;
@@ -140,9 +150,13 @@ export async function POST(
     };
 
     const question = typeof body.question === "string" ? body.question.trim() : "";
-    if (!question) {
+    const cleanAnnotations = sanitizeHighlightAnnotations(body.annotations);
+    if (!question && cleanAnnotations.length === 0) {
       return NextResponse.json({ error: "Question is required" }, { status: 400 });
     }
+    const effectiveQuestion =
+      question ||
+      cleanAnnotations.map((a) => `${a.exact} ${a.comment}`).join(" ").trim();
 
     const [entity, latestArtifact, pitchBlocksState, secrets] = await Promise.all([
       prisma.exportEntity.findUnique({
@@ -154,6 +168,10 @@ export async function POST(
           trackingStage: true,
           trackingGoal: true,
           trackingNotes: true,
+          lastEmailSentAt: true,
+          lastReplyAt: true,
+          lastActivityAt: true,
+          nextFollowUpAt: true,
           carriedBrandsJson: true,
           qualificationSummaryTh: true,
           contacts: {
@@ -212,18 +230,24 @@ export async function POST(
           : "B2B_BUYER_LEAD",
     }).catch(() => "");
 
+    const activeScope: "activity" | "gmail" = body.scope === "gmail" ? "gmail" : "activity";
     let threadMessages: GmailHistoryMessageDto[] = Array.isArray(body.threadMessages)
       ? body.threadMessages
       : [];
-    if (
-      threadMessages.length === 0 &&
-      (body.scope === "gmail" ||
-        body.requestedActionType === "SEND_EMAIL_REPLY" ||
-        /email|gmail|mail|reply|ตอบ|อีเมล/i.test(question))
-    ) {
+    const explicitlyMentionsEmail =
+      body.requestedActionType === "SEND_EMAIL_REPLY" ||
+      /email|gmail|mail|อีเมล|เมล/i.test(effectiveQuestion);
+    // Strict channel isolation: load full Gmail transcripts for Gmail tab (or when explicitly asked in Activity).
+    // Activity tab still receives server-verified timeline dates (lastEmailSentAt/lastReplyAt) without mixing transcripts.
+    if (threadMessages.length === 0 && (activeScope === "gmail" || explicitlyMentionsEmail)) {
       try {
-        const fetched = await fetchEntityGmailHistory(entityId);
-        threadMessages = fetched.messages;
+        const fetched = await Promise.race([
+          fetchEntityGmailHistory(entityId).then((res) => res.messages),
+          new Promise<GmailHistoryMessageDto[]>((resolve) =>
+            setTimeout(() => resolve([]), 2500)
+          ),
+        ]);
+        threadMessages = fetched;
       } catch {
         threadMessages = [];
       }
@@ -241,9 +265,48 @@ export async function POST(
       `ขอแสดงความนับถือ\n${senderName}\nOverseas Sales Manager\nSB Interlab Co., Ltd. | Thailand\nwww.carebeau-enjoy.com`;
 
     const dossier = parseSbPartnerDossier(latestArtifact?.structuredFindingsJson);
+    const now = new Date();
+    const { todayIso, todayThaiDisplay } = formatBangkokDateAnchor(now);
     const humanMessages = threadMessages.filter((m) => !m.isAutomatedNoise);
     const recentThread = (humanMessages.length > 0 ? humanMessages : threadMessages).slice(-8);
     const lastMsg = recentThread[recentThread.length - 1] ?? null;
+    const lastSentMsg = [...recentThread].reverse().find((m) => m.direction === "SENT") ?? null;
+    const lastReceivedMsg =
+      [...recentThread].reverse().find((m) => m.direction === "RECEIVED") ?? null;
+
+    const latestOutboundDate = lastSentMsg?.date ?? entity.lastEmailSentAt ?? null;
+    const latestInboundDate = lastReceivedMsg?.date ?? entity.lastReplyAt ?? null;
+    const latestEmailDate = lastMsg?.date ?? latestOutboundDate ?? latestInboundDate ?? null;
+    const daysSinceLastOutbound = computeBangkokCalendarDaysDiff(latestOutboundDate, now);
+    const daysSinceLastInbound = computeBangkokCalendarDaysDiff(latestInboundDate, now);
+    const daysSinceLastEmail = computeBangkokCalendarDaysDiff(latestEmailDate, now);
+    const daysSinceLastActivity = computeBangkokCalendarDaysDiff(entity.lastActivityAt, now);
+
+    const timelineMetricsBlock = [
+      `CURRENT DATE & EXACT TIMELINE (SERVER-VERIFIED Asia/Bangkok):`,
+      `- Today: ${todayThaiDisplay}`,
+      `- Last email in thread: ${
+        latestEmailDate
+          ? `${new Date(latestEmailDate).toISOString().slice(0, 10)} (ผ่านมาแล้ว ${daysSinceLastEmail} วันปฏิทิน)`
+          : "none"
+      }`,
+      `- Last outbound email sent by us: ${
+        latestOutboundDate
+          ? `${new Date(latestOutboundDate).toISOString().slice(0, 10)} (ผ่านมาแล้ว ${daysSinceLastOutbound} วันปฏิทิน)`
+          : "none"
+      }`,
+      `- Last customer reply: ${
+        latestInboundDate
+          ? `${new Date(latestInboundDate).toISOString().slice(0, 10)} (ผ่านมาแล้ว ${daysSinceLastInbound} วันปฏิทิน)`
+          : "none"
+      }`,
+      `- Last CRM activity: ${
+        entity.lastActivityAt
+          ? `${entity.lastActivityAt.toISOString().slice(0, 10)} (ผ่านมาแล้ว ${daysSinceLastActivity} วันปฏิทิน)`
+          : "none"
+      }`,
+      `- Next follow-up scheduled: ${entity.nextFollowUpAt ? entity.nextFollowUpAt.toISOString().slice(0, 10) : "none"}`,
+    ].join("\n");
 
     const fallbackRecipient =
       body.emailContext?.to?.trim() ||
@@ -297,7 +360,8 @@ export async function POST(
 
     const systemInstruction = [
       `You are "SB Interlab Export AI Mode" advising ${senderName} (Overseas Sales Manager at SB Interlab Co., Ltd., Thailand — direct manufacturer of Carebeau skincare/hair care, 40+ years, 300+ SKUs, 40+ countries, ASEAN ATIGA Form D, ISO 22716 GMP, CICOT Halal).`,
-      `1. Respond to the sales user in crisp, practical Thai (replyText) using short paragraphs or bullet points with **bold** highlights, grounded 100% in the real Gmail / Activity / Intel facts below. Never invent prices, certifications, or promises not supported by context.`,
+      `1. Respond to the sales user in crisp, practical Thai (replyText) using short paragraphs, headings (###), bullet points, or Markdown tables (| ... |) with **bold** highlights, grounded 100% in the real Gmail / Activity / Intel facts below. Never invent prices, certifications, or promises not supported by context.`,
+      `1b. STRICT TIME ACCURACY: Today is ${todayIso} (${todayThaiDisplay}). ALWAYS use the SERVER-VERIFIED CURRENT DATE & EXACT TIMELINE numbers below when answering how many days have elapsed. NEVER copy or repeat outdated day counts (like "3-4 วัน") from earlier overview/chat history!`,
       `2. Respect the team's trackingGoal (e.g. OBM_DISTRIBUTOR, OEM_ODM, SERVICE_PARTNER, RETAIL_MARKETPLACE) — never tell the team to abandon a live conversation.`,
       `3. Return a draftAction ONLY when the user explicitly asks to draft/reply/follow up/rewrite an email (or requestedActionType="SEND_EMAIL_REPLY") OR asks to log/summarize to Activity (or requestedActionType="LOG_ACTIVITY").`,
       `4. When returning draftAction.actionType = "SEND_EMAIL_REPLY":`,
@@ -311,7 +375,16 @@ export async function POST(
       B2B_HUMANIZER_PROMPT_RULES,
     ].join("\n");
 
+    const scopeIsolationRule =
+      activeScope === "gmail"
+        ? `STRICT CHANNEL SCOPE = GMAIL: Focus strictly on the Gmail conversation below. If there are no Gmail messages yet, state that directly instead of summarizing Activity logs.`
+        : `STRICT CHANNEL SCOPE = ACTIVITY: Focus strictly on CRM Activity logs, tracking notes, company intel, and timeline dates below. Do not mix in Gmail thread content unless the user explicitly asks about email.`;
+
     const prompt = [
+      timelineMetricsBlock,
+      ``,
+      scopeIsolationRule,
+      ``,
       `COMPANY CONTEXT:`,
       `- Company: ${entity.canonicalName} (call them "${shortCompany}" in prose) | Market: ${cfg.name} (${entity.countryCode})`,
       `- Stage: ${entity.trackingStage || "PITCH_SENT"} | Goal: ${entity.trackingGoal || "OBM_DISTRIBUTOR"}`,
@@ -326,20 +399,22 @@ export async function POST(
             `- Entry Angle: ${dossier.pitchAngle}`,
           ]
         : []),
-      ``,
-      `RECENT ACTIVITY LOGS (newest first):`,
-      activityLines,
-      ``,
-      `GMAIL CONVERSATION (chronological, oldest to newest):`,
-      threadTranscript,
+      ...(activeScope === "activity" || !recentThread.length
+        ? [``, `RECENT ACTIVITY LOGS (newest first):`, activityLines]
+        : []),
+      ...(activeScope === "gmail" || explicitlyMentionsEmail
+        ? [``, `GMAIL CONVERSATION (chronological, oldest to newest):`, threadTranscript]
+        : []),
       ...(learningBlock ? ["", learningBlock] : []),
       ...(historyLines ? ["", "CONVERSATION SO FAR:", historyLines] : []),
       ``,
-      `ACTIVE TAB SCOPE: ${body.scope || "activity"}`,
+      `ACTIVE TAB SCOPE: ${activeScope}`,
       ...(body.requestedActionType
         ? [`REQUESTED ACTION TYPE: ${body.requestedActionType} (MUST return a ready-to-edit draftAction of this type)`]
         : []),
-      `USER MESSAGE: ${question}`,
+      ...(cleanAnnotations.length > 0
+        ? [buildHighlightAnnotationsPromptBlock(cleanAnnotations, question)]
+        : [`USER MESSAGE: ${question}`]),
     ].join("\n");
 
     const adapter = aiGateway.getAdapter("GOOGLE_GEMINI");

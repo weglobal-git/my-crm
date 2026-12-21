@@ -17,6 +17,7 @@ import { pipelineCardSelect } from '@/lib/pipeline-card-dto';
 import { sendWhatsAppTextMessage } from '@/lib/whatsapp/whatsapp-client';
 import { sendAccountGmailMessage } from '@/lib/gmail/account-gmail';
 import { createAccountGmailDraft } from '@/lib/gmail/account-gmail-draft';
+import type { GmailOutgoingAttachment } from '@/lib/gmail/gmail-mime-core';
 import {
   buildAiVerifiedActivityContent,
   computeStepFeedbackScore,
@@ -37,11 +38,15 @@ export async function executeDealAiAdvisorActionForActor(
     channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | 'EMAIL' | null;
     emailTo?: string | null;
     emailCc?: string | null;
+    emailBcc?: string | null;
     emailSubject?: string | null;
     emailMailboxSlot?: 'primary' | 'secondary' | null;
     emailThreadId?: string | null;
     emailInReplyTo?: string | null;
     emailReferences?: string | null;
+    signatureHtml?: string | null;
+    signatureText?: string | null;
+    attachments?: GmailOutgoingAttachment[] | null;
     saveAsGmailDraft?: boolean;
     grade?: 'PROGRESS_27H' | 'OUTREACH_27H';
     dueDateIso?: string | null;
@@ -171,8 +176,12 @@ export async function executeDealAiAdvisorActionForActor(
           mailboxSlot: slot,
           to: toAddr,
           cc: input.emailCc?.trim() || null,
+          bcc: input.emailBcc?.trim() || null,
           subject: subjectLine,
           body: cleanText,
+          signatureHtml: input.signatureHtml ?? null,
+          signatureText: input.signatureText ?? null,
+          attachments: input.attachments ?? null,
           threadId: input.emailThreadId || null,
           inReplyTo: input.emailInReplyTo || null,
           references: input.emailReferences || null,
@@ -187,8 +196,12 @@ export async function executeDealAiAdvisorActionForActor(
           mailboxSlot: slot,
           to: toAddr,
           cc: input.emailCc?.trim() || null,
+          bcc: input.emailBcc?.trim() || null,
           subject: subjectLine,
           body: cleanText,
+          signatureHtml: input.signatureHtml ?? null,
+          signatureText: input.signatureText ?? null,
+          attachments: input.attachments ?? null,
           threadId: input.emailThreadId || null,
           inReplyTo: input.emailInReplyTo || null,
           references: input.emailReferences || null,

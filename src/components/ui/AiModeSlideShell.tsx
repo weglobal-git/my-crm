@@ -2,94 +2,9 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, Check, Copy, Loader2, RotateCcw } from "lucide-react";
+import { ArrowLeft, Check, Copy, Loader2, PanelLeftClose, RotateCcw } from "lucide-react";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
-import {
-  AiOverviewSourcePill,
-  type AiOverviewShellSourceKind,
-} from "@/components/ui/AiOverviewShell";
-
-function renderInlineBold(line: string) {
-  const parts = line.split(/(\*\*[^*]+\*\*)/g);
-  return parts.map((part, idx) => {
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return (
-        <strong key={idx} className="font-semibold text-[#F1F3F4]">
-          {part.slice(2, -2)}
-        </strong>
-      );
-    }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
-  });
-}
-
-/**
- * Shared Google AI Mode formatted message body (paragraphs, inline **bold**, bullets, source pills).
- */
-export function AiModeFormattedText({
-  text,
-  sources,
-}: {
-  text: string;
-  sources?: AiOverviewShellSourceKind[];
-}) {
-  const lines = text.split("\n");
-  const blocks: Array<{ type: "paragraph" | "bullets"; items: string[] }> = [];
-
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    const bulletMatch = trimmed.match(/^(?:[-•*]|\d+\.)\s+(.+)$/);
-    if (bulletMatch) {
-      const last = blocks[blocks.length - 1];
-      if (last && last.type === "bullets") {
-        last.items.push(bulletMatch[1]);
-      } else {
-        blocks.push({ type: "bullets", items: [bulletMatch[1]] });
-      }
-    } else {
-      blocks.push({ type: "paragraph", items: [trimmed] });
-    }
-  }
-
-  return (
-    <div className="flex flex-col gap-3 text-[14px] leading-[1.75] text-[#E8EAED]">
-      {blocks.map((block, bIdx) => {
-        const isLastBlock = bIdx === blocks.length - 1;
-        if (block.type === "bullets") {
-          return (
-            <ul key={bIdx} className="flex flex-col gap-2 pl-1">
-              {block.items.map((item, iIdx) => {
-                const showSourcesHere = isLastBlock && iIdx === block.items.length - 1;
-                return (
-                  <li key={iIdx} className="flex items-start gap-2.5 text-[#D8DBE0]">
-                    <span className="text-[#9AA0A6] mt-0.5 select-none shrink-0">•</span>
-                    <span className="min-w-0">
-                      {renderInlineBold(item)}
-                      {showSourcesHere &&
-                        sources?.map((src) => (
-                          <AiOverviewSourcePill key={src} source={src} variant="mode" />
-                        ))}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          );
-        }
-        return (
-          <p key={bIdx} className="text-[#E8EAED]">
-            {renderInlineBold(block.items[0])}
-            {isLastBlock &&
-              sources?.map((src) => (
-                <AiOverviewSourcePill key={src} source={src} variant="mode" />
-              ))}
-          </p>
-        );
-      })}
-    </div>
-  );
-}
+export { AiModeFormattedText } from "@/components/ui/AiModeFormattedText";
 
 export interface AiModeDraftEmailConfig {
   to: string;
@@ -368,13 +283,22 @@ export interface AiModeSlideContainerProps {
   isOpen: boolean;
   onClose: () => void;
   portalHostId: string;
+  /** When true, renders side-by-side inside the expanded left companion pane on desktop (lg+) and slides over on mobile. */
+  splitLayout?: boolean;
   title: string;
+  /** Optional channel badge displayed right next to AI Mode (e.g. Activity, Gmail, WhatsApp, LINE). */
+  scopeBadge?: string | null;
   backAriaLabel?: string;
   canReset: boolean;
   onReset: () => void;
   isEmpty: boolean;
   isThinking: boolean;
   scrollTrigger: number;
+  onStreamScroll?: () => void;
+  /** Optional AI Overview docked as an opening bubble at the top of Left AI Mode on desktop (lg+). */
+  dockedOverview?: React.ReactNode;
+  /** Optional wrapper around the conversation stream (e.g. Highlight-to-Ask annotation layer). */
+  wrapStream?: (stream: React.ReactNode) => React.ReactNode;
   emptyState: React.ReactNode;
   children: React.ReactNode;
   bottomDock: React.ReactNode;
@@ -388,13 +312,18 @@ export function AiModeSlideContainer({
   isOpen,
   onClose,
   portalHostId,
+  splitLayout = false,
   title,
+  scopeBadge = null,
   backAriaLabel = "Back",
   canReset,
   onReset,
   isEmpty,
   isThinking,
   scrollTrigger,
+  onStreamScroll,
+  dockedOverview,
+  wrapStream,
   emptyState,
   children,
   bottomDock,
@@ -438,28 +367,44 @@ export function AiModeSlideContainer({
   const slideHost =
     typeof document !== "undefined" ? document.getElementById(portalHostId) : null;
 
+  const containerPositionClass = splitLayout
+    ? `h-full w-full lg:w-[min(477px,calc(100vw-675px))] lg:shrink-0 bg-[#1F2023] flex flex-col overflow-hidden text-[#E8EAED] max-lg:absolute max-lg:inset-0 max-lg:z-30 max-lg:transition-[transform,opacity] max-lg:duration-[300ms] max-lg:ease-[cubic-bezier(0.22,1,0.36,1)] lg:opacity-100 lg:translate-x-0 ${
+        internalIsOpen
+          ? "max-lg:translate-x-0 max-lg:opacity-100"
+          : "max-lg:translate-x-full max-lg:opacity-0 pointer-events-none"
+      }`
+    : `absolute inset-0 z-30 bg-[#1F2023] flex flex-col overflow-hidden text-[#E8EAED] transition-transform duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
+        internalIsOpen ? "translate-x-0" : "translate-x-full pointer-events-none"
+      }`;
+
   const slideCanvas = (
     <div
       data-deal-slide-open={isOpen ? "true" : undefined}
       aria-hidden={!isOpen}
-      className={`absolute inset-0 z-30 bg-[#1F2023] flex flex-col overflow-hidden text-[#E8EAED] transition-transform duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
-        internalIsOpen ? "translate-x-0" : "translate-x-full pointer-events-none"
-      }`}
+      className={containerPositionClass}
     >
       {/* Minimal Floating Top Bar inside the existing Drawer */}
-      <div className="flex items-center justify-between gap-2 px-4 pt-3.5 pb-2 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex items-center justify-between gap-2 px-4 pt-3.5 pb-2 border-b border-[#1C1C1D]/70 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={onClose}
             aria-label={backAriaLabel}
-            className="p-2 -ml-1 rounded-full text-[#9AA0A6] hover:text-[#E8EAED] hover:bg-[#28292C] transition-colors cursor-pointer shrink-0"
+            title="Close AI Mode (Esc)"
+            className={`p-1.5 -ml-1 rounded-full text-[#9AA0A6] hover:text-[#E8EAED] hover:bg-[#28292C] transition-colors cursor-pointer shrink-0 ${
+              splitLayout ? "lg:hidden" : ""
+            }`}
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div className="flex items-center gap-2 min-w-0">
             <GeminiIcon thinking={isThinking} className="w-4 h-4 text-[#8AB4F8] shrink-0" />
             <span className="text-[14px] font-medium text-[#E8EAED] shrink-0">AI Mode</span>
+            {scopeBadge && (
+              <span className="px-2 py-0.5 rounded-full bg-[#303134] text-[10.5px] font-medium text-[#C7F33C] shrink-0">
+                {scopeBadge}
+              </span>
+            )}
             <span className="text-[12px] text-[#9AA0A6] truncate">· {title}</span>
           </div>
         </div>
@@ -476,30 +421,61 @@ export function AiModeSlideContainer({
               <span>New</span>
             </button>
           )}
+          {splitLayout && (
+            <button
+              type="button"
+              onClick={onClose}
+              title="Collapse AI Mode (Esc)"
+              aria-label="Collapse AI Mode"
+              className="hidden lg:inline-flex p-1.5 rounded-full text-[#9AA0A6] hover:text-[#E8EAED] hover:bg-[#28292C] transition-colors cursor-pointer"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </div>
 
       {/* Open Borderless Conversation Stream */}
-      <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-5 py-4 flex flex-col gap-6">
-        {isEmpty && !isThinking ? (
-          emptyState
-        ) : (
-          <>
-            {children}
-            {isThinking && (
-              <div className="flex flex-col gap-2.5 py-1">
-                <div className="flex items-center gap-2 text-xs text-[#9AA0A6]">
-                  <GeminiIcon thinking className="w-5 h-5 text-[#8AB4F8] shrink-0" />
-                  <span>Thinking...</span>
+      <div
+        onScroll={onStreamScroll}
+        className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-5 py-4 flex flex-col gap-5"
+      >
+        {(() => {
+          const streamBody = (
+            <div className="flex flex-col gap-5 flex-1">
+              {dockedOverview && (
+                <div
+                  data-ai-overview-left-slot="true"
+                  className={`hidden lg:block shrink-0 ${
+                    isOpen ? "crm-ai-bubble-emerge" : ""
+                  }`}
+                >
+                  {dockedOverview}
                 </div>
-                <div className="flex flex-col gap-2 animate-pulse pl-6">
-                  <div className="h-3 w-4/5 rounded-full bg-[#28292C]" />
-                  <div className="h-3 w-3/5 rounded-full bg-[#28292C]" />
-                </div>
-              </div>
-            )}
-          </>
-        )}
+              )}
+              {isEmpty && !isThinking ? (
+                emptyState
+              ) : (
+                <>
+                  {children}
+                  {isThinking && (
+                    <div className="flex flex-col gap-2.5 py-1">
+                      <div className="flex items-center gap-2 text-xs text-[#9AA0A6]">
+                        <GeminiIcon thinking className="w-5 h-5 text-[#8AB4F8] shrink-0" />
+                        <span>Thinking...</span>
+                      </div>
+                      <div className="flex flex-col gap-2 animate-pulse pl-6">
+                        <div className="h-3 w-4/5 rounded-full bg-[#28292C]" />
+                        <div className="h-3 w-3/5 rounded-full bg-[#28292C]" />
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          );
+          return wrapStream ? wrapStream(streamBody) : streamBody;
+        })()}
         <div ref={feedEndRef} />
       </div>
 

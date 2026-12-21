@@ -5,6 +5,9 @@ import { Edit3, Languages, Mail, MessageSquare } from "lucide-react";
 import { CalendarDatePicker } from "@/components/ui/CalendarDatePicker";
 import { RoundCheckbox } from "@/components/ui/FormControls";
 import { BilingualDraftEditor } from "@/components/pipeline/BilingualDraftEditor";
+import { UnifiedGmailComposer } from "@/components/ui/gmail/UnifiedGmailComposer";
+import { draftAccountGmailWithAiAction } from "@/lib/actions/account-gmail";
+import { createDealEmailBilingualHandlers } from "@/lib/gmail/unified-gmail-bilingual-client";
 import {
   normalizeMultilineDraftText,
   shouldShowBilingualHelper,
@@ -296,32 +299,54 @@ export function AiQueuePlanStepRow({
                   />
                 </div>
               </div>
+            ) : isExternalReply && meta.isEmail ? (
+              <UnifiedGmailComposer
+                embedded
+                mode="reply"
+                replyTo={currentTo}
+                onReplyToChange={(val) => onPatchEdit({ emailTo: val })}
+                replySubject={currentSubject}
+                onReplySubjectChange={(val) => onPatchEdit({ emailSubject: val })}
+                isEditingSubject
+                replyBody={currentVal}
+                onReplyBodyChange={(val) => onPatchEdit({ value: val })}
+                draftBodyTh={currentThai}
+                onDraftBodyThChange={(val) => onPatchEdit({ thaiText: val })}
+                emailSubjectTh={editState.emailSubjectTh ?? null}
+                onEmailSubjectThChange={(val) => onPatchEdit({ emailSubjectTh: val })}
+                rows={6}
+                isSending={isSubmitting}
+                {...createDealEmailBilingualHandlers({
+                  dealId,
+                  dealTopic: dealTopic || "",
+                  getEnglishBody: () => currentVal,
+                  getEnglishSubject: () => currentSubject,
+                  onSubjectEnSynced: (nextSubj) => onPatchEdit({ emailSubject: nextSubj }),
+                })}
+                onSyncDirtyChange={onSyncDirtyChange}
+                onAiDraft={async ({ instruction, refineMode }) => {
+                  const res = await draftAccountGmailWithAiAction({
+                    dealId,
+                    mode: "reply",
+                    instruction,
+                    currentDraft: currentVal.trim() || null,
+                    refineMode: refineMode ?? null,
+                    recipientEmail: currentTo.trim() || null,
+                    threadSubject: currentSubject.trim() || null,
+                  });
+                  if (!res.success || !res.data) {
+                    throw new Error(res.error || "Could not draft email with AI");
+                  }
+                  return {
+                    subject: res.data.subject,
+                    subjectTh: res.data.subjectTh,
+                    bodyEn: res.data.bodyEn,
+                    bodyTh: res.data.bodyTh,
+                  };
+                }}
+              />
             ) : isExternalReply ? (
               <div className="rounded-xl bg-[#252728] border border-[#3A3B3C] overflow-hidden">
-                {meta.isEmail && (
-                  <div className="px-3.5 py-2 border-b border-[#3A3B3C]/60 space-y-1.5">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] text-slate-500 w-11 shrink-0">To</span>
-                      <input
-                        type="text"
-                        value={currentTo}
-                        onChange={(e) => onPatchEdit({ emailTo: e.target.value })}
-                        placeholder="Recipient email"
-                        className="flex-1 min-w-0 bg-transparent text-xs text-slate-100 placeholder:text-slate-500 outline-none"
-                      />
-                    </div>
-                    <div className="flex items-center gap-2 border-t border-[#3A3B3C]/40 pt-1.5">
-                      <span className="text-[11px] text-slate-500 w-11 shrink-0">Subject</span>
-                      <input
-                        type="text"
-                        value={currentSubject}
-                        onChange={(e) => onPatchEdit({ emailSubject: e.target.value })}
-                        placeholder="Email subject"
-                        className="flex-1 min-w-0 bg-transparent text-xs font-medium text-slate-100 placeholder:text-slate-500 outline-none"
-                      />
-                    </div>
-                  </div>
-                )}
                 <BilingualDraftEditor
                   variant="embedded"
                   dealId={dealId}
@@ -331,15 +356,7 @@ export function AiQueuePlanStepRow({
                   onChangeDraftText={(val) => onPatchEdit({ value: val })}
                   draftTextTh={currentThai}
                   onChangeDraftTextTh={(val) => onPatchEdit({ thaiText: val })}
-                  emailSubject={meta.isEmail ? currentSubject : null}
-                  onChangeEmailSubject={
-                    meta.isEmail ? (val) => onPatchEdit({ emailSubject: val }) : undefined
-                  }
-                  emailSubjectTh={meta.isEmail ? editState.emailSubjectTh ?? null : null}
-                  onChangeEmailSubjectTh={
-                    meta.isEmail ? (val) => onPatchEdit({ emailSubjectTh: val }) : undefined
-                  }
-                  rows={meta.isEmail ? 6 : 4}
+                  rows={4}
                   disabled={isSubmitting}
                   onSyncDirtyChange={onSyncDirtyChange}
                 />

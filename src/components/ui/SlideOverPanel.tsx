@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef } from "react";
+import React, { createContext, useContext, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { IconMap } from "@/lib/menu-registry";
@@ -11,6 +11,23 @@ import {
   type DrawerSize,
 } from "./overlays/overlay-tokens";
 import { useOverlayTransition } from "./overlays/useOverlayTransition";
+import type { AiHighlightAnnotation } from "@/lib/ai-agent/types";
+
+export interface SlideOverCompanionContextValue {
+  hasLeftCompanion: boolean;
+  leftCompanionOpen: boolean;
+  onWorkspaceHighlightAsk?: (annotation: AiHighlightAnnotation) => void;
+}
+
+const SlideOverCompanionContext = createContext<SlideOverCompanionContextValue>({
+  hasLeftCompanion: false,
+  leftCompanionOpen: false,
+  onWorkspaceHighlightAsk: undefined,
+});
+
+export function useSlideOverCompanion(): SlideOverCompanionContextValue {
+  return useContext(SlideOverCompanionContext);
+}
 
 export interface SlideOverTab {
   key: string;
@@ -40,6 +57,11 @@ export interface SlideOverPanelProps {
   hideHeader?: boolean;
   noBodyPadding?: boolean;
   bottomDockId?: string;
+  /** Optional smooth left-expanding split companion host (e.g. side-by-side AI Mode on desktop). */
+  leftCompanionOpen?: boolean;
+  leftCompanionHostId?: string;
+  /** Optional Highlight-to-Ask callback for right workspace feeds (Activity / Gmail / WhatsApp / LINE). */
+  onWorkspaceHighlightAsk?: (annotation: AiHighlightAnnotation) => void;
   ariaLabel?: string;
   ariaLabelledBy?: string;
   closeOnBackdropClick?: boolean;
@@ -76,6 +98,9 @@ export function SlideOverPanel({
   hideHeader = false,
   noBodyPadding = false,
   bottomDockId,
+  leftCompanionOpen = false,
+  leftCompanionHostId,
+  onWorkspaceHighlightAsk,
   ariaLabel,
   ariaLabelledBy,
   closeOnBackdropClick = true,
@@ -100,18 +125,35 @@ export function SlideOverPanel({
     isOpen: isOpen && !disableSwipe && side === "right",
   });
 
+  const hasLeftCompanion = Boolean(leftCompanionHostId && side === "right");
+
+  const companionContextValue = useMemo(
+    () => ({ hasLeftCompanion, leftCompanionOpen, onWorkspaceHighlightAsk }),
+    [hasLeftCompanion, leftCompanionOpen, onWorkspaceHighlightAsk]
+  );
+
   if (!shouldRender || !isClient) return null;
 
   const resolvedLayer =
     layer ?? (zIndexLevel === "modal-overlay" ? "modalOverlay" : "drawer");
   const z = OVERLAY_Z_INDEX[resolvedLayer];
   const responsiveWidth = resolveDrawerWidthClass(size, side);
+  const effectiveWidthClass = hasLeftCompanion
+    ? leftCompanionOpen
+      ? "md:w-[640px] lg:w-[min(1120px,calc(100vw-32px))]"
+      : responsiveWidth
+    : responsiveWidth;
+  const companionTransitionClass = hasLeftCompanion
+    ? leftCompanionOpen
+      ? "lg:transition-[width] lg:duration-[400ms] lg:ease-[cubic-bezier(0.22,1,0.36,1)]"
+      : "lg:transition-[width] lg:duration-[280ms] lg:ease-[cubic-bezier(0.4,0,0.2,1)]"
+    : "";
 
   const isSwiping = !disableSwipe && side === "right" && (isDismissed || dragOffset > 0);
   const positionClass =
     side === "left"
       ? `fixed inset-0 md:inset-y-4 md:left-4 md:right-auto w-full ${responsiveWidth} md:max-w-[calc(100vw-32px)]`
-      : `fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full ${responsiveWidth} md:max-w-[calc(100vw-32px)]`;
+      : `fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full ${effectiveWidthClass} ${companionTransitionClass} md:max-w-[calc(100vw-32px)]`;
 
   const motionClass = isSwiping
     ? ""
@@ -177,8 +219,32 @@ export function SlideOverPanel({
         }
         className={`${positionClass} ${z.panel} flex outline-none ${motionClass}`}
       >
-        <div className="relative flex flex-col h-full w-full rounded-none md:rounded-2xl overflow-hidden border-0 md:border border-[#3A3B3C] bg-[#252728]">
-          <div className="flex flex-col md:flex-row flex-1 min-h-0 w-full overflow-hidden">
+        <SlideOverCompanionContext.Provider value={companionContextValue}>
+        <div
+          className={`relative flex ${
+            hasLeftCompanion ? "flex-col lg:flex-row" : "flex-col"
+          } h-full w-full rounded-none md:rounded-2xl overflow-hidden border-0 md:border border-[#3A3B3C] bg-[#252728]`}
+        >
+          {hasLeftCompanion && leftCompanionHostId && (
+            <div
+              id={leftCompanionHostId}
+              aria-hidden={!leftCompanionOpen}
+              className={`overflow-hidden bg-[#1F2023] max-lg:absolute max-lg:inset-0 max-lg:z-30 lg:flex-1 lg:min-w-0 lg:flex lg:justify-end ${
+                leftCompanionOpen
+                  ? "lg:border-r lg:border-[#1C1C1D]"
+                  : "lg:pointer-events-none max-lg:pointer-events-none"
+              }`}
+            />
+          )}
+
+          <div
+            className={`relative flex flex-col flex-1 min-h-0 min-w-0 overflow-hidden ${
+              hasLeftCompanion
+                ? "w-full lg:w-[640px] lg:flex-none lg:shrink-0"
+                : "w-full"
+            }`}
+          >
+            <div className="flex flex-col md:flex-row flex-1 min-h-0 w-full overflow-hidden">
             {tabs && tabs.length > 0 && (
               <div className="hidden md:flex w-16 bg-[#252728] border-r border-[#1C1C1D] flex-col items-center py-4 gap-3 shrink-0 z-10">
                 {tabs.map((tab) => {
@@ -308,7 +374,9 @@ export function SlideOverPanel({
               })}
             </div>
           )}
+          </div>
         </div>
+        </SlideOverCompanionContext.Provider>
       </div>
     </>,
     document.body

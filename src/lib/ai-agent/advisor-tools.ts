@@ -161,7 +161,7 @@ export const ADVISOR_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
         replyText: {
           type: 'STRING',
           description:
-            'คำตอบของ Senior Sales Advisor ภาษาเดียวกับที่ผู้ใช้ถาม (กระชับ ชัดเจน เป็นมืออาชีพ ยึดข้อมูลจริง 100% และระบุวันที่/ผู้โพสต์แยกแต่ละเหตุการณ์ให้ชัด ห้ามนำรายการจากคนละวันมารวมกัน)',
+            'คำตอบของ Senior Sales Advisor ภาษาเดียวกับที่ผู้ใช้ถาม ยึดข้อมูลจริง 100% ระบุวันที่/ผู้โพสต์แยกเหตุการณ์ชัด สำหรับคำถามวิเคราะห์/อธิบาย/ถามเจาะลึก ให้ตอบครบโครงสร้าง (หัวข้อ ###, บูลเล็ต, และตาราง Markdown | ... | เมื่อมีหลายรายการ/ราคา/เงื่อนไข)',
         },
         sources: {
           type: 'ARRAY',
@@ -175,6 +175,17 @@ export const ADVISOR_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
           type: 'ARRAY',
           description:
             'คำถามสั้นๆ 0-2 ข้อ เฉพาะเรื่องที่จำเป็นต้องรู้จริงเพื่อเดินดีลต่อ — ส่ง [] ทันทีหากเป็นคำถามเช็กข้อมูลธรรมดาหรือข้อมูลครบแล้ว',
+          items: { type: 'STRING' },
+        },
+        followUpSuggestions: {
+          type: 'ARRAY',
+          description:
+            'คำถาม/คำสั่งต่อยอด 2-3 ข้อสั้นๆ ภาษาเดียวกับผู้ใช้ อิงข้อเท็จจริงจริงของการ์ดนี้ เพื่อให้กดถามต่อได้ทันที',
+          items: { type: 'STRING' },
+        },
+        attachedMediaIds: {
+          type: 'ARRAY',
+          description: 'รายการ mediaId (เช่น ["IMG-1", "IMG-4"]) จาก Verified Deal Images เพื่อแสดงภาพจริงให้ผู้ใช้ดู (ใส่เฉพาะเมื่อผู้ใช้ขอดูภาพ)',
           items: { type: 'STRING' },
         },
         suggestedNextCommand: {

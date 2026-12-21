@@ -2,6 +2,7 @@ import "server-only";
 
 import { prepareAccountGmailCompose } from "@/lib/gmail/account-gmail";
 import type { GmailMailboxSlot } from "@/lib/gmail/account-gmail-core";
+import type { GmailOutgoingAttachment } from "@/lib/gmail/gmail-mime-core";
 
 export interface AccountGmailDraftResult {
   savedToGmail: boolean;
@@ -59,8 +60,12 @@ export async function createAccountGmailDraft(params: {
   mailboxSlot: GmailMailboxSlot;
   to: string;
   cc?: string | null;
+  bcc?: string | null;
   subject: string;
   body: string;
+  signatureHtml?: string | null;
+  signatureText?: string | null;
+  attachments?: GmailOutgoingAttachment[] | null;
   threadId?: string | null;
   inReplyTo?: string | null;
   references?: string | null;

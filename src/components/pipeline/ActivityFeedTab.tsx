@@ -13,6 +13,7 @@ import {
   Paperclip,
 } from 'lucide-react';
 import { GeminiIcon } from '@/components/ui/GeminiIcon';
+import { AiOverviewEmptyCtaBar } from '@/components/ui/AiOverviewShell';
 import { ScrollableOverviewViewport } from '@/components/ui/ScrollableOverviewViewport';
 import type { Session } from 'next-auth';
 import type { OpportunityWithRelations } from '@/components/pipeline/KanbanCard';
@@ -743,15 +744,9 @@ export function ActivityFeedTab({
         onRefreshOverview={onRefreshAiOverview}
         onOverviewUpdated={onOverviewUpdated}
         onSelectSource={onSelectSource}
-        toast={(opts) =>
-          toast({
-            title: opts.title,
-            description: opts.description || '',
-            type: opts.type || 'info',
-          })
-        }
+        toast={(opts) => toast({ title: opts.title, description: opts.description || '', type: opts.type || 'info' })}
       />
-    ) : null;
+    ) : onOpenAdvisor ? <AiOverviewEmptyCtaBar onOpenAiMode={() => onOpenAdvisor({ mode: 'resume' })} /> : null;
 
   return (
     <div className="flex-1 flex flex-col min-h-0 h-full">

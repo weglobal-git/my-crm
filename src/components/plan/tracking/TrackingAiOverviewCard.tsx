@@ -28,6 +28,7 @@ export interface TrackingAiOverviewCardProps {
   activitiesCount: number;
   isAwaitingCustomerReply?: boolean;
   advisorTurnCount?: number;
+  collapseSignal?: number;
   onChangeGoal?: (nextGoal: TrackingGoal) => Promise<void>;
   onOpenAdvisor?: (req: TrackingAdvisorLaunchPayload) => void;
   onSelectSource?: (source: AiOverviewShellSourceKind) => void;
@@ -56,6 +57,7 @@ export const TrackingAiOverviewCard = React.memo(function TrackingAiOverviewCard
   activitiesCount,
   isAwaitingCustomerReply = false,
   advisorTurnCount = 0,
+  collapseSignal = 0,
   onChangeGoal,
   onOpenAdvisor,
   onSelectSource,
@@ -137,6 +139,8 @@ export const TrackingAiOverviewCard = React.memo(function TrackingAiOverviewCard
 
   return (
     <AiOverviewShell
+      variant="launcher"
+      onLaunchAiMode={() => onOpenAdvisor?.({ mode: "resume", scope })}
       scopeBadge={scopeBadge}
       headerTitleTooltip={tokenTitle}
       content={activeOverview}
@@ -145,6 +149,7 @@ export const TrackingAiOverviewCard = React.memo(function TrackingAiOverviewCard
       onRefresh={() => void handleForceRefresh()}
       onSelectSource={onSelectSource}
       resetKey={`${entityId}:${scope}`}
+      collapseSignal={collapseSignal}
       askPlaceholder={
         scope === "gmail"
           ? "Ask anything or tell AI how to reply..."
@@ -162,52 +167,50 @@ export const TrackingAiOverviewCard = React.memo(function TrackingAiOverviewCard
           : undefined
       }
       headerActions={
-        activeOverview ? (
-          <>
-            {advisorTurnCount > 0 && onOpenAdvisor && (
+        <>
+          {advisorTurnCount > 0 && onOpenAdvisor && (
+            <button
+              type="button"
+              onClick={() => onOpenAdvisor({ mode: "resume", scope })}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#23437D]/60 hover:bg-[#23437D] text-[11px] font-medium text-[#E8F0FE] transition-colors cursor-pointer"
+            >
+              <span>AI Chat ({Math.ceil(advisorTurnCount / 2)})</span>
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          )}
+          {activeOverview && onChangeGoal && (
+            <div className="relative">
               <button
                 type="button"
-                onClick={() => onOpenAdvisor({ mode: "resume", scope })}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#23437D]/60 hover:bg-[#23437D] text-[11px] font-medium text-[#E8F0FE] transition-colors cursor-pointer"
+                disabled={isSavingGoal}
+                onClick={() => setIsGoalMenuOpen((v) => !v)}
+                title="Set relationship goal so AI tailors advice to your real intent"
+                className="inline-flex items-center gap-1 h-6 px-2 rounded-full bg-[#28292C] border border-[#3C4043] hover:border-[#C7F33C]/70 text-[10.5px] font-medium text-[#BDC1C6] hover:text-[#E8EAED] transition-colors cursor-pointer disabled:opacity-40"
               >
-                <span>AI Chat ({Math.ceil(advisorTurnCount / 2)})</span>
-                <ArrowRight className="w-3 h-3" />
+                <span>{isSavingGoal ? "Saving..." : currentGoalMeta.shortLabel}</span>
+                <ChevronDown className="w-2.5 h-2.5 opacity-70" />
               </button>
-            )}
-            {onChangeGoal && (
-              <div className="relative">
-                <button
-                  type="button"
-                  disabled={isSavingGoal}
-                  onClick={() => setIsGoalMenuOpen((v) => !v)}
-                  title="Set relationship goal so AI tailors advice to your real intent"
-                  className="inline-flex items-center gap-1 h-6 px-2 rounded-full bg-[#28292C] border border-[#3C4043] hover:border-[#C7F33C]/70 text-[10.5px] font-medium text-[#BDC1C6] hover:text-[#E8EAED] transition-colors cursor-pointer disabled:opacity-40"
-                >
-                  <span>{isSavingGoal ? "Saving..." : currentGoalMeta.shortLabel}</span>
-                  <ChevronDown className="w-2.5 h-2.5 opacity-70" />
-                </button>
-                {isGoalMenuOpen && (
-                  <div className="absolute right-0 mt-1 w-44 rounded-xl bg-[#1C1C1D] border border-[#4E4F50] p-1 z-30">
-                    {TRACKING_GOALS.map((g) => (
-                      <button
-                        key={g.id}
-                        type="button"
-                        onClick={() => void handleSelectGoal(g.id)}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer ${
-                          g.id === normalizedGoal
-                            ? "bg-[#C7F33C]/12 text-[#C7F33C] font-semibold"
-                            : "text-slate-200 hover:bg-[#2A2C2E]"
-                        }`}
-                      >
-                        {g.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </>
-        ) : null
+              {isGoalMenuOpen && (
+                <div className="absolute right-0 mt-1 w-44 rounded-xl bg-[#1C1C1D] border border-[#4E4F50] p-1 z-30">
+                  {TRACKING_GOALS.map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => void handleSelectGoal(g.id)}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer ${
+                        g.id === normalizedGoal
+                          ? "bg-[#C7F33C]/12 text-[#C7F33C] font-semibold"
+                          : "text-slate-200 hover:bg-[#2A2C2E]"
+                      }`}
+                    >
+                      {g.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </>
       }
     />
   );

@@ -11,11 +11,21 @@ import {
   sendAccountGmailMessage,
 } from "@/lib/gmail/account-gmail";
 import {
+  createAccountGmailDraft,
+  type AccountGmailDraftResult,
+} from "@/lib/gmail/account-gmail-draft";
+import {
+  generateInlineAccountGmailDraft,
+  type InlineGmailAiDraftInput,
+  type InlineGmailAiDraftResult,
+} from "@/lib/gmail/gmail-inline-ai-draft";
+import {
   normalizeGmailMailboxSlot,
   type AccountGmailHistoryResponse,
   type AccountGmailStatusResponse,
   type GmailMailboxSlot,
 } from "@/lib/gmail/account-gmail-core";
+import type { GmailOutgoingAttachment } from "@/lib/gmail/gmail-mime-core";
 
 export interface AccountGmailActionResult<T> {
   success: boolean;
@@ -91,8 +101,12 @@ export async function sendAccountGmailAction(input: {
   mailboxSlot: GmailMailboxSlot;
   to: string;
   cc?: string | null;
+  bcc?: string | null;
   subject: string;
   body: string;
+  signatureHtml?: string | null;
+  signatureText?: string | null;
+  attachments?: GmailOutgoingAttachment[] | null;
   threadId?: string | null;
   inReplyTo?: string | null;
   references?: string | null;
@@ -117,8 +131,12 @@ export async function sendAccountGmailAction(input: {
       mailboxSlot: slot,
       to: input.to,
       cc: input.cc || null,
+      bcc: input.bcc || null,
       subject: input.subject,
       body: input.body,
+      signatureHtml: input.signatureHtml ?? null,
+      signatureText: input.signatureText ?? null,
+      attachments: input.attachments ?? null,
       threadId: input.threadId || null,
       inReplyTo: input.inReplyTo || null,
       references: input.references || null,
@@ -130,6 +148,71 @@ export async function sendAccountGmailAction(input: {
     return {
       success: false,
       error: err instanceof Error ? err.message : "Failed to send email",
+    };
+  }
+}
+
+export async function saveAccountGmailDraftAction(input: {
+  companyId: string;
+  dealId?: string | null;
+  mailboxSlot: GmailMailboxSlot;
+  to: string;
+  cc?: string | null;
+  bcc?: string | null;
+  subject: string;
+  body: string;
+  signatureHtml?: string | null;
+  signatureText?: string | null;
+  attachments?: GmailOutgoingAttachment[] | null;
+  threadId?: string | null;
+  inReplyTo?: string | null;
+  references?: string | null;
+  quotedText?: string | null;
+}): Promise<AccountGmailActionResult<AccountGmailDraftResult>> {
+  try {
+    const ctx = await requireGmailWorkspaceActor();
+    if (input.dealId) {
+      await requireOpportunityAccess(input.dealId, { context: ctx });
+    }
+    const slot = normalizeGmailMailboxSlot(input.mailboxSlot);
+    const data = await createAccountGmailDraft({
+      mailboxSlot: slot,
+      to: input.to,
+      cc: input.cc || null,
+      bcc: input.bcc || null,
+      subject: input.subject,
+      body: input.body,
+      signatureHtml: input.signatureHtml ?? null,
+      signatureText: input.signatureText ?? null,
+      attachments: input.attachments ?? null,
+      threadId: input.threadId || null,
+      inReplyTo: input.inReplyTo || null,
+      references: input.references || null,
+      quotedText: input.quotedText || null,
+    });
+    return { success: true, data };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Failed to save Gmail draft",
+    };
+  }
+}
+
+export async function draftAccountGmailWithAiAction(
+  input: InlineGmailAiDraftInput
+): Promise<AccountGmailActionResult<InlineGmailAiDraftResult>> {
+  try {
+    const ctx = await requireGmailWorkspaceActor();
+    if (input.dealId) {
+      await requireOpportunityAccess(input.dealId, { context: ctx });
+    }
+    const data = await generateInlineAccountGmailDraft(input);
+    return { success: true, data };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Failed to draft email with AI",
     };
   }
 }

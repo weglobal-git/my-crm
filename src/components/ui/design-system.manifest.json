@@ -102,7 +102,11 @@
     },
     "AiModeSlideContainer": {
       "importFrom": "@/components/ui/AiModeSlideShell",
-      "useFor": "Nested in-drawer full-bleed AI advisor mode portaled into a parent drawer host"
+      "useFor": "Left-expanding split companion AI Mode on desktop (lg+) with bubble-bounce AI Overview docking (frees 100% right workspace height) and slide-over on mobile, portaled into SlideOverPanel leftCompanionHostId"
+    },
+    "UnifiedGmailComposer": {
+      "importFrom": "@/components/ui/gmail/UnifiedGmailComposer",
+      "useFor": "ONE canonical email composer across the ENTIRE CRM (/pipeline Gmail, /radar Gmail, AI Manager, Pipeline AI Mode, Radar AI Mode, Contact Inbox). Includes EN|TH preview + Edit-in-Thai sync, Describe your message AI bar, Shorter/More polite/Regenerate, Send, and Save Draft."
     },
     "FlatSelect": {
       "importFrom": "@/components/ui/FormControls",

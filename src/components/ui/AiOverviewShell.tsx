@@ -1,50 +1,24 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import Image from "next/image";
-import {
-  ArrowRight,
-  ArrowUp,
-  Building2,
-  FileText,
-  Landmark,
-  Package,
-  RefreshCw,
-} from "lucide-react";
+import { ArrowUp, RefreshCw } from "lucide-react";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
+import {
+  AiOverviewSourcePill,
+  type AiOverviewShellChip,
+  type AiOverviewShellContent,
+  type AiOverviewShellSourceKind,
+} from "./AiOverviewPrimitives";
 
-export type AiOverviewShellSourceKind =
-  | "EMAIL"
-  | "ACTIVITY"
-  | "WHATSAPP"
-  | "LINE"
-  | "QUOTATION"
-  | "CATALOG"
-  | "INTEL"
-  | "FINANCE";
-
-export interface AiOverviewShellBullet {
-  label: string;
-  text: string;
-  sources?: AiOverviewShellSourceKind[];
-}
-
-export interface AiOverviewShellContent {
-  leadBeforeHighlight: string;
-  highlightedPhrase: string;
-  leadAfterHighlight: string;
-  leadSources: AiOverviewShellSourceKind[];
-  sectionHeading: string;
-  bullets: AiOverviewShellBullet[];
-  closingNote?: string | null;
-}
-
-export interface AiOverviewShellChip {
-  id: string;
-  label: string;
-  icon?: React.ReactNode;
-  onClick: () => void;
-}
+export {
+  AiOverviewEmptyCtaBar,
+  AiOverviewSourcePill,
+  type AiOverviewEmptyCtaBarProps,
+  type AiOverviewShellBullet,
+  type AiOverviewShellChip,
+  type AiOverviewShellContent,
+  type AiOverviewShellSourceKind,
+} from "./AiOverviewPrimitives";
 
 const AI_OVERVIEW_HIDDEN_STORAGE_KEY = "sb_crm_ai_overview_hidden";
 const AI_OVERVIEW_HIDDEN_EVENT = "sb-crm-ai-overview-hidden-change";
@@ -73,131 +47,6 @@ function writeOverviewHiddenPref(hidden: boolean): void {
   }
 }
 
-export function AiOverviewSourcePill({
-  source,
-  onSelect,
-  variant = "overview",
-}: {
-  source: AiOverviewShellSourceKind;
-  onSelect?: (source: AiOverviewShellSourceKind) => void;
-  variant?: "overview" | "mode";
-}) {
-  const icon =
-    source === "LINE" ? (
-      <Image src="/line-icon.svg" alt="" width={12} height={12} unoptimized className="shrink-0" />
-    ) : source === "WHATSAPP" ? (
-      <Image src="/whatsapp-icon.svg" alt="" width={12} height={12} unoptimized className="shrink-0" />
-    ) : source === "EMAIL" ? (
-      <Image src="/gmail-icon.svg" alt="" width={12} height={12} unoptimized className="shrink-0" />
-    ) : source === "CATALOG" ? (
-      <Package className="w-3 h-3 text-[#8AB4F8] shrink-0" />
-    ) : source === "INTEL" ? (
-      <Building2 className="w-3 h-3 text-[#9AA0A6] shrink-0" />
-    ) : source === "FINANCE" ? (
-      <Landmark className="w-3 h-3 text-[#9AA0A6] shrink-0" />
-    ) : (
-      <FileText className="w-3 h-3 text-[#9AA0A6] shrink-0" />
-    );
-
-  const label =
-    source === "LINE"
-      ? "LINE"
-      : source === "WHATSAPP"
-        ? "WhatsApp"
-        : source === "EMAIL"
-          ? "Email"
-          : source === "QUOTATION"
-            ? "Quotation"
-            : source === "CATALOG"
-              ? "Catalog"
-              : source === "INTEL"
-                ? "Intel"
-                : source === "FINANCE"
-                  ? "Finance"
-                  : "Activity";
-
-  const bgClass = variant === "mode" ? "bg-[#2B2C30]" : "bg-[#303134]";
-  const canJump = Boolean(
-    onSelect && (source === "EMAIL" || source === "WHATSAPP" || source === "LINE")
-  );
-
-  if (canJump) {
-    return (
-      <button
-        type="button"
-        onClick={() => onSelect?.(source)}
-        title={`Open ${label} tab`}
-        className={`inline-flex items-center gap-1 ml-1.5 px-2 py-0.5 rounded-full ${bgClass} hover:bg-[#3A3C40] text-[11px] font-medium text-[#BDC1C6] hover:text-white align-middle leading-none transition-colors cursor-pointer`}
-      >
-        {icon}
-        <span>{label}</span>
-      </button>
-    );
-  }
-
-  return (
-    <span
-      className={`inline-flex items-center gap-1 ml-1.5 px-2 py-0.5 rounded-full ${bgClass} text-[11px] font-medium text-[#BDC1C6] align-middle leading-none`}
-    >
-      {icon}
-      <span>{label}</span>
-    </span>
-  );
-}
-
-export interface AiOverviewEmptyCtaBarProps {
-  scopeBadge?: string | null;
-  ctaLabel?: string;
-  ctaHref?: string;
-  onCtaClick?: () => void;
-}
-
-/**
- * Compact 1-row AI Overview bar for unconnected or empty channel tabs (0 AI calls).
- * Shared across /pipeline and /radar so Gmail / WhatsApp / LINE setup cards match 100%.
- */
-export function AiOverviewEmptyCtaBar({
-  scopeBadge,
-  ctaLabel,
-  ctaHref,
-  onCtaClick,
-}: AiOverviewEmptyCtaBarProps) {
-  const ctaClass =
-    "inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/30 hover:bg-[#C7F33C]/20 text-[11px] font-medium text-[#C7F33C] transition-colors cursor-pointer shrink-0";
-
-  return (
-    <div
-      role="region"
-      aria-label="AI Overview"
-      className="shrink-0 w-full rounded-2xl bg-[#1F2023] border border-[#323438] px-3.5 py-2.5 flex items-center justify-between gap-2.5"
-    >
-      <div className="flex items-center gap-2 min-w-0">
-        <GeminiIcon className="w-3.5 h-3.5 text-[#8AB4F8] shrink-0" />
-        <span className="text-[12.5px] font-medium text-[#E8EAED] shrink-0">
-          AI Overview
-        </span>
-        {scopeBadge && (
-          <span className="px-2 py-0.5 rounded-full bg-[#303134] text-[10px] font-medium text-[#BDC1C6] shrink-0">
-            {scopeBadge}
-          </span>
-        )}
-      </div>
-
-      {ctaLabel && ctaHref ? (
-        <a href={ctaHref} className={ctaClass}>
-          <span>{ctaLabel}</span>
-          <ArrowRight className="w-3 h-3" />
-        </a>
-      ) : ctaLabel && onCtaClick ? (
-        <button type="button" onClick={onCtaClick} className={ctaClass}>
-          <span>{ctaLabel}</span>
-          <ArrowRight className="w-3 h-3" />
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
 export interface AiOverviewShellProps {
   scopeBadge?: string | null;
   headerTitleTooltip?: string;
@@ -212,6 +61,16 @@ export interface AiOverviewShellProps {
   onAskQuestion?: (question: string) => void;
   askPlaceholder?: string;
   chips?: AiOverviewShellChip[];
+  composerTopSlot?: React.ReactNode;
+  allowEmptyAsk?: boolean;
+  bodyWrapper?: (body: React.ReactNode) => React.ReactNode;
+  onBodyScroll?: () => void;
+  /** Visual mode: "launcher" (1-row right bar that opens AI Mode), "bubble" (docked in Left AI Mode), or "card" (standalone). */
+  variant?: "card" | "launcher" | "bubble";
+  /** Click handler for variant="launcher" to open Left AI Mode. */
+  onLaunchAiMode?: () => void;
+  /** Increment to auto-collapse AI Overview locally (e.g. when entering a Gmail thread/composer). */
+  collapseSignal?: number;
   resetKey?: string;
 }
 
@@ -236,19 +95,38 @@ export function AiOverviewShell({
   onAskQuestion,
   askPlaceholder = "Ask anything",
   chips = [],
+  composerTopSlot,
+  allowEmptyAsk = false,
+  bodyWrapper,
+  onBodyScroll,
+  variant = "card",
+  onLaunchAiMode,
+  collapseSignal = 0,
   resetKey = "",
 }: AiOverviewShellProps) {
-  const [isHidden, setIsHidden] = useState<boolean>(() => readOverviewHiddenPref());
+  const isBubble = variant === "bubble";
+  const isLauncher = variant === "launcher";
+  const [isHidden, setIsHidden] = useState<boolean>(() =>
+    isBubble ? false : readOverviewHiddenPref()
+  );
   const [question, setQuestion] = useState("");
   const [prevResetKey, setPrevResetKey] = useState(resetKey);
+  const [prevCollapseSignal, setPrevCollapseSignal] = useState(collapseSignal);
 
   if (resetKey !== prevResetKey) {
     setPrevResetKey(resetKey);
     setQuestion("");
   }
 
+  if (collapseSignal !== prevCollapseSignal) {
+    setPrevCollapseSignal(collapseSignal);
+    if (collapseSignal > 0 && !isHidden) {
+      setIsHidden(true);
+    }
+  }
+
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (isBubble || typeof window === "undefined") return;
     const onSync = (e: Event) => {
       const detail = (e as CustomEvent<boolean>).detail;
       if (typeof detail === "boolean") {
@@ -257,28 +135,73 @@ export function AiOverviewShell({
     };
     window.addEventListener(AI_OVERVIEW_HIDDEN_EVENT, onSync);
     return () => window.removeEventListener(AI_OVERVIEW_HIDDEN_EVENT, onSync);
-  }, []);
+  }, [isBubble]);
 
   const toggleHidden = () => {
     const next = !isHidden;
-    writeOverviewHiddenPref(next);
+    if (!isBubble) writeOverviewHiddenPref(next);
     setIsHidden(next);
   };
 
+  const canLaunchAsk = Boolean(question.trim()) || allowEmptyAsk;
+
   const handleLaunchAsk = () => {
     const trimmed = question.trim();
-    if (!trimmed || !onAskQuestion) return;
+    if (!canLaunchAsk || !onAskQuestion) return;
     setQuestion("");
     onAskQuestion(trimmed);
   };
 
-  if (!content && !isLoading) return null;
+  if (!content && !isLoading && !isLauncher) return null;
+
+  if (isLauncher) {
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => onLaunchAiMode?.()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            onLaunchAiMode?.();
+          }
+        }}
+        title={headerTitleTooltip || "Click to open AI Mode"}
+        aria-label="Open AI Mode"
+        className="shrink-0 w-full rounded-2xl bg-[#1F2023] border border-[#323438] hover:border-[#8AB4F8]/55 hover:bg-[#26282C] text-[#E8EAED] transition-colors duration-200 flex items-center justify-between gap-2 cursor-pointer select-none py-2 px-3"
+      >
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <GeminiIcon thinking={Boolean(isLoading || isRefreshing)} className="w-4 h-4 text-[#8AB4F8] shrink-0" />
+          <span className="text-[13px] font-medium text-[#E8EAED] shrink-0">AI Overview</span>
+          {scopeBadge && (
+            <span data-ai-overview-badge="true" className="px-2 py-0.5 rounded-full bg-[#303134] text-[10.5px] font-medium text-[#BDC1C6] shrink-0">
+              {scopeBadge}
+            </span>
+          )}
+          {content?.highlightedPhrase && (
+            <span className="text-[11.5px] text-[#9AA0A6] truncate hidden sm:inline">
+              · {content.highlightedPhrase}
+            </span>
+          )}
+        </div>
+        {headerActions && (
+          <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+            {headerActions}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
       role="region"
       aria-label="AI Overview"
-      className="shrink-0 w-full rounded-2xl bg-[#1F2023] border border-[#323438] hover:border-[#4A4D52]/80 text-[#E8EAED] transition-colors duration-200"
+      className={
+        isBubble
+          ? "shrink-0 w-full rounded-[22px] rounded-tl-[6px] bg-[#252728] border border-[#383A40] hover:border-[#4E5157] text-[#E8EAED] transition-colors duration-200"
+          : "shrink-0 w-full rounded-2xl bg-[#1F2023] border border-[#323438] hover:border-[#4A4D52]/80 text-[#E8EAED] transition-colors duration-200"
+      }
     >
       {/* Unified Header Row — click anywhere to smoothly toggle Show/Hide */}
       <div
@@ -294,7 +217,13 @@ export function AiOverviewShell({
         aria-expanded={!isHidden}
         title={isHidden ? "Click to show AI Overview" : "Click to hide AI Overview"}
         className={`flex items-center justify-between gap-2 shrink-0 cursor-pointer select-none py-2 px-3 hover:bg-[#26282C]/70 transition-colors ${
-          isHidden ? "rounded-2xl" : "rounded-t-2xl"
+          isHidden
+            ? isBubble
+              ? "rounded-[22px] rounded-tl-[6px]"
+              : "rounded-2xl"
+            : isBubble
+              ? "rounded-t-[22px] rounded-tl-[6px]"
+              : "rounded-t-2xl"
         }`}
       >
         <div className="flex items-center gap-2 min-w-0" title={headerTitleTooltip}>
@@ -312,7 +241,10 @@ export function AiOverviewShell({
             AI Overview
           </span>
           {scopeBadge && (
-            <span className="px-2 py-0.5 rounded-full bg-[#303134] text-[10.5px] font-medium text-[#BDC1C6] shrink-0">
+            <span
+              data-ai-overview-badge="true"
+              className="px-2 py-0.5 rounded-full bg-[#303134] text-[10.5px] font-medium text-[#BDC1C6] shrink-0"
+            >
               {scopeBadge}
             </span>
           )}
@@ -364,71 +296,96 @@ export function AiOverviewShell({
               </div>
             ) : content ? (
               <>
-                <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar pr-1 flex flex-col">
+                <div
+                  onScroll={onBodyScroll}
+                  className="flex-1 min-h-0 overflow-y-auto custom-scrollbar pr-1 flex flex-col"
+                >
                   {topBodySlot}
 
-                  {/* Lead Paragraph with Google Blue Highlight + Inline Source Pills */}
-                  <p className="text-[13px] leading-[1.7] text-[#E8EAED]">
-                    {content.leadBeforeHighlight ? `${content.leadBeforeHighlight} ` : ""}
-                    <mark className="bg-[#23437D] text-[#E8F0FE] rounded-[4px] px-1.5 py-0.5 font-normal">
-                      {content.highlightedPhrase}
-                    </mark>
-                    {content.leadAfterHighlight ? ` ${content.leadAfterHighlight}` : ""}
-                    {content.leadSources.map((src) => (
-                      <AiOverviewSourcePill
-                        key={src}
-                        source={src}
-                        onSelect={onSelectSource}
-                      />
-                    ))}
-                  </p>
+                  {(() => {
+                    const overviewTextNode = (
+                      <>
+                        {/* Lead Paragraph with Google Blue Highlight + Inline Source Pills */}
+                        <p
+                          data-annotation-block="true"
+                          data-ai-overview-lead="true"
+                          className="text-[13px] leading-[1.7] text-[#E8EAED]"
+                        >
+                          {content.leadBeforeHighlight ? `${content.leadBeforeHighlight} ` : ""}
+                          <mark className="bg-[#23437D] text-[#E8F0FE] rounded-[4px] px-1.5 py-0.5 font-normal">
+                            {content.highlightedPhrase}
+                          </mark>
+                          {content.leadAfterHighlight ? ` ${content.leadAfterHighlight}` : ""}
+                          {content.leadSources.map((src) => (
+                            <AiOverviewSourcePill
+                              key={src}
+                              source={src}
+                              onSelect={onSelectSource}
+                            />
+                          ))}
+                        </p>
 
-                  {/* Structured Advisor Bullets */}
-                  {content.bullets.length > 0 && (
-                    <div className="mt-3.5">
-                      <h4 className="text-[14px] font-semibold text-[#E8EAED] mb-2">
-                        {content.sectionHeading}
-                      </h4>
-                      <ul className="flex flex-col gap-2.5 pl-1">
-                        {content.bullets.map((b, idx) => (
-                          <li
-                            key={idx}
-                            className="text-[13px] leading-[1.65] text-[#D2D5DA] flex items-start gap-2"
-                          >
-                            <span className="text-[#9AA0A6] mt-0.5 select-none shrink-0">
-                              •
-                            </span>
-                            <div className="min-w-0">
-                              <span className="font-semibold text-[#E8EAED]">
-                                {b.label}:{" "}
-                              </span>
-                              <span>{b.text}</span>
-                              {b.sources?.map((src) => (
-                                <AiOverviewSourcePill
-                                  key={src}
-                                  source={src}
-                                  onSelect={onSelectSource}
-                                />
+                        {/* Structured Advisor Bullets */}
+                        {content.bullets.length > 0 && (
+                          <div className="mt-3.5">
+                            <h4
+                              data-annotation-block="true"
+                              className="text-[14px] font-semibold text-[#E8EAED] mb-2"
+                            >
+                              {content.sectionHeading}
+                            </h4>
+                            <ul className="flex flex-col gap-2.5 pl-1">
+                              {content.bullets.map((b, idx) => (
+                                <li
+                                  key={idx}
+                                  data-annotation-block="true"
+                                  className="text-[13px] leading-[1.65] text-[#D2D5DA] flex items-start gap-2"
+                                >
+                                  <span
+                                    data-annotation-ignore="true"
+                                    className="text-[#9AA0A6] mt-0.5 select-none shrink-0"
+                                  >
+                                    •
+                                  </span>
+                                  <div className="min-w-0">
+                                    <span className="font-semibold text-[#E8EAED]">
+                                      {b.label}:{" "}
+                                    </span>
+                                    <span>{b.text}</span>
+                                    {b.sources?.map((src) => (
+                                      <AiOverviewSourcePill
+                                        key={src}
+                                        source={src}
+                                        onSelect={onSelectSource}
+                                      />
+                                    ))}
+                                  </div>
+                                </li>
                               ))}
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
+                            </ul>
+                          </div>
+                        )}
 
-                  {content.closingNote && (
-                    <p className="mt-3 text-[13px] leading-[1.65] text-[#BDC1C6]">
-                      {content.closingNote}
-                    </p>
-                  )}
+                        {content.closingNote && (
+                          <p
+                            data-annotation-block="true"
+                            className="mt-3 text-[13px] leading-[1.65] text-[#BDC1C6]"
+                          >
+                            {content.closingNote}
+                          </p>
+                        )}
+                      </>
+                    );
+                    return bodyWrapper ? bodyWrapper(overviewTextNode) : overviewTextNode;
+                  })()}
 
                   {extraBodySlot}
                 </div>
 
-                {/* Pinned Bottom "Ask anything" Bar (single-row pill when no chips) */}
-                {onAskQuestion && (
+                {/* Pinned Bottom "Ask anything" Bar (hidden when docked as bubble inside AI Mode) */}
+                {!isBubble && onAskQuestion && (
                   <div className="mt-2.5 shrink-0">
+                    {composerTopSlot}
                     {chips.length > 0 ? (
                       <div className="rounded-[22px] bg-[#28292C] px-3.5 pt-2.5 pb-2 flex flex-col gap-2">
                         <textarea
@@ -460,12 +417,12 @@ export function AiOverviewShell({
                           </div>
                           <button
                             type="button"
-                            disabled={!question.trim()}
+                            disabled={!canLaunchAsk}
                             onClick={handleLaunchAsk}
                             title="Open AI Mode"
                             aria-label="Ask AI"
                             className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 ${
-                              question.trim()
+                              canLaunchAsk
                                 ? "bg-[#8AB4F8] text-[#111317] hover:bg-[#A8C7FA] cursor-pointer"
                                 : "bg-[#303134] text-[#5F6368] cursor-not-allowed"
                             }`}
@@ -491,12 +448,12 @@ export function AiOverviewShell({
                         />
                         <button
                           type="button"
-                          disabled={!question.trim()}
+                          disabled={!canLaunchAsk}
                           onClick={handleLaunchAsk}
                           title="Open AI Mode"
                           aria-label="Ask AI"
                           className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors shrink-0 ${
-                            question.trim()
+                            canLaunchAsk
                               ? "bg-[#8AB4F8] text-[#111317] hover:bg-[#A8C7FA] cursor-pointer"
                               : "bg-[#303134] text-[#5F6368] cursor-not-allowed"
                           }`}

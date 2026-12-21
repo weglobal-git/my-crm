@@ -26,6 +26,14 @@ export interface DeserializedGmailConfigResult {
   needsMigration: boolean;
 }
 
+export interface StoredGmailConfigInspection {
+  status: "EMPTY" | "OK" | "KEY_MISMATCH" | "MALFORMED";
+  config: StoredGmailMailboxConfig | null;
+  needsMigration: boolean;
+  emailAddress: string | null;
+  encryptionPrefix: string | null;
+}
+
 function getFallbackEncryptionKey(): Buffer | null {
   const seed =
     process.env.EXPORT_CONFIG_ENCRYPTION_KEY?.trim() ||
@@ -104,26 +112,60 @@ export function serializeEncryptedGmailConfig(cfg: StoredGmailMailboxConfig): st
   return JSON.stringify(payload);
 }
 
-export function deserializeStoredGmailConfig(
+let lastLoggedKeyMismatchAt = 0;
+
+/**
+ * Inspects a stored Gmail SystemConfig payload and explicitly distinguishes
+ * `EMPTY`, `OK`, `KEY_MISMATCH` (encrypted by another environment's key), and `MALFORMED`.
+ */
+export function inspectStoredGmailConfig(
   raw?: string | null
-): DeserializedGmailConfigResult | null {
-  if (!raw || typeof raw !== "string") return null;
+): StoredGmailConfigInspection {
+  if (!raw || typeof raw !== "string" || !raw.trim()) {
+    return {
+      status: "EMPTY",
+      config: null,
+      needsMigration: false,
+      emailAddress: null,
+      encryptionPrefix: null,
+    };
+  }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return null;
+    return {
+      status: "MALFORMED",
+      config: null,
+      needsMigration: false,
+      emailAddress: null,
+      encryptionPrefix: null,
+    };
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return null;
+    return {
+      status: "MALFORMED",
+      config: null,
+      needsMigration: false,
+      emailAddress: null,
+      encryptionPrefix: null,
+    };
   }
 
   const rec = parsed as Record<string, unknown>;
   const emailAddress =
     typeof rec.emailAddress === "string" ? rec.emailAddress.trim().toLowerCase() : "";
-  if (!emailAddress) return null;
+  if (!emailAddress) {
+    return {
+      status: "MALFORMED",
+      config: null,
+      needsMigration: false,
+      emailAddress: null,
+      encryptionPrefix: null,
+    };
+  }
 
   const baseMeta = {
     emailAddress,
@@ -134,20 +176,60 @@ export function deserializeStoredGmailConfig(
   };
 
   if (typeof rec.refreshTokenEnc === "string" && rec.refreshTokenEnc.trim()) {
-    const decrypted = decryptGmailRefreshToken(rec.refreshTokenEnc);
-    if (!decrypted) return null;
+    const enc = rec.refreshTokenEnc.trim();
+    const prefix = enc.split(":")[0] || null;
+    const decrypted = decryptGmailRefreshToken(enc);
+    if (!decrypted) {
+      const now = Date.now();
+      if (now - lastLoggedKeyMismatchAt > 60_000) {
+        lastLoggedKeyMismatchAt = now;
+        console.warn(
+          `[GMAIL-TOKEN-KEY-MISMATCH] Stored token for ${emailAddress} (prefix=${prefix}) could not be decrypted with this environment's AI_SECRET_KEY_RING / NEXTAUTH_SECRET.`
+        );
+      }
+      return {
+        status: "KEY_MISMATCH",
+        config: null,
+        needsMigration: false,
+        emailAddress,
+        encryptionPrefix: prefix,
+      };
+    }
     return {
+      status: "OK",
       config: { ...baseMeta, refreshToken: decrypted },
       needsMigration: false,
+      emailAddress,
+      encryptionPrefix: prefix,
     };
   }
 
   if (typeof rec.refreshToken === "string" && rec.refreshToken.trim()) {
     return {
+      status: "OK",
       config: { ...baseMeta, refreshToken: rec.refreshToken.trim() },
       needsMigration: true,
+      emailAddress,
+      encryptionPrefix: null,
     };
   }
 
-  return null;
+  return {
+    status: "MALFORMED",
+    config: null,
+    needsMigration: false,
+    emailAddress,
+    encryptionPrefix: null,
+  };
+}
+
+export function deserializeStoredGmailConfig(
+  raw?: string | null
+): DeserializedGmailConfigResult | null {
+  const inspected = inspectStoredGmailConfig(raw);
+  if (inspected.status !== "OK" || !inspected.config) return null;
+  return {
+    config: inspected.config,
+    needsMigration: inspected.needsMigration,
+  };
 }

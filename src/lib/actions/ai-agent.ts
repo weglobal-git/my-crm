@@ -38,6 +38,7 @@ import {
   type SyncBilingualDraftInput,
 } from '@/lib/ai-agent/bilingual-draft-service';
 import type { BilingualSyncResult } from '@/lib/ai-agent/bilingual-draft-core';
+import type { GmailOutgoingAttachment } from '@/lib/gmail/gmail-mime-core';
 import type {
   AgentActionPlanDTO,
   AgentLearningRuleDTO,
@@ -47,9 +48,10 @@ import type {
   AiAdvisorChatMessage,
   AiCancelReasonTag,
   AiChannelPlatform,
+  AiHighlightAnnotation,
   AiLearningRuleCategory,
   AiMemoryConsolidationResult,
-  CatalogProductPickerOption,
+  AiOverviewScope, CatalogProductPickerOption,
   DealAiOverviewDTO,
   DealChannelBindingsResponse,
 } from '@/lib/ai-agent/types';
@@ -354,10 +356,11 @@ export async function getDealAiOverview(
 }
 
 export async function askDealAiAdvisor(input: {
-  dealId: string;
+  dealId: string; scope?: AiOverviewScope;
   question: string;
   history?: AiAdvisorChatMessage[];
   requestedActionType?: AiAdvisorActionType;
+  annotations?: AiHighlightAnnotation[];
 }): Promise<{ success: boolean; data?: AiAdvisorAskResponse; error?: string }> {
   try {
     const context = await resolveAccessContext();
@@ -381,13 +384,10 @@ export async function executeDealAiAdvisorAction(input: {
   draftText: string;
   originalDraftText?: string;
   channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | 'EMAIL' | null;
-  emailTo?: string | null;
-  emailCc?: string | null;
-  emailSubject?: string | null;
-  emailMailboxSlot?: 'primary' | 'secondary' | null;
-  emailThreadId?: string | null;
-  emailInReplyTo?: string | null;
-  emailReferences?: string | null;
+  emailTo?: string | null; emailCc?: string | null; emailBcc?: string | null;
+  emailSubject?: string | null; emailMailboxSlot?: 'primary' | 'secondary' | null;
+  emailThreadId?: string | null; emailInReplyTo?: string | null; emailReferences?: string | null;
+  signatureHtml?: string | null; signatureText?: string | null; attachments?: GmailOutgoingAttachment[] | null;
   saveAsGmailDraft?: boolean;
   grade?: 'PROGRESS_27H' | 'OUTREACH_27H';
   dueDateIso?: string | null;

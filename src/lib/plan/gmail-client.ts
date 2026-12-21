@@ -13,7 +13,6 @@ import {
 } from "./core/tracking-types";
 import {
   buildChunkedGmailSearchQueries,
-  buildReferencesChain,
   doesGmailMessageBelongToEntity,
   extractSameCompanyEmailParticipants,
   isAutomatedNoiseEmail,
@@ -23,6 +22,12 @@ import {
   resolveStageAfterInboundReply,
   resolveStageAfterOutboundEmail,
 } from "./core/gmail-helpers";
+import {
+  buildRichRawMimeMessage,
+  extractGmailInboundAttachments,
+  type GmailOutgoingAttachment,
+  type GmailRawMimePartLike,
+} from "@/lib/gmail/gmail-mime-core";
 import { syncSingleExportContactToCrmCompany } from "./crm-account-sync";
 import {
   notifyExportGmailReply,
@@ -132,7 +137,7 @@ export function buildGmailAuthUrl(origin?: string): string {
     access_type: "offline",
     prompt: "consent",
     scope: [
-      "https://www.googleapis.com/auth/gmail.send",
+      "https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.compose",
       "https://www.googleapis.com/auth/gmail.readonly",
       "https://www.googleapis.com/auth/userinfo.email",
     ],
@@ -195,48 +200,16 @@ export async function disconnectGmailAccount(): Promise<void> {
     .catch(() => undefined);
 }
 
-function encodeMimeHeaderUtf8(value: string): string {
-  const clean = value.replace(/[\r\n]+/g, " ").trim();
-  if (/^[\x20-\x7E]*$/.test(clean)) return clean;
-  return `=?UTF-8?B?${Buffer.from(clean, "utf8").toString("base64")}?=`;
-}
-
-function buildRawMimeMessage(params: {
-  from: string;
-  to: string;
-  cc?: string | null;
-  subject: string;
-  body: string;
-  inReplyTo?: string | null;
-  references?: string | null;
-}): string {
-  const referencesHeader = buildReferencesChain(params.references, params.inReplyTo);
-  const lines = [
-    `From: ${params.from}`,
-    `To: ${params.to}`,
-    ...(params.cc ? [`Cc: ${params.cc}`] : []),
-    `Subject: ${encodeMimeHeaderUtf8(params.subject)}`,
-    ...(params.inReplyTo ? [`In-Reply-To: ${params.inReplyTo}`] : []),
-    ...(referencesHeader ? [`References: ${referencesHeader}`] : []),
-    "MIME-Version: 1.0",
-    'Content-Type: text/plain; charset="UTF-8"',
-    "Content-Transfer-Encoding: base64",
-    "",
-    Buffer.from(params.body, "utf8").toString("base64"),
-  ];
-  return Buffer.from(lines.join("\r\n"), "utf8")
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-}
-
 export async function sendTrackedPitchEmail(params: {
   entityId: string;
   to: string;
   cc?: string | null;
+  bcc?: string | null;
   subject: string;
   body: string;
+  signatureHtml?: string | null;
+  signatureText?: string | null;
+  attachments?: GmailOutgoingAttachment[] | null;
   userId: string;
   followUpDays?: number;
   threadId?: string | null;
@@ -271,21 +244,26 @@ export async function sendTrackedPitchEmail(params: {
   const externalCc = parseEmailAddressList(params.cc).filter(
     (addr) => addr !== myEmail && !toSet.has(addr)
   );
+  const ccSet = new Set(externalCc);
+  const externalBcc = parseEmailAddressList(params.bcc).filter(
+    (addr) => addr !== myEmail && !toSet.has(addr) && !ccSet.has(addr)
+  );
 
   const client = createGmailOAuthClient();
   client.setCredentials({ refresh_token: stored.refreshToken });
   const gmail = google.gmail({ version: "v1", auth: client });
 
-  const cleanBody = params.body.trim();
-  const cleanQuote = params.quotedText?.trim() || "";
-  const wireBody = cleanQuote ? `${cleanBody}\n\n${cleanQuote}` : cleanBody;
-
-  const raw = buildRawMimeMessage({
+  const raw = buildRichRawMimeMessage({
     from: stored.emailAddress,
     to: externalTo.join(", "),
     cc: externalCc.length > 0 ? externalCc.join(", ") : null,
+    bcc: externalBcc.length > 0 ? externalBcc.join(", ") : null,
     subject: params.subject.trim(),
-    body: wireBody,
+    body: params.body.trim(),
+    quotedText: params.quotedText?.trim() || null,
+    signatureHtml: params.signatureHtml ?? null,
+    signatureText: params.signatureText ?? null,
+    attachments: params.attachments ?? null,
     inReplyTo: params.inReplyTo?.trim() || null,
     references: params.references?.trim() || null,
   });
@@ -1467,6 +1445,9 @@ export async function fetchEntityGmailHistory(
         const extractedBody = extractGmailBodyText(
           res.data.payload as GmailMimePart | undefined
         );
+        const attachments = extractGmailInboundAttachments(
+          res.data.payload as GmailRawMimePartLike | undefined
+        );
 
         return {
           id: msgId,
@@ -1483,6 +1464,8 @@ export async function fetchEntityGmailHistory(
           messageIdHeader,
           referencesHeader,
           isAutomatedNoise,
+          attachmentNames: attachments.map((a) => a.fileName),
+          attachments,
         };
       } catch {
         return null;

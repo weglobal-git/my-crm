@@ -4,12 +4,10 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import useSWR, { useSWRConfig } from "swr";
 import {
-  ArrowLeft,
+  AlertTriangle,
   Loader2,
   Plus,
   RefreshCw,
-  Reply,
-  ReplyAll,
   Settings2,
   SquarePen,
   Unlink,
@@ -17,6 +15,8 @@ import {
 } from "lucide-react";
 import {
   disconnectAccountGmailMailboxAction,
+  draftAccountGmailWithAiAction,
+  saveAccountGmailDraftAction,
   sendAccountGmailAction,
 } from "@/lib/actions/account-gmail";
 import { fetchAccountGmailHistoryGet } from "@/lib/pipeline-drawer-fetchers";
@@ -29,24 +29,30 @@ import {
   type GmailMailboxSlot,
 } from "@/lib/gmail/account-gmail-core";
 import { parseEmailAddressList } from "@/lib/plan/core/gmail-helpers";
+import {
+  buildForwardSubject,
+  formatForwardedMessageBlock,
+  shortMailboxTag,
+  type UnifiedGmailComposeMode,
+  type UnifiedGmailMessageItem,
+  type UnifiedGmailThreadItem,
+} from "@/lib/gmail/unified-gmail-core";
 import { dealInboxKey } from "@/lib/pipeline-activity-cache";
 import {
   EditDealSubBar,
   type SubBarActionItem,
   type SubBarTab,
 } from "@/components/pipeline/EditDealSubBar";
-import {
-  DrawerChatDock,
-  DRAWER_CHAT_ICON_BUTTON_CLASS,
-} from "@/components/ui/DrawerChatDock";
 import { ScrollableOverviewViewport } from "@/components/ui/ScrollableOverviewViewport";
-import { AccountGmailComposerCard } from "./AccountGmailComposerCard";
 import {
-  AccountGmailThreadMessages,
-  formatGmailCompactDate,
-  parseGmailSenderDisplay,
-  shortMailboxTag,
-} from "./AccountGmailThreadMessages";
+  UnifiedGmailThreadDetail,
+  UnifiedGmailThreadList,
+} from "@/components/ui/gmail/UnifiedGmailThreadView";
+import {
+  UnifiedGmailComposer,
+  type UnifiedGmailComposeExtras,
+} from "@/components/ui/gmail/UnifiedGmailComposer";
+import { createDealEmailBilingualHandlers } from "@/lib/gmail/unified-gmail-bilingual-client";
 
 export interface ActiveGmailReplyContext {
   to: string;
@@ -71,7 +77,9 @@ export interface AccountGmailInboxViewProps {
   activeSubBarTab?: string;
   onSubBarTabChange?: (tabId: string) => void;
   onActiveEmailContextChange?: (context: ActiveGmailReplyContext | null) => void;
+  onRequestCollapseOverview?: () => void;
   topOverview?: React.ReactNode;
+  /** Kept for caller compatibility; Gmail now uses inline Gmail-native composer instead of bottom chat dock. */
   dockPortalId?: string;
   toast: (options: {
     title: string;
@@ -82,6 +90,26 @@ export interface AccountGmailInboxViewProps {
 
 function buildAuthHref(slot: GmailMailboxSlot, returnTo: string): string {
   return `/api/plan/gmail/auth?slot=${slot}&returnTo=${encodeURIComponent(returnTo)}`;
+}
+
+function toUnifiedMessage(msg: AccountGmailMessageDTO): UnifiedGmailMessageItem {
+  return {
+    id: msg.id,
+    key: `${msg.mailboxSlot}:${msg.id}`,
+    direction: msg.direction,
+    from: msg.from,
+    to: msg.to,
+    cc: msg.cc,
+    subject: msg.subject,
+    date: msg.date,
+    snippet: msg.snippet,
+    bodyText: msg.bodyText,
+    isAutomatedNoise: msg.isAutomatedNoise,
+    attachmentNames: msg.attachmentNames,
+    attachments: msg.attachments,
+    mailboxSlot: msg.mailboxSlot,
+    mailboxTag: shortMailboxTag(msg.mailboxEmail),
+  };
 }
 
 export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
@@ -97,17 +125,18 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
   activeSubBarTab,
   onSubBarTabChange,
   onActiveEmailContextChange,
+  onRequestCollapseOverview,
   topOverview,
   dockPortalId,
   toast,
 }: AccountGmailInboxViewProps) {
+  void dockPortalId;
+
   const { mutate: globalMutate } = useSWRConfig();
   const [searchQuery, setSearchQuery] = useState("");
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [showMailboxSettings, setShowMailboxSettings] = useState(false);
   const [disconnectingSlot, setDisconnectingSlot] = useState<GmailMailboxSlot | null>(null);
-  const [quickReplyText, setQuickReplyText] = useState("");
-  const [quickSendError, setQuickSendError] = useState<string | null>(null);
 
   const swrKey = dealInboxKey(companyId, "inbox", isActive, searchQuery);
   const {
@@ -155,6 +184,10 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
     () => history?.mailboxes ?? [],
     [history?.mailboxes]
   );
+  const keyMismatchMailboxes = useMemo(
+    () => mailboxes.filter((m) => m.keyMismatch),
+    [mailboxes]
+  );
   const connectedMailboxes = useMemo(
     () =>
       mailboxes
@@ -168,6 +201,18 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
   const secondaryMailbox = mailboxes.find((m) => m.slot === "secondary");
 
   const threads = useMemo(() => history?.threads ?? [], [history?.threads]);
+  const unifiedThreads: UnifiedGmailThreadItem[] = useMemo(
+    () =>
+      threads.map((t) => ({
+        threadKey: t.threadKey,
+        subject: t.subject,
+        messages: t.messages.map(toUnifiedMessage),
+        lastMessage: toUnifiedMessage(t.lastMessage),
+        involvedMailboxes: t.involvedMailboxes,
+      })),
+    [threads]
+  );
+
   const [selectedThreadKey, setSelectedThreadKey] = useState<string | null>(null);
   const [viewingThread, setViewingThread] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
@@ -182,10 +227,12 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
     return threads[0];
   }, [threads, selectedThreadKey]);
 
-  const activeMessages = useMemo(
-    () => activeThread?.messages ?? [],
-    [activeThread]
-  );
+  const activeUnifiedThread = useMemo(() => {
+    if (!activeThread) return null;
+    return unifiedThreads.find((t) => t.threadKey === activeThread.threadKey) ?? null;
+  }, [activeThread, unifiedThreads]);
+
+  const activeMessages = useMemo(() => activeThread?.messages ?? [], [activeThread]);
 
   const knownEmails = useMemo(() => {
     const internalSet = new Set(connectedMailboxes.map((m) => m.emailAddress.toLowerCase()));
@@ -202,11 +249,13 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
   }, [connectedMailboxes, defaultRecipientEmail, fallbackEmails, history?.matchedAddresses]);
 
   const [isComposerOpen, setIsComposerOpen] = useState(false);
+  const [composerMode, setComposerMode] = useState<UnifiedGmailComposeMode>("reply");
   const [composerMailboxSlot, setComposerMailboxSlot] = useState<GmailMailboxSlot>("primary");
   const [composerTargetMsg, setComposerTargetMsg] = useState<AccountGmailMessageDTO | null>(null);
   const [replyTo, setReplyTo] = useState("");
   const [replyCc, setReplyCc] = useState("");
   const [showCc, setShowCc] = useState(false);
+  const [isEditingSubject, setIsEditingSubject] = useState(false);
   const [replySubject, setReplySubject] = useState("");
   const [replyBody, setReplyBody] = useState("");
   const [replyInReplyTo, setReplyInReplyTo] = useState<string | null>(null);
@@ -262,11 +311,11 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
   }, [
     onActiveEmailContextChange,
     defaultReplyCtx.to,
+    replyAllCc,
     defaultReplyCtx.subject,
     defaultReplyCtx.mailboxSlot,
     defaultReplyCtx.inReplyTo,
     defaultReplyCtx.references,
-    replyAllCc,
     primaryReplyTarget?.threadId,
   ]);
 
@@ -280,93 +329,58 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
     });
   };
 
-  const openComposer = (opts?: {
-    mode?: "reply" | "replyAll" | "new";
-    targetMsg?: AccountGmailMessageDTO | null;
-    initialBody?: string;
-  }) => {
-    const isNew = opts?.mode === "new" || !primaryReplyTarget;
-    const refMsg = isNew ? null : opts?.targetMsg ?? primaryReplyTarget;
-    const resolved = resolveAccountReplyDraftContext({
-      targetMsg: refMsg,
-      connectedMailboxes,
-      fallbackEmail: knownEmails[0] || "",
-      fallbackSubject: `Update for ${accountName}`,
-      replyAll: opts?.mode === "replyAll",
-    });
-
-    setComposerTargetMsg(refMsg);
-    setComposerMailboxSlot(resolved.mailboxSlot);
-    setReplyTo(resolved.to);
-    setReplyCc(resolved.cc);
-    setShowCc(Boolean(resolved.cc));
-    setReplySubject(resolved.subject);
-    setReplyInReplyTo(resolved.inReplyTo);
-    setReplyReferences(resolved.references);
-    setReplyQuotedText(resolved.quotedText);
-    setIncludeQuoted(Boolean(resolved.quotedText));
-    setComposerIsFollowUp(resolved.isFollowUp);
-    if (typeof opts?.initialBody === "string" && opts.initialBody.trim()) {
-      setReplyBody(opts.initialBody);
-      setQuickReplyText("");
-    }
-    setSendError(null);
-    setQuickSendError(null);
-    setIsComposerOpen(true);
-    setViewingThread(true);
-    scrollToBottom();
+  const findAccountMessageById = (
+    item?: UnifiedGmailMessageItem
+  ): AccountGmailMessageDTO | null => {
+    if (!item) return null;
+    return activeMessages.find((m) => m.id === item.id) ?? null;
   };
 
-  const handleQuickReplySend = async () => {
-    const body = quickReplyText.trim();
-    if (!companyId || !body || isSending || !defaultReplyCtx.to) return;
+  const openComposer = (opts: {
+    mode: UnifiedGmailComposeMode;
+    targetMsg?: AccountGmailMessageDTO | null;
+    preserveBody?: boolean;
+  }) => {
+    const isNew = opts.mode === "new" || !primaryReplyTarget;
+    const isForward = opts.mode === "forward" && !isNew;
+    const refMsg = isNew ? null : opts.targetMsg ?? primaryReplyTarget;
+    const resolved = resolveAccountReplyDraftContext({
+      targetMsg: isForward ? null : refMsg,
+      connectedMailboxes,
+      fallbackEmail: isForward ? "" : knownEmails[0] || "",
+      fallbackSubject: isForward && refMsg
+        ? buildForwardSubject(refMsg.subject)
+        : `Update for ${accountName}`,
+      replyAll: opts.mode === "replyAll",
+    });
 
-    const effectiveThreadId =
-      primaryReplyTarget && primaryReplyTarget.mailboxSlot === defaultReplyCtx.mailboxSlot
-        ? primaryReplyTarget.threadId
-        : null;
-
-    setIsSending(true);
-    setQuickSendError(null);
-    try {
-      const res = await sendAccountGmailAction({
-        companyId,
-        dealId,
-        mailboxSlot: defaultReplyCtx.mailboxSlot,
-        to: defaultReplyCtx.to,
-        cc: defaultReplyCtx.cc || null,
-        subject: defaultReplyCtx.subject,
-        body,
-        threadId: effectiveThreadId,
-        inReplyTo: defaultReplyCtx.inReplyTo,
-        references: defaultReplyCtx.references,
-        quotedText: defaultReplyCtx.quotedText || null,
-      });
-
-      if (!res.success) {
-        setQuickSendError(res.error || "Failed to send email");
-        return;
-      }
-
-      setQuickReplyText("");
-      toast({
-        title: "Email sent",
-        description: `Sent from ${res.data?.fromEmail || "Gmail"} to ${res.data?.sentTo.join(", ") || defaultReplyCtx.to}`,
-        type: "success",
-      });
-      await refreshHistory();
-      void globalMutate(
-        (key) =>
-          Array.isArray(key) &&
-          (key[0] === "deal-channel-summary" ||
-            (key[0] === "deal-ai-overview" && key[2] === "gmail"))
-      );
-      clearPipelineCardChannelAlert(globalMutate, "gmail", companyId, dealId);
-    } catch (err) {
-      setQuickSendError(err instanceof Error ? err.message : "Failed to send email");
-    } finally {
-      setIsSending(false);
-    }
+    setComposerMode(isNew ? "new" : opts.mode);
+    setComposerTargetMsg(isForward ? null : refMsg);
+    setComposerMailboxSlot(
+      refMsg?.mailboxSlot ?? resolved.mailboxSlot ?? connectedMailboxes[0]?.slot ?? "primary"
+    );
+    setReplyTo(isForward ? "" : resolved.to);
+    setReplyCc(isForward ? "" : resolved.cc);
+    setShowCc(!isForward && Boolean(resolved.cc));
+    setReplySubject(
+      isForward && refMsg ? buildForwardSubject(refMsg.subject) : resolved.subject
+    );
+    setIsEditingSubject(isNew || isForward);
+    if (!opts.preserveBody) setReplyBody("");
+    setReplyInReplyTo(isForward ? null : resolved.inReplyTo);
+    setReplyReferences(isForward ? null : resolved.references);
+    const quoted =
+      isForward && refMsg
+        ? formatForwardedMessageBlock(refMsg)
+        : resolved.quotedText;
+    setReplyQuotedText(quoted);
+    setIncludeQuoted(Boolean(quoted));
+    setComposerIsFollowUp(!isForward && resolved.isFollowUp);
+    setSendError(null);
+    setIsComposerOpen(true);
+    setViewingThread(true);
+    onRequestCollapseOverview?.();
+    scrollToBottom();
   };
 
   const handleDisconnectMailbox = async (slot: GmailMailboxSlot) => {
@@ -393,7 +407,10 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
     }
   };
 
-  const handleSendSubmit = async (e: React.FormEvent) => {
+  const handleSendSubmit = async (
+    e: React.FormEvent,
+    extras?: UnifiedGmailComposeExtras
+  ) => {
     e.preventDefault();
     if (!companyId || isSending) return;
     if (!replyTo.trim() || !replySubject.trim() || !replyBody.trim()) {
@@ -402,7 +419,9 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
     }
 
     const effectiveThreadId =
-      composerTargetMsg && composerTargetMsg.mailboxSlot === composerMailboxSlot
+      composerMode !== "forward" &&
+      composerTargetMsg &&
+      composerTargetMsg.mailboxSlot === composerMailboxSlot
         ? composerTargetMsg.threadId
         : null;
 
@@ -415,11 +434,15 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
         mailboxSlot: composerMailboxSlot,
         to: replyTo.trim(),
         cc: replyCc.trim() || null,
+        bcc: extras?.bcc || null,
         subject: replySubject.trim(),
         body: replyBody.trim(),
+        signatureHtml: extras?.signatureHtml ?? null,
+        signatureText: extras?.signatureText ?? null,
+        attachments: extras?.attachments ?? null,
         threadId: effectiveThreadId,
-        inReplyTo: replyInReplyTo,
-        references: replyReferences,
+        inReplyTo: composerMode === "forward" ? null : replyInReplyTo,
+        references: composerMode === "forward" ? null : replyReferences,
         quotedText: includeQuoted ? replyQuotedText || null : null,
       });
 
@@ -450,6 +473,47 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
     }
   };
 
+  const handleSaveDraft = async (
+    extras?: UnifiedGmailComposeExtras
+  ): Promise<{ saved: boolean; note?: string }> => {
+    if (!companyId) return { saved: false, note: "Account is required" };
+    const effectiveThreadId =
+      composerMode !== "forward" &&
+      composerTargetMsg &&
+      composerTargetMsg.mailboxSlot === composerMailboxSlot
+        ? composerTargetMsg.threadId
+        : null;
+    const res = await saveAccountGmailDraftAction({
+      companyId,
+      dealId,
+      mailboxSlot: composerMailboxSlot,
+      to: replyTo.trim(),
+      cc: replyCc.trim() || null,
+      bcc: extras?.bcc || null,
+      subject: replySubject.trim() || `Update for ${accountName}`,
+      body: replyBody.trim(),
+      signatureHtml: extras?.signatureHtml ?? null,
+      signatureText: extras?.signatureText ?? null,
+      attachments: extras?.attachments ?? null,
+      threadId: effectiveThreadId,
+      inReplyTo: composerMode === "forward" ? null : replyInReplyTo,
+      references: composerMode === "forward" ? null : replyReferences,
+      quotedText: includeQuoted ? replyQuotedText || null : null,
+    });
+    if (!res.success || !res.data) {
+      return { saved: false, note: res.error || "Could not save draft" };
+    }
+    if (!res.data.savedToGmail) {
+      return { saved: false, note: res.data.warning || "Reconnect Gmail to enable Drafts" };
+    }
+    toast({
+      title: "Saved to Gmail Drafts",
+      description: `Draft saved in ${res.data.fromEmail || "Gmail"}`,
+      type: "success",
+    });
+    return { saved: true, note: "Saved to Gmail Drafts" };
+  };
+
   const subBarActions: SubBarActionItem[] = [];
   if (history?.hasAnyConnected && companyId) {
     subBarActions.push({
@@ -467,6 +531,16 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
     });
   }
   if (canManageMailboxes) {
+    if (primaryMailbox?.connected && !secondaryMailbox?.connected) {
+      subBarActions.push({
+        id: "add-secondary",
+        label: "Add 2nd Gmail",
+        icon: Plus,
+        onClick: () => {
+          window.location.href = buildAuthHref("secondary", returnTo);
+        },
+      });
+    }
     subBarActions.push({
       id: "mailboxes",
       label: showMailboxSettings ? "Hide Mailboxes" : "Manage Mailboxes",
@@ -479,7 +553,6 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
 
   return (
     <div className="flex flex-col flex-1 min-h-0">
-      {/* Single Standardized EditDealSubBar (Identical to Activity / Progress / SharedMedia) */}
       <EditDealSubBar
         tabs={subBarTabs}
         activeTab={activeSubBarTab}
@@ -502,63 +575,18 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
         actions={subBarActions.length > 0 ? subBarActions : undefined}
       />
 
-      {/* Flat Minimal Split Canvas (docked fixed-height AI Overview on top, unobstructed Gmail below) */}
       <ScrollableOverviewViewport
         topOverview={topOverview}
-        scrollClassName="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-3.5 custom-scrollbar"
-        contentClassName="flex flex-col gap-3 min-w-0"
+        scrollClassName="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-2.5 custom-scrollbar"
+        contentClassName="flex flex-col gap-2 min-w-0"
         initialScrollToBottom={!showThreadList && activeMessages.length > 0}
         contentLength={showThreadList ? threads.length : activeMessages.length}
         warpBottomLabel="Jump to latest email"
         resetKey={`${companyId || dealId || ""}:gmail:${activeThread?.threadKey || ""}:${showThreadList ? "list" : "thread"}`}
       >
-        {/* Compact Inline Context Row (Back to threads / connected mailboxes / + 2nd Gmail) */}
-        {companyId && (viewingThread && threads.length > 1 || connectedMailboxes.length > 0) && (
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#3A3B3C]/60 min-h-[28px]">
-            <div className="flex items-center gap-2 min-w-0 flex-wrap text-[11px] text-slate-400">
-              {viewingThread && threads.length > 1 ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setViewingThread(false);
-                    setIsComposerOpen(false);
-                  }}
-                  className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-slate-300 hover:text-slate-100 transition-colors cursor-pointer"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5 text-slate-400" />
-                  <span>All threads ({threads.length})</span>
-                </button>
-              ) : (
-                connectedMailboxes.map((mb, idx) => (
-                  <React.Fragment key={mb.slot}>
-                    {idx > 0 && <span className="text-slate-600">·</span>}
-                    <span
-                      title={mb.emailAddress}
-                      className="inline-flex items-center gap-1.5 text-slate-300"
-                    >
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                      <span className="truncate max-w-[160px]">{shortMailboxTag(mb.emailAddress)}</span>
-                    </span>
-                  </React.Fragment>
-                ))
-              )}
-            </div>
-
-            {canManageMailboxes && primaryMailbox?.connected && !secondaryMailbox?.connected && (
-              <a
-                href={buildAuthHref("secondary", returnTo)}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-300 hover:text-[#C7F33C] transition-colors shrink-0"
-              >
-                <Plus className="w-3 h-3 text-[#C7F33C]" />
-                <span>Add 2nd Gmail</span>
-              </a>
-            )}
-          </div>
-        )}
-
-        {/* Expandable Shared Mailboxes Manager (Flat Hairline Section) */}
+        {/* Expandable Shared Mailboxes Manager (on-demand via Actions menu — 0px when hidden!) */}
         {showMailboxSettings && canManageMailboxes && (
-          <div className="pb-3.5 border-b border-[#3A3B3C]/60 space-y-2.5 text-slate-100">
+          <div className="pb-3 border-b border-[#3A3B3C]/60 space-y-2 text-slate-100">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Image src="/gmail-icon.svg" alt="Gmail" width={14} height={14} unoptimized />
@@ -582,26 +610,32 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
                 return (
                   <div
                     key={slot}
-                    className="flex items-center justify-between gap-2 py-2.5 first:pt-1 last:pb-0"
+                    className="flex items-center justify-between gap-2 py-2 first:pt-1 last:pb-0"
                   >
                     <div className="min-w-0 flex items-center gap-2.5">
                       <span
                         className={`w-2 h-2 rounded-full shrink-0 ${
-                          isConnected ? "bg-emerald-400" : "bg-slate-600"
+                          isConnected
+                            ? "bg-emerald-400"
+                            : mb?.keyMismatch
+                              ? "bg-amber-400"
+                              : "bg-slate-600"
                         }`}
                       />
                       <div className="min-w-0">
                         <p className="text-[12.5px] font-medium text-slate-100 truncate">
-                          {isConnected
+                          {isConnected || mb?.keyMismatch
                             ? mb?.emailAddress
                             : slot === "primary"
                               ? "Primary Mailbox (e.g. export@)"
                               : "Secondary Mailbox (e.g. salesexport@)"}
                         </p>
                         <p className="text-[11px] text-slate-400">
-                          {slot === "primary"
-                            ? "Shared with Radar & CRM"
-                            : "Additional CRM shared mailbox"}
+                          {mb?.keyMismatch
+                            ? "Encryption key mismatch (sync AI_SECRET_KEY_RING across envs)"
+                            : slot === "primary"
+                              ? "Shared with Radar & CRM"
+                              : "Additional CRM shared mailbox"}
                         </p>
                       </div>
                     </div>
@@ -625,7 +659,7 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
                         href={buildAuthHref(slot, returnTo)}
                         className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/25 hover:bg-[#C7F33C]/20 text-[#C7F33C] text-[11px] font-medium transition-colors shrink-0"
                       >
-                        <span>Connect</span>
+                        <span>{mb?.keyMismatch ? "Reconnect" : "Connect"}</span>
                       </a>
                     )}
                   </div>
@@ -648,10 +682,7 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
         ) : isLoading && !history ? (
           <div className="divide-y divide-[#3A3B3C]/60">
             {[1, 2, 3].map((idx) => (
-              <div
-                key={idx}
-                className="py-3.5 animate-pulse space-y-2"
-              >
+              <div key={idx} className="py-3 animate-pulse space-y-2">
                 <div className="h-3 w-48 rounded bg-[#3A3B3C]" />
                 <div className="h-2.5 w-full rounded bg-[#2C2E30]" />
               </div>
@@ -664,6 +695,21 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
           </div>
         ) : !history?.hasAnyConnected ? (
           <div className="py-6 space-y-3 text-slate-200">
+            {keyMismatchMailboxes.length > 0 && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-amber-100">
+                    Gmail token key mismatch ({keyMismatchMailboxes.map((m) => m.emailAddress).filter(Boolean).join(", ")})
+                  </p>
+                  <p className="text-[11.5px] text-amber-200/85 leading-relaxed">
+                    The saved OAuth token was encrypted by another environment. Ensure{" "}
+                    <code className="text-amber-100">AI_SECRET_KEY_RING</code> &amp;{" "}
+                    <code className="text-amber-100">AI_SECRET_ACTIVE_VERSION</code> match across Local and Vercel, then redeploy.
+                  </p>
+                </div>
+              </div>
+            )}
             <div className="flex items-center gap-2">
               <Image src="/gmail-icon.svg" alt="Gmail" width={15} height={15} unoptimized />
               <span className="text-[13px] font-medium text-slate-100">Connect Shared Gmail</span>
@@ -695,66 +741,17 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
             )}
           </div>
         ) : showThreadList ? (
-          <div className="divide-y divide-[#3A3B3C]/60">
-            {threads.map((thread) => {
-              const last = thread.lastMessage;
-              const sender = parseGmailSenderDisplay(last.from);
-              const isInboundLatest = last.direction === "RECEIVED" && !last.isAutomatedNoise;
-              return (
-                <button
-                  key={thread.threadKey}
-                  type="button"
-                  onClick={() => {
-                    setSelectedThreadKey(thread.threadKey);
-                    setViewingThread(true);
-                    setIsComposerOpen(false);
-                  }}
-                  className="w-full text-left py-3 first:pt-1 px-1 -mx-1 rounded-lg hover:bg-white/[0.03] transition-colors cursor-pointer space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                          isInboundLatest ? "bg-[#C7F33C]" : "bg-slate-600"
-                        }`}
-                      />
-                      <span className="text-[12.5px] font-semibold text-slate-100 truncate">
-                        {thread.subject}
-                      </span>
-                      {thread.messages.length > 1 && (
-                        <span className="px-1.5 py-0.5 rounded bg-[#3A3B3C]/80 text-[10px] text-slate-300 tabular-nums shrink-0">
-                          {thread.messages.length}
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
-                      {formatGmailCompactDate(last.date)}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 pl-3.5">
-                    <p className="text-[11.5px] text-slate-400 truncate">
-                      <span className="text-slate-300">
-                        {last.direction === "SENT" ? "Me" : sender.name}:
-                      </span>{" "}
-                      {last.snippet || last.bodyText.slice(0, 120)}
-                    </p>
-                    <div className="flex items-center gap-1 shrink-0">
-                      {thread.involvedMailboxes.map((mb) => (
-                        <span
-                          key={mb}
-                          className="text-[10px] text-slate-500"
-                        >
-                          {shortMailboxTag(mb)}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        ) : activeMessages.length === 0 || !activeThread ? (
+          <UnifiedGmailThreadList
+            threads={unifiedThreads}
+            showMailboxTags={connectedMailboxes.length > 1}
+            onSelectThread={(threadKey) => {
+              setSelectedThreadKey(threadKey);
+              setViewingThread(true);
+              setIsComposerOpen(false);
+              onRequestCollapseOverview?.();
+            }}
+          />
+        ) : activeMessages.length === 0 || !activeUnifiedThread ? (
           <div className="py-10 text-center space-y-3 text-slate-200">
             <div className="w-8 h-8 rounded-full bg-[#3A3B3C]/60 mx-auto flex items-center justify-center">
               <Image src="/gmail-icon.svg" alt="Gmail" width={15} height={15} unoptimized />
@@ -796,69 +793,105 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
             </div>
           </div>
         ) : (
-          <AccountGmailThreadMessages
-            thread={activeThread}
+          <UnifiedGmailThreadDetail
+            thread={activeUnifiedThread}
+            canGoBack={threads.length > 1}
+            totalThreadsCount={threads.length}
+            onBackToList={() => {
+              setViewingThread(false);
+              setIsComposerOpen(false);
+            }}
+            showMailboxTags={connectedMailboxes.length > 1}
             expandedIds={expandedIds}
             onToggleExpand={(msgId, nextVal) =>
               setExpandedIds((prev) => ({ ...prev, [msgId]: nextVal }))
             }
-            onReplyMessage={(msg) => openComposer({ mode: "reply", targetMsg: msg })}
+            isComposerOpen={isComposerOpen}
+            isAwaitingCustomerReply={isAwaitingCustomerReply}
+            canReplyAll={defaultReplyCtx.canReplyAll}
+            onReply={(msg) =>
+              openComposer({ mode: "reply", targetMsg: findAccountMessageById(msg) })
+            }
+            onReplyAll={(msg) =>
+              openComposer({ mode: "replyAll", targetMsg: findAccountMessageById(msg) })
+            }
+            onForward={(msg) =>
+              openComposer({ mode: "forward", targetMsg: findAccountMessageById(msg) })
+            }
           />
         )}
 
-        {/* Bottom-of-Thread Manual Reply Pills (Reply + Reply all) */}
-        {!showThreadList && activeMessages.length > 0 && !isComposerOpen && history?.hasAnyConnected && (
-          <div className="sm:pl-[42px] pt-1 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => openComposer({ mode: "reply" })}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full border border-[#4E4F50] hover:bg-[#3A3B3C] text-xs font-medium text-slate-200 transition-colors cursor-pointer"
-            >
-              <Reply className="w-3.5 h-3.5" />
-              <span>{isAwaitingCustomerReply ? "Follow up" : "Reply"}</span>
-            </button>
-
-            {defaultReplyCtx.canReplyAll && (
-              <button
-                type="button"
-                onClick={() => openComposer({ mode: "replyAll" })}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-[#4E4F50] hover:bg-[#3A3B3C] text-xs font-medium text-slate-200 transition-colors cursor-pointer"
-              >
-                <ReplyAll className="w-3.5 h-3.5" />
-                <span>Reply all</span>
-              </button>
-            )}
-          </div>
-        )}
-
-        {isComposerOpen && history?.hasAnyConnected && (
-          <AccountGmailComposerCard
-            title={
-              !composerTargetMsg
-                ? "New Email"
-                : composerIsFollowUp
-                  ? "Follow up in thread"
-                  : "Reply in thread"
+        {isComposerOpen && history?.hasAnyConnected && companyId && (
+          <UnifiedGmailComposer
+            mode={composerMode}
+            canReplyAll={defaultReplyCtx.canReplyAll}
+            onChangeMode={(nextMode) =>
+              openComposer({
+                mode: nextMode,
+                targetMsg: composerTargetMsg ?? primaryReplyTarget,
+                preserveBody: true,
+              })
             }
             connectedMailboxes={connectedMailboxes}
-            selectedSlot={composerMailboxSlot}
-            onChangeSlot={setComposerMailboxSlot}
+            selectedMailboxSlot={composerMailboxSlot}
+            onChangeMailboxSlot={setComposerMailboxSlot}
             replyTo={replyTo}
-            onChangeReplyTo={setReplyTo}
+            onReplyToChange={setReplyTo}
             replyCc={replyCc}
-            onChangeReplyCc={setReplyCc}
+            onReplyCcChange={setReplyCc}
             showCc={showCc}
             onEnableCc={() => setShowCc(true)}
             replySubject={replySubject}
-            onChangeReplySubject={setReplySubject}
+            onReplySubjectChange={setReplySubject}
+            isEditingSubject={isEditingSubject}
+            onEnableSubjectEdit={() => setIsEditingSubject(true)}
             replyBody={replyBody}
-            onChangeReplyBody={setReplyBody}
+            onReplyBodyChange={setReplyBody}
             knownEmails={knownEmails}
-            hasQuotedText={Boolean(replyQuotedText)}
-            includeQuoted={includeQuoted}
-            onToggleIncludeQuoted={setIncludeQuoted}
+            hasQuotedContext={Boolean(replyQuotedText)}
+            includeQuotedContext={includeQuoted}
+            onToggleQuotedContext={() => setIncludeQuoted((v) => !v)}
+            isFollowUp={composerIsFollowUp}
             isSending={isSending}
             sendError={sendError}
+            onSaveDraft={handleSaveDraft}
+            {...(dealId
+              ? createDealEmailBilingualHandlers({
+                  dealId,
+                  dealTopic: accountName,
+                  getEnglishBody: () => replyBody,
+                  getEnglishSubject: () => replySubject,
+                  onSubjectEnSynced: setReplySubject,
+                })
+              : {})}
+            onAiDraft={async ({ instruction, refineMode }) => {
+              const res = await draftAccountGmailWithAiAction({
+                companyId,
+                dealId,
+                mode: composerMode,
+                instruction,
+                currentDraft: replyBody.trim() || null,
+                refineMode: refineMode ?? null,
+                recipientEmail: replyTo.trim() || null,
+                threadSubject: replySubject.trim() || activeThread?.subject || null,
+                threadMessages: activeMessages.slice(-6).map((m) => ({
+                  direction: m.direction,
+                  from: m.from,
+                  to: m.to,
+                  date: m.date,
+                  subject: m.subject,
+                  bodyText: m.bodyText,
+                })),
+              });
+              if (!res.success || !res.data) {
+                throw new Error(res.error || "Could not draft email with AI");
+              }
+              return {
+                subject: res.data.subject,
+                bodyEn: res.data.bodyEn,
+                bodyTh: res.data.bodyTh,
+              };
+            }}
             onDiscard={() => {
               setIsComposerOpen(false);
               setSendError(null);
@@ -869,72 +902,6 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
 
         <div ref={bottomAnchorRef} />
       </ScrollableOverviewViewport>
-
-      {/* Activity-Matched Bottom Quick-Reply Dock when viewing an active email thread */}
-      {history?.hasAnyConnected &&
-        companyId &&
-        !showThreadList &&
-        activeThread &&
-        defaultReplyCtx.to &&
-        !isComposerOpen && (
-          <DrawerChatDock
-            dockPortalId={dockPortalId}
-            value={quickReplyText}
-            onChange={(val) => {
-              setQuickReplyText(val);
-              if (quickSendError) setQuickSendError(null);
-            }}
-            onSubmit={() => void handleQuickReplySend()}
-            submitOnEnter={false}
-            isSending={isSending}
-            placeholder={`Reply to ${defaultReplyCtx.to}...`}
-            sendTitle="Send email reply (⌘Enter)"
-            sendAriaLabel="Send email reply"
-            topBanner={
-              quickSendError ? (
-                <div className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-rose-300">
-                  <span className="truncate">{quickSendError}</span>
-                  <button
-                    type="button"
-                    onClick={() => setQuickSendError(null)}
-                    className="p-0.5 text-slate-400 hover:text-white cursor-pointer shrink-0"
-                    aria-label="Dismiss error"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </div>
-              ) : quickReplyText.trim() ? (
-                <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-slate-400">
-                  <span className="truncate">
-                    Replying to <span className="text-slate-200">{defaultReplyCtx.to}</span> · ⌘↵ to send
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      openComposer({ mode: "reply", initialBody: quickReplyText })
-                    }
-                    className="text-[#C7F33C] hover:underline font-medium shrink-0 cursor-pointer"
-                  >
-                    Full editor
-                  </button>
-                </div>
-              ) : undefined
-            }
-            leftActions={
-              <button
-                type="button"
-                onClick={() =>
-                  openComposer({ mode: "reply", initialBody: quickReplyText })
-                }
-                className={DRAWER_CHAT_ICON_BUTTON_CLASS}
-                title="Open full email editor (To, Cc, Subject)"
-                aria-label="Open full email editor"
-              >
-                <SquarePen className="w-3.5 h-3.5" />
-              </button>
-            }
-          />
-        )}
     </div>
   );
 });

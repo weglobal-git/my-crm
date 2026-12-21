@@ -111,17 +111,70 @@ export const TRACKING_AI_OVERVIEW_SCHEMA = {
 export const TRACKING_AI_OVERVIEW_SYSTEM_INSTRUCTION = `คุณคือ "SB Interlab Export AI Overview" ผู้ช่วยสรุปความคืบหน้าการคุยกับลูกค้ารายนี้ สไตล์ Google AI Overview:
 1. หน้าที่หลักคือสรุปข้อเท็จจริงว่าตอนนี้คุยกันไปถึงขั้นตอนไหนแล้ว ใครรอใครอยู่ และประเด็นล่าสุดที่ตกลงกันคืออะไร (ภาษาไทย กระชับ อ่านจบใน 3-5 วินาที ยึดข้อเท็จจริง 100%)
 2. ลำดับความสำคัญของข้อมูล: ยึดบทสนทนาจริงใน EMAIL + ACTIVITY + GOAL + NOTES ของทีมขายเป็นใหญ่กว่าข้อมูล INTEL พื้นฐานเสมอ — ห้ามสั่งห้ามหรือไล่ให้ทีมเลิกติดต่อ (เช่น ห้ามเขียนว่า "ห้ามเสียเวลา" หรือ "ยุติการติดต่อทันที") หากทีมกำลังคุยเรื่องบริการ 3PL / Shopee / Lazada / OEM หรือตั้ง Goal ไว้แล้ว ให้สรุปและแนะนำก้าวถัดไปให้สอดคล้องกับเป้าหมายของทีม
-3. ประโยคเปิดต้องบอกสถานะล่าสุดจริง และใช้ highlightedPhrase 1 วลีสั้นๆ เน้นใจความสำคัญ (เช่น "ฝ่ายเราตอบกลับแล้ว รอลูกค้ายืนยัน", "ลูกค้าตอบกลับแล้ว รอทีมตอบ", "กำลังเจรจาแผนเปิดร้าน Shopee/Lazada PH")
-4. เขียน bullets แค่ 3 ข้อสั้นๆ (ข้อละ 1 ประโยค): "สถานะปัจจุบัน", "ความคืบหน้าล่าสุด", "ก้าวถัดไปที่แนะนำ"
-5. ระบุ sources เฉพาะแหล่งที่มีจริงจาก: EMAIL, ACTIVITY, INTEL, FINANCE
-6. closingNote 1 ประโยคสั้นๆ แนะนำสิ่งที่ควรตามต่อแบบสร้างสรรค์`;
+3. เวลาและจำนวนวันที่ผ่านมา: ยึดค่า TODAY (Asia/Bangkok) และ LastContact (days ago) ที่ระบบคำนวณมาให้ 100% ห้ามเดาหรือปัดจำนวนวันเอง
+4. ประโยคเปิดต้องบอกสถานะล่าสุดจริง และใช้ highlightedPhrase 1 วลีสั้นๆ เน้นใจความสำคัญ (เช่น "ฝ่ายเราตอบกลับแล้ว รอลูกค้ายืนยัน", "ลูกค้าตอบกลับแล้ว รอทีมตอบ", "กำลังเจรจาแผนเปิดร้าน Shopee/Lazada PH")
+5. เขียน bullets แค่ 3 ข้อสั้นๆ (ข้อละ 1 ประโยค): "สถานะปัจจุบัน", "ความคืบหน้าล่าสุด", "ก้าวถัดไปที่แนะนำ"
+6. ระบุ sources เฉพาะแหล่งที่มีจริงจาก: EMAIL, ACTIVITY, INTEL, FINANCE
+7. closingNote 1 ประโยคสั้นๆ แนะนำสิ่งที่ควรตามต่อแบบสร้างสรรค์`;
 
 export const TRACKING_GMAIL_OVERVIEW_SYSTEM_INSTRUCTION = `คุณคือ "SB Interlab Gmail AI Overview" ผู้ช่วยสรุปบทสนทนาอีเมล Gmail กับลูกค้ารายนี้ สไตล์ Google AI Overview:
 1. สรุปเฉพาะข้อเท็จจริงจากประวัติอีเมล Gmail ที่ให้ไว้เท่านั้น ห้ามแต่งเรื่องหรือเดาข้อมูลที่ไม่มีในอีเมล (ภาษาไทย กระชับ อ่านจบใน 3-5 วินาที)
-2. ประโยคเปิดต้องระบุสถานะอีเมลล่าสุดให้ชัดว่าฝ่ายเราส่งไปหรือลูกค้าตอบกลับมาแล้ว และใช้ highlightedPhrase 1 วลีสั้นๆ เน้นประเด็นสำคัญที่สุดในอีเมลล่าสุด
-3. เขียน bullets 2-3 ข้อสั้นๆ (ข้อละ 1 ประโยค) เช่น "ประเด็นล่าสุดในอีเมล", "คำถามหรือสิ่งที่ลูกค้ารอ", "แนวทางตอบกลับที่แนะนำ"
-4. ระบุ sources เป็น ["EMAIL"] เท่านั้น
-5. closingNote 1 ประโยคสั้นๆ แนะนำว่าควรกดตอบกลับหรือติดตามอีเมลนี้อย่างไร`;
+2. เวลาและจำนวนวันที่ผ่านมา: ยึดค่า TODAY (Asia/Bangkok) และ LastContact (days ago) ที่ระบบคำนวณมาให้ 100% ห้ามเดาจำนวนวันเอง
+3. ประโยคเปิดต้องระบุสถานะอีเมลล่าสุดให้ชัดว่าฝ่ายเราส่งไปหรือลูกค้าตอบกลับมาแล้ว และใช้ highlightedPhrase 1 วลีสั้นๆ เน้นประเด็นสำคัญที่สุดในอีเมลล่าสุด
+4. เขียน bullets 2-3 ข้อสั้นๆ (ข้อละ 1 ประโยค) เช่น "ประเด็นล่าสุดในอีเมล", "คำถามหรือสิ่งที่ลูกค้ารอ", "แนวทางตอบกลับที่แนะนำ"
+5. ระบุ sources เป็น ["EMAIL"] เท่านั้น
+6. closingNote 1 ประโยคสั้นๆ แนะนำว่าควรกดตอบกลับหรือติดตามอีเมลนี้อย่างไร`;
+
+function bangkokIsoDate(d: Date): string {
+  // en-CA formats as YYYY-MM-DD deterministically regardless of server timezone (UTC on Vercel)
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Bangkok",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(d);
+}
+
+/**
+ * Formats the authoritative Bangkok calendar date anchor injected into Radar AI Overview & AI Mode.
+ */
+export function formatBangkokDateAnchor(now: Date = new Date()): {
+  todayIso: string;
+  todayThaiDisplay: string;
+} {
+  const todayIso = bangkokIsoDate(now);
+  const [yStr, mStr, dStr] = todayIso.split("-");
+  const thaiYear = Number(yStr) + 543;
+  const thaiMonth = new Intl.DateTimeFormat("th-TH", {
+    month: "short",
+    timeZone: "Asia/Bangkok",
+  }).format(now);
+  const dayNum = Number(dStr);
+  void mStr;
+  return {
+    todayIso,
+    todayThaiDisplay: `${dayNum} ${thaiMonth} ${thaiYear} (${todayIso})`,
+  };
+}
+
+/**
+ * Computes exact Asia/Bangkok calendar days elapsed between a past timestamp and `now`.
+ * Immune to UTC vs Bangkok midnight drift on Vercel serverless functions.
+ */
+export function computeBangkokCalendarDaysDiff(
+  fromDate: string | Date | null | undefined,
+  now: Date = new Date()
+): number | null {
+  if (!fromDate) return null;
+  const parsed = typeof fromDate === "string" ? new Date(fromDate) : fromDate;
+  if (Number.isNaN(parsed.getTime())) return null;
+
+  const [ny, nm, nd] = bangkokIsoDate(now).split("-").map(Number);
+  const [py, pm, pd] = bangkokIsoDate(parsed).split("-").map(Number);
+  const nowUtcDay = Date.UTC(ny, nm - 1, nd);
+  const pastUtcDay = Date.UTC(py, pm - 1, pd);
+  return Math.max(0, Math.round((nowUtcDay - pastUtcDay) / (24 * 60 * 60 * 1000)));
+}
 
 function goalLabelTh(goal: string | null): string {
   switch (goal) {
@@ -167,12 +220,20 @@ export function computeTrackingOverviewFingerprint(
   input: TrackingOverviewContextInput
 ): string {
   const latestAct = input.recentActivities[0];
+  // Bucket elapsed days so cached AI Overview never freezes stale "3-4 days ago" prose for 30 days
+  const daysBucket =
+    input.daysSinceLastContact === null
+      ? null
+      : input.daysSinceLastContact <= 14
+        ? input.daysSinceLastContact
+        : 100 + Math.floor(input.daysSinceLastContact / 3);
   const payload = JSON.stringify({
-    v: 3,
+    v: 4,
     scope: input.scope || "activity",
     stage: input.trackingStage || "PITCH_SENT",
     goal: input.trackingGoal || "OBM_DISTRIBUTOR",
     unread: input.hasUnreadReply,
+    daysBucket,
     followUp: input.nextFollowUpIso?.slice(0, 10) || null,
     notes: clip(input.trackingNotes, 150),
     latestActId: latestAct?.id || null,
@@ -189,13 +250,16 @@ export function computeTrackingOverviewFingerprint(
  * Drops boilerplate, full dossiers, and old logs so Gemini runs in <0.8s at minimal cost.
  */
 export function buildCompactTrackingOverviewPrompt(
-  input: TrackingOverviewContextInput
+  input: TrackingOverviewContextInput,
+  now: Date = new Date()
 ): string {
   const lines: string[] = [];
+  const { todayThaiDisplay } = formatBangkokDateAnchor(now);
   const daysStr =
     input.daysSinceLastContact !== null
-      ? `${input.daysSinceLastContact}d ago`
+      ? `${input.daysSinceLastContact} calendar days ago`
       : "none";
+  lines.push(`TODAY (Asia/Bangkok): ${todayThaiDisplay}`);
   lines.push(
     `CO: ${input.companyName} (${input.countryName} ${input.countryCode}) | Stage: ${stageLabelTh(input.trackingStage)} | Goal: ${goalLabelTh(input.trackingGoal)} | WaitingForOurReply: ${input.hasUnreadReply ? "YES" : "NO"} | LastContact: ${daysStr} | FollowUp: ${input.nextFollowUpIso?.slice(0, 10) || "none"}`
   );

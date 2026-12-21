@@ -14,6 +14,7 @@ import {
   isInternalTeamEmail,
   parseEmailAddressList,
 } from "@/lib/plan/core/gmail-helpers";
+import type { GmailInboundAttachment } from "./gmail-mime-core";
 
 export type GmailMailboxSlot = "primary" | "secondary";
 
@@ -24,6 +25,8 @@ export interface AccountGmailMailboxStatus {
   label: string;
   configured: boolean;
   connected: boolean;
+  /** True when an encrypted token exists in DB but this environment's encryption key cannot decrypt it. */
+  keyMismatch?: boolean;
   emailAddress: string | null;
   connectedAt: string | null;
   lastSyncedAt: string | null;
@@ -55,6 +58,7 @@ export interface AccountGmailMessageDTO {
   referencesHeader: string | null;
   isAutomatedNoise: boolean;
   attachmentNames: string[];
+  attachments?: GmailInboundAttachment[];
 }
 
 export interface AccountGmailThreadDTO {

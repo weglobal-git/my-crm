@@ -41,6 +41,8 @@ export interface DrawerChatDockProps {
    * When false (email quick-reply): Enter inserts newline, Cmd/Ctrl+Enter submits.
    */
   submitOnEnter?: boolean;
+  /** Optional flag enabling Send even with empty text (e.g. queued highlight annotations). */
+  allowEmptySubmit?: boolean;
   sendTitle?: string;
   sendAriaLabel?: string;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
@@ -70,6 +72,7 @@ export function DrawerChatDock({
   disabled = false,
   isSending = false,
   submitOnEnter = true,
+  allowEmptySubmit = false,
   sendTitle = "Send (Enter)",
   sendAriaLabel = "Send message",
   inputRef,
@@ -98,7 +101,7 @@ export function DrawerChatDock({
     }
   }, [value, readOnly, textareaRef]);
 
-  const hasContent = Boolean(value.trim());
+  const hasContent = Boolean(value.trim()) || allowEmptySubmit;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== "Enter") return;

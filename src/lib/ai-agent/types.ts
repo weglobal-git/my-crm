@@ -439,10 +439,39 @@ export interface AiAdvisorChatMessage {
   text: string;
 }
 
+export interface AiHighlightAnnotation {
+  id: string;
+  index: number;
+  surface: 'overview' | 'advisor' | 'workspace';
+  sourceTurnId?: string | null;
+  /** W3C Web Annotation TextQuoteSelector exact selected string */
+  exact: string;
+  /** W3C TextQuoteSelector preceding context snippet */
+  prefix: string;
+  /** W3C TextQuoteSelector trailing context snippet */
+  suffix: string;
+  /** Full paragraph / table row / bullet containing the quote for LLM grounding */
+  surroundingText: string;
+  /** Optional specific user question for this pin (empty = deep-dive explain) */
+  comment: string;
+}
+
+export interface AiAdvisorMediaAttachment {
+  id: string;
+  url: string;
+  fileName: string;
+  dateThai: string;
+  author: string;
+  caption?: string | null;
+  source: 'ACTIVITY' | 'LINE' | 'WHATSAPP';
+}
+
 export interface AiAdvisorAskResponse {
   replyText: string;
   sources: AiOverviewSourceKind[];
   clarifyingQuestions?: string[];
+  followUpSuggestions?: string[];
+  attachments?: AiAdvisorMediaAttachment[];
   suggestedNextCommand?: 'reply' | 'activity' | 'todo' | 'due' | null;
   draftAction: AiAdvisorDraftAction | null;
   unknownProducts: AiOverviewUnknownProduct[];

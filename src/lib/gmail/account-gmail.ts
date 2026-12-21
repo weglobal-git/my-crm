@@ -9,13 +9,18 @@ import {
   type GmailMimePart,
 } from "@/lib/plan/gmail-client";
 import {
-  buildReferencesChain,
   doesGmailMessageBelongToEntity,
   isAutomatedNoiseEmail,
   isInternalTeamEmail,
   mapWithConcurrency,
   parseEmailAddressList,
 } from "@/lib/plan/core/gmail-helpers";
+import {
+  buildRichRawMimeMessage,
+  extractGmailInboundAttachments,
+  type GmailOutgoingAttachment,
+  type GmailRawMimePartLike,
+} from "./gmail-mime-core";
 import {
   extractCorporateDomainFromEmail,
   extractEmailAddress,
@@ -35,6 +40,7 @@ import {
 
 import {
   deserializeStoredGmailConfig,
+  inspectStoredGmailConfig,
   serializeEncryptedGmailConfig,
   type StoredGmailMailboxConfig,
 } from "./gmail-token-codec";
@@ -50,11 +56,6 @@ const SLOT_LABEL: Record<GmailMailboxSlot, string> = {
   primary: "Primary Mailbox",
   secondary: "Secondary Mailbox",
 };
-
-interface GmailMimePartWithFilename extends GmailMimePart {
-  filename?: string | null;
-  parts?: GmailMimePartWithFilename[] | null;
-}
 
 function getGmailOAuthCredentials(): { clientId: string; clientSecret: string } | null {
   const clientId =
@@ -87,12 +88,14 @@ const gmailHistoryCache = new Map<
   string,
   { expiresAt: number; data: AccountGmailHistoryResponse }
 >();
-let gmailMailboxConfigsCache:
-  | {
-      expiresAt: number;
-      rows: Array<{ slot: GmailMailboxSlot; cfg: StoredGmailMailboxConfig | null }>;
-    }
-  | null = null;
+interface LoadedMailboxRow {
+  slot: GmailMailboxSlot;
+  cfg: StoredGmailMailboxConfig | null;
+  keyMismatch?: boolean;
+  storedEmail?: string | null;
+}
+
+let gmailMailboxConfigsCache: { expiresAt: number; rows: LoadedMailboxRow[] } | null = null;
 let gmailUnansweredSendersCache:
   | {
       expiresAt: number;
@@ -203,66 +206,55 @@ async function writeMailboxConfig(
   invalidateAccountGmailCaches();
 }
 
-async function loadAllMailboxConfigs(): Promise<
-  Array<{ slot: GmailMailboxSlot; cfg: StoredGmailMailboxConfig | null }>
-> {
+async function loadAllMailboxConfigs(): Promise<LoadedMailboxRow[]> {
   const now = Date.now();
   if (gmailMailboxConfigsCache && gmailMailboxConfigsCache.expiresAt > now) {
     return gmailMailboxConfigsCache.rows;
   }
-
   const rows = await prisma.systemConfig.findMany({
     where: { id: { in: [SLOT_CONFIG_ID.primary, SLOT_CONFIG_ID.secondary] } },
     select: { id: true, googleRefreshToken: true },
   });
-
   const migrations: Promise<void>[] = [];
-  const parseCfg = (id: string): StoredGmailMailboxConfig | null => {
+  const parseRow = (slot: GmailMailboxSlot): LoadedMailboxRow => {
+    const id = SLOT_CONFIG_ID[slot];
     const found = rows.find((r) => r.id === id);
-    const decoded = deserializeStoredGmailConfig(found?.googleRefreshToken);
-    if (!decoded) return null;
-    if (decoded.needsMigration) {
-      migrations.push(migrateLegacyMailboxConfig(id, decoded.config));
+    const inspected = inspectStoredGmailConfig(found?.googleRefreshToken);
+    if (inspected.status === "OK" && inspected.config) {
+      if (inspected.needsMigration) migrations.push(migrateLegacyMailboxConfig(id, inspected.config));
+      return { slot, cfg: inspected.config };
     }
-    return decoded.config;
+    return {
+      slot,
+      cfg: null,
+      keyMismatch: inspected.status === "KEY_MISMATCH",
+      storedEmail: inspected.emailAddress,
+    };
   };
-
-  const result: Array<{ slot: GmailMailboxSlot; cfg: StoredGmailMailboxConfig | null }> = [
-    { slot: "primary", cfg: parseCfg(SLOT_CONFIG_ID.primary) },
-    { slot: "secondary", cfg: parseCfg(SLOT_CONFIG_ID.secondary) },
-  ];
-  if (migrations.length > 0) {
-    await Promise.all(migrations);
-  }
-  gmailMailboxConfigsCache = {
-    expiresAt: now + GMAIL_MAILBOX_CFG_CACHE_TTL_MS,
-    rows: result,
-  };
+  const result: LoadedMailboxRow[] = [parseRow("primary"), parseRow("secondary")];
+  if (migrations.length > 0) await Promise.all(migrations);
+  gmailMailboxConfigsCache = { expiresAt: now + GMAIL_MAILBOX_CFG_CACHE_TTL_MS, rows: result };
   return result;
 }
 
-function toMailboxStatus(
-  slot: GmailMailboxSlot,
-  cfg: StoredGmailMailboxConfig | null,
-  configured: boolean
-): AccountGmailMailboxStatus {
+function toMailboxStatus(row: LoadedMailboxRow, configured: boolean): AccountGmailMailboxStatus {
+  const { slot, cfg, keyMismatch, storedEmail } = row;
   return {
     slot,
     label: SLOT_LABEL[slot],
     configured,
     connected: Boolean(cfg?.refreshToken && cfg?.emailAddress),
-    emailAddress: cfg?.emailAddress ?? null,
+    keyMismatch: Boolean(keyMismatch),
+    emailAddress: cfg?.emailAddress ?? (keyMismatch ? storedEmail ?? null : null),
     connectedAt: cfg?.connectedAt ?? null,
     lastSyncedAt: cfg?.lastSyncedAt ?? null,
   };
 }
 
-export async function getAccountGmailStatus(
-  origin?: string
-): Promise<AccountGmailStatusResponse> {
+export async function getAccountGmailStatus(origin?: string): Promise<AccountGmailStatusResponse> {
   const configured = Boolean(getGmailOAuthCredentials());
   const all = await loadAllMailboxConfigs();
-  const mailboxes = all.map(({ slot, cfg }) => toMailboxStatus(slot, cfg, configured));
+  const mailboxes = all.map((entry) => toMailboxStatus(entry, configured));
   return {
     configured,
     hasAnyConnected: mailboxes.some((m) => m.connected),
@@ -365,56 +357,31 @@ function getHeader(
   return hit?.value ?? null;
 }
 
-function extractAttachmentNames(
-  payload: GmailMimePartWithFilename | undefined | null
-): string[] {
-  if (!payload) return [];
-  const names = new Set<string>();
-  const walk = (part: GmailMimePartWithFilename) => {
-    const fn = part.filename?.trim();
-    if (fn) names.add(fn.slice(0, 120));
-    if (Array.isArray(part.parts)) {
-      for (const child of part.parts) walk(child);
-    }
-  };
-  walk(payload);
-  return Array.from(names).slice(0, 10);
-}
-
-function encodeMimeHeaderUtf8(value: string): string {
-  const clean = value.replace(/[\r\n]+/g, " ").trim();
-  if (/^[\x20-\x7E]*$/.test(clean)) return clean;
-  return `=?UTF-8?B?${Buffer.from(clean, "utf8").toString("base64")}?=`;
-}
-
-function buildRawMimeMessage(params: {
-  from: string;
-  to: string;
-  cc?: string | null;
-  subject: string;
-  body: string;
-  inReplyTo?: string | null;
-  references?: string | null;
-}): string {
-  const referencesHeader = buildReferencesChain(params.references, params.inReplyTo);
-  const lines = [
-    `From: ${params.from}`,
-    `To: ${params.to}`,
-    ...(params.cc ? [`Cc: ${params.cc}`] : []),
-    `Subject: ${encodeMimeHeaderUtf8(params.subject)}`,
-    ...(params.inReplyTo ? [`In-Reply-To: ${params.inReplyTo}`] : []),
-    ...(referencesHeader ? [`References: ${referencesHeader}`] : []),
-    "MIME-Version: 1.0",
-    'Content-Type: text/plain; charset="UTF-8"',
-    "Content-Transfer-Encoding: base64",
-    "",
-    Buffer.from(params.body, "utf8").toString("base64"),
-  ];
-  return Buffer.from(lines.join("\r\n"), "utf8")
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
+/**
+ * Downloads a raw binary attachment from a connected shared Gmail mailbox.
+ * Strictly read-only and authenticated by the calling API route.
+ */
+export async function fetchAccountGmailAttachmentBinary(params: {
+  mailboxSlot: GmailMailboxSlot;
+  messageId: string;
+  attachmentId: string;
+}): Promise<Buffer> {
+  const stored = await readMailboxConfig(params.mailboxSlot);
+  if (!stored) {
+    throw new Error(`${SLOT_LABEL[params.mailboxSlot]} is not connected.`);
+  }
+  const gmail = createCachedSlotGmailClient(params.mailboxSlot, stored.refreshToken);
+  const res = await gmail.users.messages.attachments.get({
+    userId: "me",
+    messageId: params.messageId,
+    id: params.attachmentId,
+  });
+  const data = res.data.data || "";
+  if (!data) {
+    throw new Error("Attachment payload is empty.");
+  }
+  const base64 = data.replace(/-/g, "+").replace(/_/g, "/");
+  return Buffer.from(base64, "base64");
 }
 
 /**
@@ -440,9 +407,9 @@ export async function fetchAccountGmailHistory(params: {
 
   const configured = Boolean(getGmailOAuthCredentials());
   const allSlots = await loadAllMailboxConfigs();
-  const mailboxes = allSlots.map(({ slot, cfg }) => toMailboxStatus(slot, cfg, configured));
+  const mailboxes = allSlots.map((entry) => toMailboxStatus(entry, configured));
   const activeMailboxes = allSlots.filter(
-    (entry): entry is { slot: GmailMailboxSlot; cfg: StoredGmailMailboxConfig } =>
+    (entry): entry is LoadedMailboxRow & { cfg: StoredGmailMailboxConfig } =>
       Boolean(entry.cfg?.refreshToken && entry.cfg?.emailAddress)
   );
 
@@ -601,9 +568,12 @@ export async function fetchAccountGmailHistory(params: {
               : new Date().toISOString();
 
             const snippet = (msg.snippet || "").trim();
-            const payload = msg.payload as GmailMimePartWithFilename | undefined;
+            const payload = msg.payload as GmailMimePart | undefined;
             const extractedBody = extractGmailBodyText(payload);
-            const attachmentNames = extractAttachmentNames(payload);
+            const attachments = extractGmailInboundAttachments(
+              msg.payload as GmailRawMimePartLike | undefined
+            );
+            const attachmentNames = attachments.map((a) => a.fileName);
 
             const dto: AccountGmailMessageDTO = {
               id: msgId,
@@ -623,6 +593,7 @@ export async function fetchAccountGmailHistory(params: {
               referencesHeader,
               isAutomatedNoise,
               attachmentNames,
+              attachments,
             };
 
             const belongsToAnyDomain =
@@ -705,8 +676,12 @@ export async function prepareAccountGmailCompose(params: {
   mailboxSlot: GmailMailboxSlot;
   to: string;
   cc?: string | null;
+  bcc?: string | null;
   subject: string;
   body: string;
+  signatureHtml?: string | null;
+  signatureText?: string | null;
+  attachments?: GmailOutgoingAttachment[] | null;
   threadId?: string | null;
   inReplyTo?: string | null;
   references?: string | null;
@@ -727,7 +702,11 @@ export async function prepareAccountGmailCompose(params: {
 
   const toSet = new Set(externalTo);
   const cleanCc = parseEmailAddressList(params.cc).filter((addr) => addr !== myEmail && !toSet.has(addr));
-  if (![...externalTo, ...cleanCc].some((addr) => !connectedEmails.has(addr))) {
+  const ccSet = new Set(cleanCc);
+  const cleanBcc = parseEmailAddressList(params.bcc).filter(
+    (addr) => addr !== myEmail && !toSet.has(addr) && !ccSet.has(addr)
+  );
+  if (![...externalTo, ...cleanCc, ...cleanBcc].some((addr) => !connectedEmails.has(addr))) {
     throw new Error("Recipient must include at least one external customer email address.");
   }
 
@@ -736,15 +715,18 @@ export async function prepareAccountGmailCompose(params: {
   if (!cleanSubject) throw new Error("Email subject is required.");
   if (!cleanBody) throw new Error("Email message body is required.");
 
-  const cleanQuote = params.quotedText?.trim() || "";
-  const wireBody = cleanQuote ? `${cleanBody}\n\n${cleanQuote}` : cleanBody;
   const gmail = createCachedSlotGmailClient(params.mailboxSlot, stored.refreshToken);
-  const raw = buildRawMimeMessage({
+  const raw = buildRichRawMimeMessage({
     from: stored.emailAddress,
     to: externalTo.join(", "),
     cc: cleanCc.length > 0 ? cleanCc.join(", ") : null,
+    bcc: cleanBcc.length > 0 ? cleanBcc.join(", ") : null,
     subject: cleanSubject,
-    body: wireBody,
+    body: cleanBody,
+    quotedText: params.quotedText?.trim() || null,
+    signatureHtml: params.signatureHtml ?? null,
+    signatureText: params.signatureText ?? null,
+    attachments: params.attachments ?? null,
     inReplyTo: params.inReplyTo?.trim() || null,
     references: params.references?.trim() || null,
   });
@@ -766,8 +748,12 @@ export async function sendAccountGmailMessage(params: {
   mailboxSlot: GmailMailboxSlot;
   to: string;
   cc?: string | null;
+  bcc?: string | null;
   subject: string;
   body: string;
+  signatureHtml?: string | null;
+  signatureText?: string | null;
+  attachments?: GmailOutgoingAttachment[] | null;
   threadId?: string | null;
   inReplyTo?: string | null;
   references?: string | null;
