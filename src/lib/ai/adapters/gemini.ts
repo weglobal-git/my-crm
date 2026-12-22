@@ -65,7 +65,32 @@ export class GoogleGeminiAdapter implements AIGatewayAdapter {
       }
 
       const data = await response.json();
-      
+      const usageMetadata = data.usageMetadata || {};
+      const inputTokens = usageMetadata.promptTokenCount || 0;
+      const thoughtsTokens = usageMetadata.thoughtsTokenCount || 0;
+      const cachedInputTokens = usageMetadata.cachedContentTokenCount || 0;
+      const outputTokens = (usageMetadata.candidatesTokenCount || 0) + thoughtsTokens;
+      const totalTokens = usageMetadata.totalTokenCount || (inputTokens + outputTokens);
+      const hasAudioInput = Boolean(
+        request.inlineParts?.some((p) => p.mimeType?.toLowerCase().startsWith('audio/'))
+      );
+
+      // Record usage IMMEDIATELY after receiving Google's response (before SAFETY/MAX_TOKENS/JSON checks)
+      // because Google bills tokens on every completed generation even if parsing fails.
+      if (inputTokens > 0 || outputTokens > 0 || totalTokens > 0) {
+        try {
+          const { scheduleGeminiUsageRecord } = await import('../usage-meter');
+          scheduleGeminiUsageRecord({
+            feature: request.usageFeature ?? 'other',
+            model: request.modelId,
+            usageMetadata,
+            hasAudioInput,
+          });
+        } catch {
+          // Non-blocking: unit tests or non-DB contexts skip metering safely
+        }
+      }
+
       const candidate = data.candidates?.[0];
       const textResponse = candidate?.content?.parts?.[0]?.text;
       if (!textResponse) {
@@ -83,24 +108,6 @@ export class GoogleGeminiAdapter implements AIGatewayAdapter {
           throw new Error('AI_RESPONSE_LENGTH_EXCEEDED');
         }
         throw new Error('Failed to parse Gemini response as JSON');
-      }
-
-      const usageMetadata = data.usageMetadata || {};
-      const inputTokens = usageMetadata.promptTokenCount || 0;
-      const thoughtsTokens = usageMetadata.thoughtsTokenCount || 0;
-      const cachedInputTokens = usageMetadata.cachedContentTokenCount || 0;
-      const outputTokens = (usageMetadata.candidatesTokenCount || 0) + thoughtsTokens;
-      const totalTokens = usageMetadata.totalTokenCount || (inputTokens + outputTokens);
-
-      try {
-        const { scheduleGeminiUsageRecord } = await import('../usage-meter');
-        scheduleGeminiUsageRecord({
-          feature: request.usageFeature ?? 'other',
-          model: request.modelId,
-          usageMetadata,
-        });
-      } catch {
-        // Non-blocking: unit tests or non-DB contexts skip metering safely
       }
 
       return {

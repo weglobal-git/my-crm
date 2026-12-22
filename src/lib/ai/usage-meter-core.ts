@@ -39,19 +39,20 @@ export const AI_USAGE_FEATURE_LABELS: Record<AiUsageFeatureKey, string> = {
 
 interface ModelPricePer1M {
   input: number;
+  audioInput: number;
   output: number;
   cachedInput: number;
 }
 
 /** Official Google Gemini API pricing (USD per 1M tokens). Thinking tokens are billed as output. */
 export const GEMINI_MODEL_PRICING_USD_PER_1M: Record<string, ModelPricePer1M> = {
-  "gemini-2.5-flash": { input: 0.30, output: 2.50, cachedInput: 0.03 },
-  "gemini-2.5-flash-lite": { input: 0.10, output: 0.40, cachedInput: 0.01 },
-  "gemini-2.5-pro": { input: 1.25, output: 10.00, cachedInput: 0.125 },
-  "gemini-3.1-flash-lite": { input: 0.25, output: 1.50, cachedInput: 0.025 },
-  "gemini-2.0-flash": { input: 0.10, output: 0.40, cachedInput: 0.025 },
-  "gemini-1.5-flash": { input: 0.075, output: 0.30, cachedInput: 0.01875 },
-  "gemini-1.5-pro": { input: 1.25, output: 5.00, cachedInput: 0.3125 },
+  "gemini-2.5-flash": { input: 0.30, audioInput: 1.00, output: 2.50, cachedInput: 0.03 },
+  "gemini-2.5-flash-lite": { input: 0.10, audioInput: 0.30, output: 0.40, cachedInput: 0.01 },
+  "gemini-2.5-pro": { input: 1.25, audioInput: 1.25, output: 10.00, cachedInput: 0.125 },
+  "gemini-3.1-flash-lite": { input: 0.25, audioInput: 0.50, output: 1.50, cachedInput: 0.025 },
+  "gemini-2.0-flash": { input: 0.10, audioInput: 0.70, output: 0.40, cachedInput: 0.025 },
+  "gemini-1.5-flash": { input: 0.075, audioInput: 0.075, output: 0.30, cachedInput: 0.01875 },
+  "gemini-1.5-pro": { input: 1.25, audioInput: 1.25, output: 5.00, cachedInput: 0.3125 },
 };
 
 export interface GeminiUsageMetadataLike {
@@ -60,6 +61,7 @@ export interface GeminiUsageMetadataLike {
   thoughtsTokenCount?: number | null;
   cachedContentTokenCount?: number | null;
   totalTokenCount?: number | null;
+  promptTokensDetails?: Array<{ modality?: string | null; tokenCount?: number | null }> | null;
   inputTokens?: number | null;
   outputTokens?: number | null;
   totalTokens?: number | null;
@@ -67,6 +69,7 @@ export interface GeminiUsageMetadataLike {
 
 export interface NormalizedGeminiTokenUsage {
   inputTokens: number;
+  audioInputTokens: number;
   cachedInputTokens: number;
   outputTokens: number;
   thoughtsTokens: number;
@@ -146,11 +149,13 @@ function safeNonNegInt(val: number | null | undefined): number {
 }
 
 export function extractGeminiTokenUsage(
-  meta: GeminiUsageMetadataLike | null | undefined
+  meta: GeminiUsageMetadataLike | null | undefined,
+  options?: { hasAudioInput?: boolean }
 ): NormalizedGeminiTokenUsage {
   if (!meta) {
     return {
       inputTokens: 0,
+      audioInputTokens: 0,
       cachedInputTokens: 0,
       outputTokens: 0,
       thoughtsTokens: 0,
@@ -159,6 +164,21 @@ export function extractGeminiTokenUsage(
   }
   const cachedInputTokens = safeNonNegInt(meta.cachedContentTokenCount);
   const rawInput = safeNonNegInt(meta.promptTokenCount ?? meta.inputTokens);
+  const details = Array.isArray(meta.promptTokensDetails) ? meta.promptTokensDetails : [];
+  const modalityAudioTokens = details.reduce((sum, d) => {
+    if (typeof d?.modality === "string" && d.modality.toUpperCase() === "AUDIO") {
+      return sum + safeNonNegInt(d.tokenCount);
+    }
+    return sum;
+  }, 0);
+  const audioInputTokens = Math.min(
+    rawInput,
+    modalityAudioTokens > 0
+      ? modalityAudioTokens
+      : options?.hasAudioInput && details.length === 0
+      ? rawInput
+      : 0
+  );
   const thoughtsTokens = safeNonNegInt(meta.thoughtsTokenCount);
   const candidatesTokens = safeNonNegInt(meta.candidatesTokenCount);
   // Google bills thinking tokens at the output token rate.
@@ -172,6 +192,7 @@ export function extractGeminiTokenUsage(
 
   return {
     inputTokens: rawInput,
+    audioInputTokens,
     cachedInputTokens: Math.min(cachedInputTokens, rawInput),
     outputTokens,
     thoughtsTokens,
@@ -182,20 +203,22 @@ export function extractGeminiTokenUsage(
 export function calculateGeminiTokenCost(params: {
   model: string;
   inputTokens: number;
+  audioInputTokens?: number;
   cachedInputTokens?: number;
   outputTokens: number;
 }): { costUsd: number; costThb: number } {
   const key = normalizeGeminiModelPricingKey(params.model);
   const price = GEMINI_MODEL_PRICING_USD_PER_1M[key];
-  const cached = Math.min(
-    safeNonNegInt(params.cachedInputTokens),
-    safeNonNegInt(params.inputTokens)
-  );
-  const uncachedInput = Math.max(0, safeNonNegInt(params.inputTokens) - cached);
+  const totalInput = safeNonNegInt(params.inputTokens);
+  const cached = Math.min(safeNonNegInt(params.cachedInputTokens), totalInput);
+  const uncachedInput = Math.max(0, totalInput - cached);
+  const audioUncached = Math.min(safeNonNegInt(params.audioInputTokens), uncachedInput);
+  const textUncached = Math.max(0, uncachedInput - audioUncached);
   const output = safeNonNegInt(params.outputTokens);
 
   const costUsd =
-    (uncachedInput / 1_000_000) * price.input +
+    (textUncached / 1_000_000) * price.input +
+    (audioUncached / 1_000_000) * price.audioInput +
     (cached / 1_000_000) * price.cachedInput +
     (output / 1_000_000) * price.output;
   return { costUsd, costThb: costUsd * USD_TO_THB_RATE };
@@ -254,6 +277,7 @@ export function mergeMonthlyAiUsageRecord(
   const { costUsd, costThb } = calculateGeminiTokenCost({
     model: modelKey,
     inputTokens: delta.usage.inputTokens,
+    audioInputTokens: delta.usage.audioInputTokens,
     cachedInputTokens: delta.usage.cachedInputTokens,
     outputTokens: delta.usage.outputTokens,
   });

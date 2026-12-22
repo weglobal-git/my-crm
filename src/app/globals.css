@@ -284,55 +284,64 @@
     color: #ffffff;
   }
 
-  /* ========================================================================
-     Continuous Synchronized AI Split-Pane Motion (Zero gap, zero disappearance)
-     Zero box-shadow; pure GPU transform + opacity spring settle.
-     ======================================================================== */
+  /* Smooth, zero-bounce AI companion settle */
   @keyframes crmAiBubbleEmerge {
     0% {
-      opacity: 0.35;
-      transform: translate3d(34px, -4px, 0) scale(0.93, 0.9);
-    }
-    64% {
-      opacity: 1;
-      transform: translate3d(-3px, 1px, 0) scale(1.016, 0.992);
+      opacity: 0;
     }
     100% {
       opacity: 1;
-      transform: translate3d(0, 0, 0) scale(1, 1);
     }
   }
 
   @keyframes crmAiLauncherReturn {
     0% {
-      opacity: 0.4;
-      transform: translate3d(-20px, 0, 0) scale(0.96);
-    }
-    66% {
-      opacity: 1;
-      transform: translate3d(2px, 0, 0) scale(1.01);
+      opacity: 0;
     }
     100% {
       opacity: 1;
-      transform: translate3d(0, 0, 0) scale(1);
     }
   }
 
+  /* Smooth, zero-bounce GPU slide for Left Companion (AI Mode & Document Preview) */
   @media (min-width: 1024px) {
-    .crm-ai-bubble-emerge {
-      animation: crmAiBubbleEmerge 400ms cubic-bezier(0.22, 1, 0.36, 1) 30ms both;
-      transform-origin: top right;
+    .crm-left-companion-pane {
+      transform: translate3d(100%, 0, 0);
+      opacity: 0;
+      visibility: hidden;
+      transition:
+        transform 260ms cubic-bezier(0.4, 0, 0.2, 1),
+        opacity 180ms ease-in,
+        visibility 0s linear 260ms;
       will-change: transform, opacity;
     }
 
+    .crm-left-companion-pane[data-companion-open="true"] {
+      transform: translate3d(0, 0, 0);
+      opacity: 1;
+      visibility: visible;
+      transition:
+        transform 320ms cubic-bezier(0.22, 0.61, 0.36, 1),
+        opacity 220ms ease-out,
+        visibility 0s linear 0s;
+    }
+
+    .crm-ai-bubble-emerge {
+      animation: crmAiBubbleEmerge 220ms ease-out both;
+      will-change: opacity;
+    }
+
     .crm-ai-launcher-return {
-      animation: crmAiLauncherReturn 300ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
-      transform-origin: left center;
-      will-change: transform, opacity;
+      animation: crmAiLauncherReturn 200ms ease-out both;
+      will-change: opacity;
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
+    .crm-left-companion-pane,
+    .crm-left-companion-pane[data-companion-open="true"] {
+      transition: none;
+    }
     .crm-ai-bubble-emerge,
     .crm-ai-launcher-return {
       animation: none;
@@ -557,6 +566,90 @@
   [id^="deal-card-"]:focus,
   [id^="deal-card-"]:focus-visible {
     outline: none !important;
+  }
+
+  /* Gemini-style shimmering AI Overview trigger button (flat surface, zero box-shadow) */
+  @keyframes crmAiShimmerSweep {
+    0% {
+      transform: translateX(-140%) skewX(-20deg);
+    }
+    45%, 100% {
+      transform: translateX(260%) skewX(-20deg);
+    }
+  }
+
+  @keyframes crmAiBorderBreathe {
+    0%, 100% {
+      border-color: rgba(138, 180, 248, 0.32);
+    }
+    50% {
+      border-color: rgba(167, 139, 250, 0.62);
+    }
+  }
+
+  @keyframes crmAiSparkleGlint {
+    0%, 100% {
+      transform: scale(1) rotate(0deg);
+      opacity: 0.92;
+    }
+    50% {
+      transform: scale(1.12) rotate(12deg);
+      opacity: 1;
+    }
+  }
+
+  .crm-ai-shimmer-btn {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+    background: linear-gradient(
+      115deg,
+      rgba(66, 133, 244, 0.14) 0%,
+      rgba(155, 114, 203, 0.14) 52%,
+      rgba(217, 101, 112, 0.1) 100%
+    );
+    border: 1px solid rgba(138, 180, 248, 0.36);
+    animation: crmAiBorderBreathe 3.6s ease-in-out infinite;
+  }
+
+  .crm-ai-shimmer-btn::before {
+    content: "";
+    position: absolute;
+    inset: -2px auto -2px 0;
+    width: 48%;
+    pointer-events: none;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(138, 180, 248, 0.22) 38%,
+      rgba(255, 255, 255, 0.32) 50%,
+      rgba(167, 139, 250, 0.22) 62%,
+      transparent 100%
+    );
+    transform: translateX(-140%) skewX(-20deg);
+    animation: crmAiShimmerSweep 3.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  }
+
+  .crm-ai-shimmer-btn:hover {
+    background: linear-gradient(
+      115deg,
+      rgba(66, 133, 244, 0.24) 0%,
+      rgba(155, 114, 203, 0.22) 52%,
+      rgba(217, 101, 112, 0.16) 100%
+    );
+    border-color: rgba(138, 180, 248, 0.72);
+  }
+
+  .crm-ai-shimmer-star {
+    animation: crmAiSparkleGlint 3.6s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .crm-ai-shimmer-btn,
+    .crm-ai-shimmer-btn::before,
+    .crm-ai-shimmer-star {
+      animation: none !important;
+    }
   }
 }
 

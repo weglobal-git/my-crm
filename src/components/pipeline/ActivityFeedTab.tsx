@@ -13,7 +13,6 @@ import {
   Paperclip,
 } from 'lucide-react';
 import { GeminiIcon } from '@/components/ui/GeminiIcon';
-import { AiOverviewEmptyCtaBar } from '@/components/ui/AiOverviewShell';
 import { ScrollableOverviewViewport } from '@/components/ui/ScrollableOverviewViewport';
 import type { Session } from 'next-auth';
 import type { OpportunityWithRelations } from '@/components/pipeline/KanbanCard';
@@ -22,7 +21,6 @@ import type {
   AiOverviewSourceKind,
   DealAiOverviewDTO,
 } from '@/lib/ai-agent/types';
-import { DealAiOverviewCard } from './DealAiOverviewCard';
 import type { AiAdvisorLaunchRequest } from './DealAiAdvisorDrawer';
 
 const ActivityRewritePanel = dynamic(
@@ -727,32 +725,20 @@ export function ActivityFeedTab({
   const isDueValid = isDuePending ? dueReasonCurrentLen >= effectiveDueReasonMinLen : true;
   const hasSubmitContent = isDuePending ? true : newLog.trim().length > 0 || pendingAttachments.length > 0;
 
-  const activityOverviewNode =
-    (aiOverview || isLoadingAiOverview) && onRefreshAiOverview && onOverviewUpdated ? (
-      <DealAiOverviewCard
-        dealId={deal.id}
-        companyId={deal.company?.id ?? null}
-        companyName={deal.company?.displayName || deal.company?.name || null}
-        overview={aiOverview}
-        isLoading={isLoadingAiOverview}
-        canDecide={canDecideAiPlan}
-        hasPendingAiPlan={Boolean(deal.hasPendingAiPlan)}
-        activityCount={localActivityLogs.length}
-        advisorTurnCount={advisorTurnCount}
-        onOpenAdvisor={(req) => onOpenAdvisor?.(req)}
-        onMarkHandled={onMarkAiHandled}
-        onRefreshOverview={onRefreshAiOverview}
-        onOverviewUpdated={onOverviewUpdated}
-        onSelectSource={onSelectSource}
-        toast={(opts) => toast({ title: opts.title, description: opts.description || '', type: opts.type || 'info' })}
-      />
-    ) : onOpenAdvisor ? <AiOverviewEmptyCtaBar onOpenAiMode={() => onOpenAdvisor({ mode: 'resume' })} /> : null;
+  void aiOverview;
+  void isLoadingAiOverview;
+  void canDecideAiPlan;
+  void onRefreshAiOverview;
+  void onMarkAiHandled;
+  void onOverviewUpdated;
+  void onOpenAdvisor;
+  void advisorTurnCount;
+  void onSelectSource;
 
   return (
     <div className="flex-1 flex flex-col min-h-0 h-full">
-      {/* Chat-First Split Timeline Container (docked fixed-height AI Overview on top, unobstructed feed below) */}
+      {/* Unobstructed Activity Timeline (AI Overview moved to shimmering sub-bar trigger next to Search) */}
       <ScrollableOverviewViewport
-        topOverview={activityOverviewNode}
         scrollClassName="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-3 custom-scrollbar"
         contentClassName="flex flex-col gap-5 min-w-0"
         initialScrollToBottom={true}

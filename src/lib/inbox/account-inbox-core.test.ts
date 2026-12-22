@@ -191,16 +191,20 @@ test("mapChakraHistoryMessage maps INBOUND, OUTBOUND, media, and skips noise cle
       externalId: "wamid.OUT123",
       direction: "OUTBOUND",
       dataType: "document",
-      body: { filename: "PI-2026.pdf", caption: "Updated invoice" },
+      body: { id: "1129987973411038", filename: "PI-2026.pdf", caption: "Updated invoice" },
+      inReplyTo: "uuid-1",
       timestamp: 1719823456, // seconds format
     },
-    "Ahmed Maasher"
+    "Ahmed Maasher",
+    new Map([["uuid-1", "wamid.HBgLMTI4OTYzODY2NjYVAgA="]])
   );
   assert.ok(outbound);
   assert.equal(outbound.direction, "OUTBOUND_ECHO");
   assert.equal(outbound.senderType, "STAFF");
   assert.equal(outbound.messageType, "FILE");
   assert.equal(outbound.textContent, "[File: PI-2026.pdf] Updated invoice");
+  assert.equal(outbound.mediaUrl, "wa-media:1129987973411038");
+  assert.equal(outbound.replyToExternalMessageId, "wamid.HBgLMTI4OTYzODY2NjYVAgA=");
   assert.equal(outbound.occurredAt.getTime(), 1719823456000);
 
   const skippedErr = mapChakraHistoryMessage(

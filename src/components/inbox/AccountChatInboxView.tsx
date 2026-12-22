@@ -1,11 +1,9 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import useSWR, { useSWRConfig } from "swr";
 import {
-  AlertCircle,
-  Check,
   ExternalLink,
   FileText,
   Image as ImageIcon,
@@ -14,7 +12,6 @@ import {
   Plus,
   RefreshCw,
   Unlink,
-  X,
 } from "lucide-react";
 import {
   connectAccountLineGroupAction,
@@ -39,12 +36,26 @@ import {
   type AccountChatMessageDTO,
   type ChatInboxChannel,
 } from "@/lib/inbox/account-inbox-core";
-import { FlatSelect } from "@/components/ui/FormControls";
 import {
   EditDealSubBar,
   type SubBarActionItem,
   type SubBarTab,
 } from "@/components/pipeline/EditDealSubBar";
+import { AccountChatConnectCard } from "@/components/inbox/AccountChatConnectCard";
+import {
+  ChatBubbleActionMenu,
+  ChatBubbleTranslationBlock,
+  shouldShowChatTranslateOption,
+  useChatBubbleTranslations,
+} from "@/components/inbox/ChatBubbleActionMenu";
+import {
+  ChatBubbleMediaBlock,
+  ChatBubbleQuotedReplyCard,
+  stripLeadingFileTag,
+  WhatsAppComposerBanner,
+} from "@/components/inbox/ChatBubbleMediaBlock";
+import { renderCommentText } from "@/components/ui/HighlightText";
+import { matchesSmartSearch, prepareSmartSearchQuery } from "@/lib/smart-search";
 
 export interface AccountChatInboxViewProps {
   channel: ChatInboxChannel;
@@ -55,6 +66,8 @@ export interface AccountChatInboxViewProps {
   subBarTabs?: SubBarTab[];
   activeSubBarTab?: string;
   onSubBarTabChange?: (tabId: string) => void;
+  subBarCustomActionSlot?: React.ReactNode;
+  extraSubBarActions?: SubBarActionItem[];
   topOverview?: React.ReactNode;
   hideConnectAction?: boolean;
   dockPortalId?: string;
@@ -135,6 +148,8 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
   subBarTabs,
   activeSubBarTab,
   onSubBarTabChange,
+  subBarCustomActionSlot,
+  extraSubBarActions,
   topOverview,
   hideConnectAction = false,
   dockPortalId,
@@ -176,9 +191,15 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
   const [isDisconnecting, setIsDisconnecting] = useState(false);
 
   const [draftText, setDraftText] = useState("");
+  const [replyingTo, setReplyingTo] = useState<AccountChatMessageDTO | null>(null);
   const [isSending, setIsSending] = useState(false);
+  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
   const [extractingOcrId, setExtractingOcrId] = useState<string | null>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const chatTranslations = useChatBubbleTranslations();
 
   const activeThread = useMemo(() => {
     if (threads.length === 0) return null;
@@ -190,6 +211,16 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
   }, [threads, selectedThreadId]);
 
   const activeMessages = useMemo(() => activeThread?.messages ?? [], [activeThread]);
+  const preparedSearch = useMemo(() => prepareSmartSearchQuery(searchQuery), [searchQuery]);
+  const visibleMessages = useMemo(() => {
+    if (preparedSearch.tokens.length === 0) return activeMessages;
+    return activeMessages.filter((m) =>
+      matchesSmartSearch(
+        [m.textContent, m.transcriptOrOcr, m.senderDisplayName, m.mediaFilename],
+        preparedSearch
+      )
+    );
+  }, [activeMessages, preparedSearch]);
   const [didUserSendMsg, setDidUserSendMsg] = useState(0);
 
   const waWindow = useMemo(
@@ -311,12 +342,22 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
       textContent: text,
       transcriptOrOcr: null,
       mediaMimeType: null,
+      replyTo: replyingTo
+        ? {
+            externalMessageId: replyingTo.externalMessageId,
+            senderDisplayName: replyingTo.senderDisplayName,
+            messageType: replyingTo.messageType,
+            textContent: replyingTo.textContent,
+          }
+        : null,
       occurredAt: new Date().toISOString(),
       isOptimistic: true,
     };
 
     const prevSnapshot = response;
+    const activeReplyTarget = replyingTo;
     setDraftText("");
+    setReplyingTo(null);
     setSendError(null);
     setIsSending(true);
     setDidUserSendMsg((c) => c + 1);
@@ -338,11 +379,13 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
         companyId: companyId || null,
         dealId: dealId || null,
         text,
+        replyToExternalMessageId: activeReplyTarget?.externalMessageId ?? null,
       });
 
       if (!res.success || !res.data) {
         void mutate(prevSnapshot, false);
         setDraftText(text);
+        if (activeReplyTarget) setReplyingTo(activeReplyTarget);
         const errMsg = res.error || "Please try again.";
         setSendError(errMsg);
         toast({
@@ -353,7 +396,17 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
         return;
       }
 
-      const persisted = res.data;
+      const persisted: AccountChatMessageDTO = activeReplyTarget && !res.data.replyTo
+        ? {
+            ...res.data,
+            replyTo: {
+              externalMessageId: activeReplyTarget.externalMessageId,
+              senderDisplayName: activeReplyTarget.senderDisplayName,
+              messageType: activeReplyTarget.messageType,
+              textContent: activeReplyTarget.textContent,
+            },
+          }
+        : res.data;
       void mutate(
         (curr) =>
           curr?.data
@@ -369,6 +422,7 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
     } catch (err) {
       void mutate(prevSnapshot, false);
       setDraftText(text);
+      if (activeReplyTarget) setReplyingTo(activeReplyTarget);
       const errMsg = err instanceof Error ? err.message : "Network error";
       setSendError(errMsg);
       toast({
@@ -404,7 +458,52 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
     });
   };
 
+  const handleLoadOlderMessages = async () => {
+    if (!activeThread || isLoadingOlder || activeMessages.length === 0) return;
+    const oldestIso = activeMessages[0]?.occurredAt;
+    if (!oldestIso) return;
+    setIsLoadingOlder(true);
+    try {
+      const olderRes = await fetchAccountChatInboxGet({
+        companyId: companyId || null,
+        dealId: dealId || null,
+        channel,
+        threadId: activeThread.id,
+        beforeOccurredAt: oldestIso,
+        limit: 80,
+      });
+      const olderThread = olderRes.data?.threads.find((t) => t.id === activeThread.id);
+      if (!olderRes.success || !olderThread) return;
+      void mutate(
+        (curr) => {
+          if (!curr?.data) return curr;
+          return {
+            ...curr,
+            data: {
+              ...curr.data,
+              threads: curr.data.threads.map((t) => {
+                if (t.id !== activeThread.id) return t;
+                const seen = new Set(t.messages.map((m) => m.id));
+                const freshOlder = olderThread.messages.filter((m) => !seen.has(m.id));
+                return {
+                  ...t,
+                  hasMoreOlder: Boolean(olderThread.hasMoreOlder),
+                  totalMessagesCount: olderThread.totalMessagesCount ?? t.totalMessagesCount,
+                  messages: [...freshOlder, ...t.messages],
+                };
+              }),
+            },
+          };
+        },
+        false
+      );
+    } finally {
+      setIsLoadingOlder(false);
+    }
+  };
+
   const subBarActions: SubBarActionItem[] = [
+    ...(extraSubBarActions ?? []),
     {
       id: "refresh",
       label: isValidating ? "Refreshing..." : `Refresh ${channelLabel}`,
@@ -480,125 +579,25 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
     }
   };
 
-  const renderConnectCard = (inlineDismiss: boolean) => {
-    const unconnectedPhones = (inbox?.accountPhones ?? []).filter((p) => !p.connected);
-    return (
-      <form
-        onSubmit={channel === "line" ? handleConnectLineGroup : (e) => e.preventDefault()}
-        className={`${
-          inlineDismiss ? "pb-3.5 border-b border-[#3A3B3C]/60" : "py-4"
-        } space-y-3.5 text-slate-100`}
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1 min-w-0">
-            <div className="flex items-center gap-2">
-              <Image src={iconSrc} alt={channelLabel} width={15} height={15} unoptimized />
-              <span className="text-[13px] font-semibold text-slate-100">
-                {channel === "whatsapp" ? "Connect WhatsApp" : "Connect LINE Group"}
-              </span>
-            </div>
-            <p className="text-[12px] text-slate-400 leading-relaxed">
-              {channel === "whatsapp"
-                ? "Select a phone number saved on the Account tab (Profile or People) to sync WhatsApp chats."
-                : `Invite ${inbox?.botBasicId || "@694nilze"} to a customer group for read-only AI listening (0 Push credit).`}
-            </p>
-          </div>
-          {inlineDismiss && (
-            <button
-              type="button"
-              onClick={() => setShowConnectForm(false)}
-              className="p-1 rounded-full text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C] cursor-pointer shrink-0"
-              aria-label="Close connect form"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-
-        {channel === "whatsapp" ? (
-          <div className="space-y-2">
-            {unconnectedPhones.length === 0 ? (
-              <p className="text-[12px] text-slate-400 leading-relaxed py-2 border-y border-[#3A3B3C]/60">
-                No unconnected phone numbers found on the Account tab. Add or edit customer numbers in{" "}
-                <span className="text-slate-200 font-medium">Account &gt; Profile</span> or{" "}
-                <span className="text-slate-200 font-medium">People</span> first.
-              </p>
-            ) : (
-              <div className="divide-y divide-[#3A3B3C]/60 border-y border-[#3A3B3C]/60">
-                {unconnectedPhones.map((item) => (
-                  <div
-                    key={item.phoneE164}
-                    className="py-2.5 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-xs font-medium text-slate-100 truncate">
-                        {item.label}
-                        <span className="ml-1.5 text-[10px] font-normal text-slate-500">
-                          {item.source === "CONTACT" ? "People" : "Account"}
-                        </span>
-                      </p>
-                      <p className="text-[11px] font-mono text-slate-400">{item.phoneE164}</p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={isConnecting}
-                      onClick={() =>
-                        void handleConnectWhatsAppCandidate(item.phoneE164, item.label)
-                      }
-                      className="px-3.5 py-1.5 rounded-full bg-[#C7F33C] hover:bg-[#b5dc35] text-black text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 shrink-0"
-                    >
-                      {isConnecting ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Check className="w-3 h-3" />
-                      )}
-                      <span>Connect</span>
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {lineGroupOptions.length === 0 ? (
-              <p className="text-[12px] text-slate-400 leading-relaxed py-2 border-y border-[#3A3B3C]/60">
-                No LINE groups detected yet. Add{" "}
-                <span className="font-mono font-medium text-slate-100">
-                  {inbox?.botBasicId || "@694nilze"}
-                </span>{" "}
-                to the customer&apos;s LINE group, then refresh.
-              </p>
-            ) : (
-              <>
-                <FlatSelect
-                  value={selectedLineGroupId}
-                  onChange={setSelectedLineGroupId}
-                  options={lineGroupOptions}
-                  placeholder="Select a LINE group..."
-                  ariaLabel="Select a LINE group"
-                />
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={isConnecting || !selectedLineGroupId}
-                    className="px-4 py-1.5 rounded-full bg-[#C7F33C] hover:bg-[#b5dc35] text-black text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
-                  >
-                    {isConnecting ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Check className="w-3.5 h-3.5" />
-                    )}
-                    <span>{isConnecting ? "Connecting..." : "Connect Group"}</span>
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-      </form>
-    );
-  };
+  const renderConnectCard = (inlineDismiss: boolean) => (
+    <AccountChatConnectCard
+      channel={channel}
+      iconSrc={iconSrc}
+      channelLabel={channelLabel}
+      inlineDismiss={inlineDismiss}
+      onDismiss={() => setShowConnectForm(false)}
+      unconnectedPhones={(inbox?.accountPhones ?? []).filter((p) => !p.connected)}
+      lineGroupOptions={lineGroupOptions}
+      selectedLineGroupId={selectedLineGroupId}
+      onChangeSelectedLineGroupId={setSelectedLineGroupId}
+      botBasicId={inbox?.botBasicId}
+      isConnecting={isConnecting}
+      onConnectWhatsAppCandidate={(phone, label) =>
+        void handleConnectWhatsAppCandidate(phone, label)
+      }
+      onConnectLineGroup={handleConnectLineGroup}
+    />
+  );
 
   return (
     <div className="flex flex-col flex-1 min-h-0">
@@ -607,6 +606,20 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
         tabs={subBarTabs}
         activeTab={activeSubBarTab}
         onTabChange={onSubBarTabChange}
+        search={
+          activeThread
+            ? {
+                isActive: isSearchOpen,
+                query: searchQuery,
+                placeholder:
+                  channel === "whatsapp" ? "Search WhatsApp..." : "Search LINE...",
+                onToggle: () => setIsSearchOpen((v) => !v),
+                onChange: setSearchQuery,
+                onClear: () => setSearchQuery(""),
+              }
+            : undefined
+        }
+        customActionSlot={subBarCustomActionSlot}
         actions={subBarActions}
       />
 
@@ -616,6 +629,7 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
         scrollClassName="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-3.5 custom-scrollbar"
         contentClassName="flex flex-col gap-3 min-w-0"
         initialScrollToBottom={true}
+        preserveScrollOnPrepend={true}
         contentLength={activeMessages.length}
         scrollToBottomTrigger={didUserSendMsg}
         warpBottomLabel="Jump to latest message"
@@ -632,7 +646,10 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
                   <button
                     key={t.id}
                     type="button"
-                    onClick={() => setSelectedThreadId(t.id)}
+                    onClick={() => {
+                      setSelectedThreadId(t.id);
+                      setReplyingTo(null);
+                    }}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium transition-colors cursor-pointer ${
                       active
                         ? "bg-[#303235] text-slate-100"
@@ -730,15 +747,55 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
           </div>
         ) : (
           <div className="space-y-2.5">
-            {activeMessages.map((msg, idx) => {
-              const isLatest = idx === activeMessages.length - 1;
-              const prev = idx > 0 ? activeMessages[idx - 1] : null;
+            {activeThread?.hasMoreOlder && (
+              <div className="flex justify-center pb-1">
+                <button
+                  type="button"
+                  disabled={isLoadingOlder}
+                  onClick={() => void handleLoadOlderMessages()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1F2023] border border-[#3A3B3C] hover:border-[#4E4F50] hover:bg-[#2A2C2F] text-[11.5px] font-medium text-slate-300 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {isLoadingOlder && <Loader2 className="w-3 h-3 animate-spin text-[#C7F33C]" />}
+                  <span>
+                    {isLoadingOlder
+                      ? "Loading older messages..."
+                      : `Load older messages${
+                          activeThread.totalMessagesCount
+                            ? ` (${Math.max(0, activeThread.totalMessagesCount - activeMessages.length)} more)`
+                            : ""
+                        }`}
+                  </span>
+                </button>
+              </div>
+            )}
+            {visibleMessages.length === 0 && searchQuery.trim() ? (
+              <div className="py-10 text-center space-y-2 text-xs text-slate-400">
+                <p>No messages matching &quot;{searchQuery.trim()}&quot; in loaded history.</p>
+                {activeThread?.hasMoreOlder && (
+                  <button
+                    type="button"
+                    disabled={isLoadingOlder}
+                    onClick={() => void handleLoadOlderMessages()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1F2023] border border-[#3A3B3C] hover:border-[#4E4F50] text-[11.5px] font-medium text-[#C7F33C] cursor-pointer disabled:opacity-50"
+                  >
+                    {isLoadingOlder && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>Load older messages to search further back</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              visibleMessages.map((msg, idx) => {
+              const isLatest = idx === visibleMessages.length - 1;
+              const prev = idx > 0 ? visibleMessages[idx - 1] : null;
               const showDateDivider =
                 !prev || getDayKey(prev.occurredAt) !== getDayKey(msg.occurredAt);
               const isStaff = msg.senderType === "STAFF";
               const typeBadge = renderMessageTypeBadge(msg);
               const body = msg.textContent?.trim() || "";
               const ocr = msg.transcriptOrOcr?.trim() || "";
+              const copyText = body || ocr;
+              const isTranslatedVisible = Boolean(chatTranslations.visibleById[msg.id]);
+              const isTranslating = Boolean(chatTranslations.loadingById[msg.id]);
 
               return (
                 <React.Fragment key={msg.id}>
@@ -752,7 +809,7 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
 
                   <div className={`flex flex-col ${isStaff ? "items-end" : "items-start"}`}>
                     <div
-                      className={`max-w-[84%] rounded-2xl px-4 py-2.5 space-y-1 ${
+                      className={`group/bubble relative min-w-[156px] max-w-[84%] rounded-2xl px-4 py-2.5 space-y-1 ${
                         isStaff
                           ? "bg-[#2A331C] text-[#E8EAED] rounded-br-md"
                           : "bg-[#1F2023] text-[#E8EAED] rounded-bl-md"
@@ -760,6 +817,33 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
                         msg.isOptimistic ? "opacity-65" : ""
                       }`}
                     >
+                      <ChatBubbleActionMenu
+                        isStaff={isStaff}
+                        openUpward={idx >= visibleMessages.length - 2 && visibleMessages.length > 2}
+                        canReply={channel === "whatsapp" && !msg.isOptimistic}
+                        canCopy={copyText.length > 0}
+                        canTranslate={shouldShowChatTranslateOption(body)}
+                        isTranslatedVisible={isTranslatedVisible}
+                        isTranslating={isTranslating}
+                        onReply={() => {
+                          setReplyingTo(msg);
+                          composerInputRef.current?.focus();
+                        }}
+                        onCopy={() => {
+                          if (!copyText) return;
+                          void navigator.clipboard.writeText(copyText).then(() => {
+                            toast({ title: "Copied to clipboard", type: "success" });
+                          });
+                        }}
+                        onToggleTranslate={() =>
+                          void chatTranslations.toggleTranslate({
+                            msgId: msg.id,
+                            externalMessageId: msg.externalMessageId,
+                            text: body,
+                          })
+                        }
+                      />
+
                       <div className="flex items-center justify-between gap-3">
                         <span
                           className={`text-[11px] font-medium truncate ${
@@ -775,12 +859,33 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
                         </span>
                       </div>
 
-                      {typeBadge && <div>{typeBadge}</div>}
+                      {msg.replyTo && (
+                        <ChatBubbleQuotedReplyCard replyTo={msg.replyTo} isStaff={isStaff} />
+                      )}
 
-                      {body && (
-                        <p className="text-[13px] leading-[1.6] whitespace-pre-wrap break-words text-[#E8EAED]">
-                          {body}
-                        </p>
+                      {!msg.hasMedia && typeBadge && <div>{typeBadge}</div>}
+
+                      {msg.hasMedia && <ChatBubbleMediaBlock msg={msg} />}
+
+                      {(() => {
+                        const displayBody = msg.hasMedia ? stripLeadingFileTag(body) : body;
+                        return displayBody ? (
+                          <p className="text-[13px] leading-[1.6] whitespace-pre-wrap break-words text-[#E8EAED]">
+                            {searchQuery.trim()
+                              ? renderCommentText(displayBody, searchQuery)
+                              : displayBody}
+                          </p>
+                        ) : null;
+                      })()}
+
+                      {(isTranslatedVisible || chatTranslations.errorById[msg.id]) && (
+                        <ChatBubbleTranslationBlock
+                          translatedText={
+                            isTranslatedVisible ? chatTranslations.translatedById[msg.id] : undefined
+                          }
+                          error={chatTranslations.errorById[msg.id]}
+                          onHide={() => chatTranslations.hideTranslation(msg.id)}
+                        />
                       )}
 
                       {ocr ? (
@@ -834,7 +939,8 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
                   </div>
                 </React.Fragment>
               );
-            })}
+            })
+            )}
           </div>
         )}
       </ScrollableOverviewViewport>
@@ -851,6 +957,7 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
       {activeThread && channel === "whatsapp" && (
         <DrawerChatDock
           dockPortalId={dockPortalId}
+          inputRef={composerInputRef}
           value={draftText}
           onChange={(val) => {
             setDraftText(val);
@@ -863,59 +970,15 @@ export const AccountChatInboxView = React.memo(function AccountChatInboxView({
           sendTitle="Send via WhatsApp (Enter)"
           sendAriaLabel="Send via WhatsApp"
           topBanner={
-            sendError ? (
-              <div className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-rose-300">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate" title={sendError}>
-                    {sendError}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  {waDeepLink && (
-                    <a
-                      href={waDeepLink}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[#C7F33C] font-medium hover:underline"
-                    >
-                      <span>Open WA</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setSendError(null)}
-                    className="p-0.5 text-slate-400 hover:text-white cursor-pointer"
-                    aria-label="Dismiss error"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </div>
-              </div>
-            ) : !inbox?.transportConfigured ? (
-              <div className="flex items-center gap-2 px-1 text-[11.5px] text-amber-300">
-                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                <span>WhatsApp outbound credentials are not configured on this server.</span>
-              </div>
-            ) : waWindow && waWindow.status !== "OPEN" ? (
-              <div className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-slate-400">
-                <span className="truncate">
-                  Meta 24h window closed — click Open WA to send via WhatsApp app &amp; reopen.
-                </span>
-                {waDeepLink && (
-                  <a
-                    href={waDeepLink}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[#C7F33C] font-medium shrink-0 hover:underline"
-                  >
-                    <span>Open WA</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
-              </div>
-            ) : undefined
+            <WhatsAppComposerBanner
+              replyingTo={replyingTo}
+              onCancelReply={() => setReplyingTo(null)}
+              sendError={sendError}
+              onDismissError={() => setSendError(null)}
+              transportConfigured={Boolean(inbox?.transportConfigured)}
+              waWindow={waWindow}
+              waDeepLink={waDeepLink}
+            />
           }
         />
       )}

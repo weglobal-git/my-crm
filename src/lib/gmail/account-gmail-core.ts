@@ -316,13 +316,25 @@ export function buildAccountGmailSearchQuery(params: {
 
   const cleanKeyword = (params.keyword || "")
     .replace(/[\r\n]+/g, " ")
-    .replace(/[{}()]/g, " ")
+    .replace(/[{}]/g, " ")
     .trim()
-    .slice(0, 100);
+    .slice(0, 140);
 
   if (!cleanKeyword) return scopeClause;
-  return `${scopeClause} ${cleanKeyword}`;
+  // Preserve Gmail OR grouping (e.g. "electricity OR power OR blackout OR war") cleanly
+  const wrappedKeyword =
+    /\bOR\b/.test(cleanKeyword) && !(cleanKeyword.startsWith("(") && cleanKeyword.endsWith(")"))
+      ? `(${cleanKeyword})`
+      : cleanKeyword;
+  return `${scopeClause} ${wrappedKeyword}`;
 }
+
+export {
+  buildAdditionalGmailThreadsIndex,
+  extractKeywordCenteredExcerpt,
+  parseGmailSearchTerms,
+  selectRelevantThreadMessagesForQuery,
+} from "./gmail-search-recall-core";
 
 /**
  * Groups deduplicated multi-mailbox messages into clean conversation threads

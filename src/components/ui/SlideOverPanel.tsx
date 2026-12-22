@@ -57,9 +57,11 @@ export interface SlideOverPanelProps {
   hideHeader?: boolean;
   noBodyPadding?: boolean;
   bottomDockId?: string;
-  /** Optional smooth left-expanding split companion host (e.g. side-by-side AI Mode on desktop). */
+  /** Optional smooth left-expanding split companion host (e.g. side-by-side AI Mode or Document Preview on desktop). */
   leftCompanionOpen?: boolean;
   leftCompanionHostId?: string;
+  /** Companion width preset on desktop lg+: "ai" (480px) or "document" (720px A4 preview). */
+  leftCompanionWidth?: "ai" | "document";
   /** Optional Highlight-to-Ask callback for right workspace feeds (Activity / Gmail / WhatsApp / LINE). */
   onWorkspaceHighlightAsk?: (annotation: AiHighlightAnnotation) => void;
   ariaLabel?: string;
@@ -100,6 +102,7 @@ export function SlideOverPanel({
   bottomDockId,
   leftCompanionOpen = false,
   leftCompanionHostId,
+  leftCompanionWidth = "ai",
   onWorkspaceHighlightAsk,
   ariaLabel,
   ariaLabelledBy,
@@ -139,21 +142,22 @@ export function SlideOverPanel({
   const z = OVERLAY_Z_INDEX[resolvedLayer];
   const responsiveWidth = resolveDrawerWidthClass(size, side);
   const effectiveWidthClass = hasLeftCompanion
-    ? leftCompanionOpen
-      ? "md:w-[640px] lg:w-[min(1120px,calc(100vw-32px))]"
-      : responsiveWidth
+    ? leftCompanionWidth === "document"
+      ? "md:w-[640px] lg:w-[min(1360px,calc(100vw-32px))]"
+      : "md:w-[640px] lg:w-[min(1120px,calc(100vw-32px))]"
     : responsiveWidth;
-  const companionTransitionClass = hasLeftCompanion
-    ? leftCompanionOpen
-      ? "lg:transition-[width] lg:duration-[400ms] lg:ease-[cubic-bezier(0.22,1,0.36,1)]"
-      : "lg:transition-[width] lg:duration-[280ms] lg:ease-[cubic-bezier(0.4,0,0.2,1)]"
-    : "";
+  const companionSlotWidthClass =
+    leftCompanionWidth === "document"
+      ? "lg:w-[min(720px,calc(100vw-672px))]"
+      : "lg:w-[min(480px,calc(100vw-672px))]";
 
   const isSwiping = !disableSwipe && side === "right" && (isDismissed || dragOffset > 0);
   const positionClass =
     side === "left"
       ? `fixed inset-0 md:inset-y-4 md:left-4 md:right-auto w-full ${responsiveWidth} md:max-w-[calc(100vw-32px)]`
-      : `fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full ${effectiveWidthClass} ${companionTransitionClass} md:max-w-[calc(100vw-32px)]`;
+      : `fixed inset-0 md:inset-y-4 md:right-4 md:left-auto md:mx-0 w-full ${effectiveWidthClass} md:max-w-[calc(100vw-32px)] ${
+          hasLeftCompanion ? "lg:pointer-events-none" : ""
+        }`;
 
   const motionClass = isSwiping
     ? ""
@@ -222,25 +226,32 @@ export function SlideOverPanel({
         <SlideOverCompanionContext.Provider value={companionContextValue}>
         <div
           className={`relative flex ${
-            hasLeftCompanion ? "flex-col lg:flex-row" : "flex-col"
-          } h-full w-full rounded-none md:rounded-2xl overflow-hidden border-0 md:border border-[#3A3B3C] bg-[#252728]`}
+            hasLeftCompanion
+              ? "flex-col lg:flex-row lg:justify-end"
+              : "flex-col rounded-none md:rounded-2xl overflow-hidden border-0 md:border border-[#3A3B3C] bg-[#252728]"
+          } h-full w-full`}
         >
           {hasLeftCompanion && leftCompanionHostId && (
             <div
-              id={leftCompanionHostId}
-              aria-hidden={!leftCompanionOpen}
-              className={`overflow-hidden bg-[#1F2023] max-lg:absolute max-lg:inset-0 max-lg:z-30 lg:flex-1 lg:min-w-0 lg:flex lg:justify-end ${
-                leftCompanionOpen
-                  ? "lg:border-r lg:border-[#1C1C1D]"
-                  : "lg:pointer-events-none max-lg:pointer-events-none"
+              className={`max-lg:absolute max-lg:inset-0 max-lg:z-30 lg:relative lg:z-0 lg:h-full ${companionSlotWidthClass} lg:shrink-0 overflow-clip ${
+                leftCompanionOpen ? "pointer-events-auto" : "pointer-events-none"
               }`}
-            />
+            >
+              <div
+                id={leftCompanionHostId}
+                data-companion-open={leftCompanionOpen ? "true" : "false"}
+                aria-hidden={!leftCompanionOpen}
+                className="crm-left-companion-pane h-full w-full overflow-clip bg-[#1F2023] lg:rounded-l-2xl lg:border-y lg:border-l lg:border-[#3A3B3C]"
+              />
+            </div>
           )}
 
           <div
             className={`relative flex flex-col flex-1 min-h-0 min-w-0 overflow-hidden ${
               hasLeftCompanion
-                ? "w-full lg:w-[640px] lg:flex-none lg:shrink-0"
+                ? `pointer-events-auto z-10 w-full md:w-[640px] lg:w-[640px] lg:flex-none lg:shrink-0 bg-[#252728] border-0 md:border border-[#3A3B3C] rounded-none md:rounded-2xl transition-[border-radius] duration-200 ${
+                    leftCompanionOpen ? "lg:rounded-l-none" : ""
+                  }`
                 : "w-full"
             }`}
           >

@@ -16,6 +16,11 @@ import {
 } from './product-brain-policy';
 import type { AiChannelPlatform } from './types';
 import { fetchAccountGmailHistory } from '@/lib/gmail/account-gmail';
+import {
+  formatAdvisorGmailSearchResult,
+  parseGmailSearchTerms,
+} from '@/lib/gmail/gmail-search-recall-core';
+import { expandExternalMessageMatchesWithNeighbors } from '@/lib/inbox/whatsapp-history-sync';
 
 export const ADVISOR_TERMINAL_TOOL_NAME = 'submit_advisor_response';
 
@@ -95,14 +100,14 @@ export const ADVISOR_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
   {
     name: 'search_deal_messages',
     description:
-      'Read 100% full, un-truncated External Messages (LINE / WhatsApp including full OCR/PDF text), Internal Team Chat (with replies), and To-Do Notes for this deal. Can optionally inspect sibling/historical deals of the same company when explicitly asked.',
+      'Search across the entire 180-day WhatsApp & LINE chat history (including OCR/PDF text), Internal Team Chat, and Notes for this deal. Automatically returns ±2 surrounding chat messages around every match for full conversational context. Supports English/Thai OR synonyms (e.g. "bottle OR MOQ OR glass OR 30ml"). Can also inspect sibling/historical deals when explicitly asked.',
     parameters: {
       type: 'OBJECT',
       properties: {
         query: {
           type: 'STRING',
           description:
-            'Optional keyword filter across external chats, OCR text, team chat, and notes. Omit to return full un-truncated recent items.',
+            'Optional keyword or OR synonym query (e.g. "keratin OR bottle OR 30ml OR MOQ") across external chats, OCR text, team chat, and notes. Omit to return full recent items.',
         },
         includeOtherAccountDeals: {
           type: 'BOOLEAN',
@@ -135,18 +140,18 @@ export const ADVISOR_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
   {
     name: 'search_account_gmail',
     description:
-      'On-demand read-only search across shared company Gmail mailboxes (e.g. export@carebeau-enjoy.com & salesexport@carebeau-enjoy.com) scoped strictly to THIS Account/Company contacts & corporate domain. Call ONLY when the user asks about emails, Gmail threads, PI/proforma invoice, packing lists, email quotes, or past email correspondence with this customer.',
+      'On-demand read-only search across shared company Gmail mailboxes (e.g. export@ & salesexport@) scoped to THIS Account. Call ONLY when the user asks about emails, Gmail threads, PI/invoices, packing lists, or past email correspondence. IMPORTANT: Customer emails are usually in English — translate Thai concepts into broad English OR synonyms (e.g. "electricity OR power OR blackout OR war OR missile OR drone"). If a narrow query returns 0 threads, retry once with broader synonyms before saying nothing was found.',
     parameters: {
       type: 'OBJECT',
       properties: {
         query: {
           type: 'STRING',
           description:
-            'Optional Gmail keyword filter (e.g. "PI", "packing list", "keratin", "price", "sample"). Omit to fetch the latest email threads with this Account.',
+            'Optional Gmail keyword filter using English synonyms joined by OR (e.g. "electricity OR power OR blackout OR war OR attack" or "PI OR invoice"). Omit to fetch the latest email threads with this Account.',
         },
         limit: {
           type: 'INTEGER',
-          description: 'Max messages to inspect per mailbox (default 8, max 12).',
+          description: 'Max threads to inspect per mailbox (default 15, max 15). Top 6 return full matched messages; threads #7..#15 return a compact subject/snippet index you can drill into by subject.',
         },
       },
     },
@@ -681,25 +686,26 @@ async function execSearchDealMessages(
       ? { OR: [{ opportunityId: scope.dealId }, { threadId: { in: boundThreadIds } }] }
       : { opportunityId: scope.dealId };
 
-  const [extMessages, teamChat, notes, otherDeals] = await Promise.all([
+  const { exactTerms, stemTerms } = parseGmailSearchTerms(query);
+  const allTerms = [...exactTerms, ...stemTerms].slice(0, 12);
+  const extKeywordOr =
+    allTerms.length > 0
+      ? allTerms.flatMap((term) => [
+          { textContent: { contains: term, mode: 'insensitive' as const } },
+          { transcriptOrOcr: { contains: term, mode: 'insensitive' as const } },
+        ])
+      : null;
+
+  const [matchedExtMessages, teamChat, notes, otherDeals] = await Promise.all([
     prisma.externalMessage.findMany({
-      where: query
-        ? {
-            AND: [
-              extScopeFilter,
-              {
-                OR: [
-                  { textContent: { contains: query, mode: 'insensitive' } },
-                  { transcriptOrOcr: { contains: query, mode: 'insensitive' } },
-                ],
-              },
-            ],
-          }
+      where: extKeywordOr
+        ? { AND: [extScopeFilter, { OR: extKeywordOr }] }
         : extScopeFilter,
       orderBy: { occurredAt: 'desc' },
       take: 25,
       select: {
         id: true,
+        threadId: true,
         senderType: true,
         senderDisplayName: true,
         messageType: true,
@@ -775,6 +781,11 @@ async function execSearchDealMessages(
         })
       : Promise.resolve([]),
   ]);
+
+  const extMessages =
+    extKeywordOr && matchedExtMessages.length > 0
+      ? await expandExternalMessageMatchesWithNeighbors(matchedExtMessages, 2)
+      : matchedExtMessages;
 
   return {
     externalMessages: extMessages.reverse().map((m) => ({
@@ -922,9 +933,8 @@ async function execSearchAccountGmail(
     };
   }
 
-  const query = asTrimmedString(args.query, 100);
-  const limit = asClampedInt(args.limit, 8, 1, 12);
-
+  const query = asTrimmedString(args.query, 140);
+  const limit = asClampedInt(args.limit, 15, 1, 15);
   const history = await fetchAccountGmailHistory({
     companyId: scope.companyId,
     dealId: scope.dealId,
@@ -933,40 +943,14 @@ async function execSearchAccountGmail(
   });
 
   if (!history.hasAnyConnected) {
-    return {
-      hasCompany: true,
-      connected: false,
-      note: 'No shared Gmail mailbox is connected yet.',
-      threads: [],
-    };
+    return { hasCompany: true, connected: false, note: 'No shared Gmail mailbox is connected yet.', threads: [] };
   }
 
-  return {
-    hasCompany: true,
-    connected: true,
-    checkedMailboxes: history.mailboxes
-      .filter((m) => m.connected && m.emailAddress)
-      .map((m) => ({ slot: m.slot, email: m.emailAddress })),
-    matchedCustomerEmails: history.matchedAddresses,
-    matchedCustomerDomains: history.matchedDomains,
-    totalMessages: history.totalMessages,
-    threads: history.threads.slice(0, 6).map((t) => ({
-      subject: t.subject,
-      mailboxes: t.involvedMailboxes,
-      messageCount: t.messages.length,
-      messages: t.messages.slice(-5).map((m) => ({
-        dateThai: formatThaiTimestamp(new Date(m.date)),
-        mailbox: m.mailboxEmail,
-        direction: m.direction,
-        from: m.from,
-        to: m.to,
-        cc: m.cc,
-        attachments: m.attachmentNames,
-        isAutomatedNoise: m.isAutomatedNoise,
-        excerpt: m.bodyText.slice(0, 1200),
-      })),
-    })),
-  };
+  return formatAdvisorGmailSearchResult({
+    history,
+    query: query || null,
+    formatDateThai: formatThaiTimestamp,
+  });
 }
 
 /**

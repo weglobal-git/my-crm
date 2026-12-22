@@ -3,15 +3,18 @@ import test from "node:test";
 import {
   appendQueryParamsToPath,
   buildAccountGmailSearchQuery,
+  buildAdditionalGmailThreadsIndex,
   collectAccountEmailTargets,
   decodeGmailOAuthState,
   deduplicateEntityGmailMessages,
   encodeGmailOAuthState,
+  extractKeywordCenteredExcerpt,
   groupAccountGmailThreads,
   mergeAndDeduplicateMailboxMessages,
   resolveAccountReplyDraftContext,
   resolveCrossMailboxUnansweredTargets,
   sanitizeGmailReturnTo,
+  selectRelevantThreadMessagesForQuery,
   type AccountGmailMessageDTO,
 } from "./account-gmail-core";
 
@@ -292,4 +295,95 @@ test("resolveCrossMailboxUnansweredTargets clears export@ alert once salesexport
   });
   assert.equal(newReply.emails.has("buyer@acme.com"), true);
   assert.equal(newReply.domains.has("acme.com"), true);
+});
+
+test("buildAccountGmailSearchQuery wraps OR synonym queries and selectRelevantThreadMessagesForQuery retains matching older messages in 19-msg threads", () => {
+  const q = buildAccountGmailSearchQuery({
+    externalEmails: ["genaorient@gmail.com"],
+    corporateDomains: [],
+    keyword: "electricity OR power OR blackout OR war OR missile",
+  });
+  assert.equal(
+    q,
+    "(from:genaorient@gmail.com OR to:genaorient@gmail.com) (electricity OR power OR blackout OR war OR missile)"
+  );
+
+  // Simulate a 19-message Gmail thread where message #11 (Dec 1) mentions Odesa missile & no electricity
+  const messages: AccountGmailMessageDTO[] = Array.from({ length: 19 }, (_, idx) =>
+    makeMsg({
+      id: `m-${idx + 1}`,
+      date: new Date(Date.UTC(2026, 10, 21 + idx, 10, 0, 0)).toISOString(),
+      subject: "Orders 15 and 16",
+      bodyText:
+        idx === 10
+          ? "The fact is that my city, Odesa, is currently being subjected to frequent missile and drone attacks by Russia. We often have no electricity."
+          : `Routine shipment update #${idx + 1}`,
+      snippet: idx === 10 ? "Odesa missile and drone attacks, no electricity" : `Update #${idx + 1}`,
+    })
+  );
+
+  const selected = selectRelevantThreadMessagesForQuery(
+    messages,
+    "electricity OR power OR blackout OR war OR missile",
+    5
+  );
+  const selectedIds = selected.map((m) => m.id);
+  assert.ok(selectedIds.includes("m-11"), "Expected older matching Dec 1 message to be retained");
+  assert.ok(selectedIds.includes("m-18"), "Expected second-to-last message for latest context");
+  assert.ok(selectedIds.includes("m-19"), "Expected latest message for latest context");
+  assert.equal(selectedIds.length, 3);
+});
+
+test("extractKeywordCenteredExcerpt centers on deep matches inside 3,500-char emails & handles plural/stem forms", () => {
+  const longHeader = "SKU Line Item Details: ".repeat(110); // ~2,530 chars
+  const buriedFact =
+    "By the way, Odesa faced another missile attack overnight so we have a blackout and no electricity in the office today.";
+  const tail = " Please confirm loading schedule for next month.".repeat(20);
+  const fullBody = `${longHeader}\n\n${buriedFact}\n\n${tail}`;
+
+  // Plural query "blackouts OR attacks" should match singular "blackout" / "attack" at char ~2,550!
+  const centered = extractKeywordCenteredExcerpt(fullBody, "blackouts OR attacks", 1200);
+  assert.ok(centered.includes("missile attack"), "Expected buried match to survive truncation");
+  assert.ok(centered.includes("no electricity"), "Expected surrounding context to survive");
+  assert.ok(centered.startsWith("..."), "Expected leading ellipsis for centered window");
+  assert.ok(centered.length <= 1206, `Expected bounded window, got ${centered.length}`);
+
+  // Fallback without query preserves opening 1,200 chars cleanly
+  const fallback = extractKeywordCenteredExcerpt(fullBody, null, 1200);
+  assert.equal(fallback, fullBody.slice(0, 1200));
+
+  // Multi-window mode: distant matches at BOTH start (~250) AND end (~3,100) of 4,000-char email
+  const multiBody = `${"Intro ".repeat(35)}Early blackout in Odesa affected factory schedule. ${"Filler line item specification details. ".repeat(65)}Second blackout power outage reported again this week.${" Closing note.".repeat(15)}`;
+  const multiSlice = extractKeywordCenteredExcerpt(multiBody, "blackout OR outage", 1200);
+  assert.ok(multiSlice.includes("Early blackout"), "Expected first distant match to be retained");
+  assert.ok(multiSlice.includes("Second blackout"), "Expected second distant match to be retained");
+  assert.ok(multiSlice.includes("[...]"), "Expected multi-window separator");
+  assert.ok(multiSlice.length <= 1225, `Expected bounded multi-window length, got ${multiSlice.length}`);
+});
+
+test("buildAdditionalGmailThreadsIndex returns 0 items for <=6 threads and indexes #7..#15 cleanly", () => {
+  const mkThreads = (count: number) =>
+    groupAccountGmailThreads(
+      Array.from({ length: count }, (_, idx) =>
+        makeMsg({
+          id: `t-msg-${idx + 1}`,
+          threadId: `thread-${idx + 1}`,
+          subject: `Order #${idx + 1}`,
+          date: new Date(Date.UTC(2026, 11, 20 - idx, 10, 0, 0)).toISOString(),
+          messageIdHeader: `<msg-thread-${idx + 1}@acme.com>`,
+          snippet: `Summary snippet for Order #${idx + 1}`,
+        })
+      )
+    );
+
+  // <= 6 threads -> empty overflow index (0 duplicate tokens)
+  const small = buildAdditionalGmailThreadsIndex(mkThreads(6), (d) => d.toISOString(), 6, 15);
+  assert.equal(small.length, 0);
+
+  // 12 threads -> threads #7..#12 indexed cleanly
+  const overflow = buildAdditionalGmailThreadsIndex(mkThreads(12), (d) => d.toISOString(), 6, 15);
+  assert.equal(overflow.length, 6);
+  assert.equal(overflow[0].subject, "Order #7");
+  assert.equal(overflow[5].subject, "Order #12");
+  assert.ok(overflow[0].latestSnippet.includes("Order #7"));
 });

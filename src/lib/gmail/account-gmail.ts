@@ -405,7 +405,7 @@ export async function fetchAccountGmailHistory(params: {
   }
 
   const allowedExternalSet = new Set(targets.externalEmails);
-  const maxThreads = Math.max(1, Math.min(Math.ceil((params.maxPerMailbox ?? 20) / 2), 10));
+  const maxThreads = Math.max(1, Math.min(params.maxPerMailbox ?? 25, 30));
 
   const perMailboxResults = await Promise.all(
     activeMailboxes.map(async (mb): Promise<AccountGmailMessageDTO[]> => {
@@ -427,7 +427,7 @@ export async function fetchAccountGmailHistory(params: {
 
         if (threadIds.length === 0) return [];
 
-        const threadResponses = await mapWithConcurrency(threadIds, 6, async (threadId) => {
+        const threadResponses = await mapWithConcurrency(threadIds, 10, async (threadId) => {
           try {
             const res = await gmail.users.threads.get({
               userId: "me",
@@ -442,8 +442,8 @@ export async function fetchAccountGmailHistory(params: {
 
         const parsedDtos: AccountGmailMessageDTO[] = [];
         for (const threadMessages of threadResponses) {
-          // Cap very long threads to the latest 12 messages per thread to keep payloads lean
-          const recentMsgs = threadMessages.slice(-12);
+          // Keep full history during AI keyword search (up to 50 msgs) & up to 25 msgs in UI so 19-msg threads aren't truncated
+          const recentMsgs = threadMessages.slice(params.keyword ? -50 : -25);
           for (const msg of recentMsgs) {
             const msgId = msg.id;
             if (!msgId) continue;

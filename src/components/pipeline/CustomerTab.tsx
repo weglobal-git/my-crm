@@ -10,7 +10,6 @@ import {
   DollarSign,
   Package,
   Calendar,
-  FileText,
   ChevronDown,
   Check,
   Factory,
@@ -20,6 +19,13 @@ import { CalendarDatePicker } from "@/components/ui/CalendarDatePicker";
 import { CurrencyNumberInput } from "@/components/ui/CurrencyNumberInput";
 import { formatDateToDateKey } from "@/lib/business-days";
 import { parseMoneyInput } from "@/lib/format-currency-input";
+import { accountDocumentsKey } from "@/components/contact/AccountDocumentsSection";
+import { InvoiceNumberLinkInput } from "./InvoiceNumberLinkInput";
+import {
+  computeInvoiceValueSync,
+  formatCompactInvoiceAmount,
+} from "@/lib/pipeline/invoice-link-core";
+import type { QuotationListItemDTO } from "@/lib/quotation/quotation-dto";
 
 const CURRENCY_OPTIONS = [
   { value: "THB", label: "THB (฿)" },
@@ -38,6 +44,8 @@ export interface CustomerTabProps {
   onClose?: () => void;
   canEditDealDates?: boolean;
   saveHandleRef?: React.MutableRefObject<CustomerTabRef | null>;
+  activeDocumentId?: string | null;
+  onPreviewDocument?: (docId: string | null) => void;
 }
 
 function toInputDate(value: Date | string | null | undefined): string {
@@ -60,7 +68,7 @@ function formatReadableDate(value: Date | string | null | undefined): string {
 }
 
 export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function CustomerTab(
-  { deal, canEditDealDates = false, saveHandleRef },
+  { deal, canEditDealDates = false, saveHandleRef, activeDocumentId = null, onPreviewDocument },
   ref
 ) {
   const { mutate } = useSWRConfig();
@@ -99,10 +107,14 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
   );
 
   const [formData, setFormData] = useState(initialFormData);
+  const [selectedInvoiceQuotationId, setSelectedInvoiceQuotationId] = useState<
+    string | null | undefined
+  >(undefined);
   const [prevDealKey, setPrevDealKey] = useState(dealKey);
   if (dealKey !== prevDealKey) {
     setPrevDealKey(dealKey);
     setFormData(initialFormData);
+    setSelectedInvoiceQuotationId(undefined);
   }
 
   const factoryConfirmedInputDate = useMemo(
@@ -120,6 +132,43 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setFormData((prev) => ({ ...prev, [e.target.name]: e.target.value }));
+  };
+
+  const handleSelectLinkedInvoice = (doc: QuotationListItemDTO) => {
+    const syncState = computeInvoiceValueSync({
+      matchedInvoice: doc,
+      currentValue: formData.value,
+      currentCurrency: formData.currency,
+    });
+    setSelectedInvoiceQuotationId(doc.id);
+    setFormData((prev) => ({
+      ...prev,
+      invoiceId: doc.quoteNumber,
+      ...(syncState.shouldAutoFill
+        ? { value: String(doc.totalAmount), currency: doc.currency }
+        : {}),
+    }));
+    if (syncState.shouldAutoFill) {
+      toast({
+        title: "Invoice linked & value filled",
+        description: `Applied ${doc.quoteNumber} (${syncState.formattedAmount}). Click Save to confirm.`,
+        type: "success",
+      });
+    }
+  };
+
+  const handleSyncValueFromInvoice = (doc: QuotationListItemDTO) => {
+    const formatted = formatCompactInvoiceAmount(doc.totalAmount, doc.currency);
+    setFormData((prev) => ({
+      ...prev,
+      value: String(doc.totalAmount),
+      currency: doc.currency,
+    }));
+    toast({
+      title: "Value synced from invoice",
+      description: `Set Total Value to ${formatted} (${doc.currency}). Click Save to confirm.`,
+      type: "success",
+    });
   };
 
   const handleAcceptFactoryReadyDate = () => {
@@ -161,6 +210,9 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
         : {}),
       reserveId: cleanReserveId,
       invoiceId: cleanInvoiceId,
+      ...(selectedInvoiceQuotationId !== undefined
+        ? { linkedInvoiceQuotationId: selectedInvoiceQuotationId }
+        : {}),
     };
 
     const syncProgressFlowCache = (patch: {
@@ -263,6 +315,10 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
     setIsSaving(true);
     try {
       const updatedDeal = await updateOpportunity(deal.id, updatedPayload);
+      setSelectedInvoiceQuotationId(undefined);
+      if (deal.company?.id) {
+        void mutate(accountDocumentsKey(deal.company.id));
+      }
       void mutate(
         (key) => Array.isArray(key) && key[0] === "pipeline-deals",
         (currentDeals: OpportunityWithRelations[] | undefined) => {
@@ -308,7 +364,7 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
     } finally {
       setIsSaving(false);
     }
-  }, [deal, factoryConfirmedInputDate, formData, initialFormData, mutate, toast]);
+  }, [deal, factoryConfirmedInputDate, formData, initialFormData, mutate, selectedInvoiceQuotationId, toast]);
 
   useImperativeHandle(
     ref,
@@ -502,17 +558,21 @@ export const CustomerTab = forwardRef<CustomerTabRef, CustomerTabProps>(function
             <label className="text-[11px] font-medium text-slate-400 flex items-center gap-1">
               Invoice Number <span className="text-rose-500">*</span>
             </label>
-            <div className="relative">
-              <FileText className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                name="invoiceId"
-                value={formData.invoiceId}
-                onChange={handleChange}
-                placeholder="e.g. INV-2026-001"
-                className="w-full bg-[#2C2E30] border border-[#3A3B3C]/80 rounded-lg pl-8 pr-2.5 py-1.5 text-slate-100 text-[13px] placeholder:text-slate-500 focus:outline-none focus:border-[#C7F33C] transition-colors"
-              />
-            </div>
+            <InvoiceNumberLinkInput
+              dealId={deal.id}
+              companyId={deal.company?.id}
+              value={formData.invoiceId}
+              currentDealValue={formData.value}
+              currentDealCurrency={formData.currency}
+              activePreviewDocumentId={activeDocumentId}
+              onChangeText={(nextText) => {
+                setSelectedInvoiceQuotationId(null);
+                setFormData((prev) => ({ ...prev, invoiceId: nextText }));
+              }}
+              onSelectInvoice={handleSelectLinkedInvoice}
+              onSyncValueFromInvoice={handleSyncValueFromInvoice}
+              onPreviewDocument={onPreviewDocument}
+            />
           </div>
         </div>
       </section>

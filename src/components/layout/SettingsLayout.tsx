@@ -60,7 +60,7 @@ export function SettingsContent({ children, title, action }: { children: React.R
           {action && <div>{action}</div>}
         </div>
       )}
-      <div className="flex flex-col gap-8">
+      <div className="flex flex-col gap-8 pb-5">
         {children}
       </div>
     </div>

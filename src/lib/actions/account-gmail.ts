@@ -85,7 +85,7 @@ export async function getAccountGmailHistoryAction(input: {
       companyId,
       dealId: input.dealId || null,
       keyword: input.keyword?.trim() || null,
-      maxPerMailbox: 20,
+      maxPerMailbox: 25,
     });
     return { success: true, data };
   } catch (err) {

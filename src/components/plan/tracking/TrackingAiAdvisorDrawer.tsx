@@ -339,7 +339,13 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
   };
 
   useEffect(() => {
-    if (!isOpen || !launchRequest) return;
+    if (!isOpen) {
+      if (typeof document !== "undefined" && document.activeElement === inputRef.current) {
+        inputRef.current?.blur();
+      }
+      return;
+    }
+    if (!launchRequest) return;
     if (launchRequest.id === lastDispatchedLaunchIdRef.current) return;
     lastDispatchedLaunchIdRef.current = launchRequest.id;
 
@@ -365,7 +371,7 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
           emailContext: req.emailContext ?? activeEmailCtx,
         });
       } else {
-        inputRef.current?.focus();
+        inputRef.current?.focus({ preventScroll: true });
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps

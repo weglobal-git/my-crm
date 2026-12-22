@@ -207,7 +207,7 @@ export async function GET(
           companyId,
           dealId,
           keyword,
-          maxPerMailbox: 16,
+          maxPerMailbox: 25,
           forceRefresh,
         });
         return NextResponse.json(
@@ -250,12 +250,20 @@ export async function GET(
         }
 
         const forceSync = sp.get("sync") === "1";
+        const beforeOccurredAt = sp.get("before")?.trim() || null;
+        const threadId = sp.get("threadId")?.trim() || null;
+        const rawLimit = Number(sp.get("limit"));
+        const maxMessagesPerThread =
+          Number.isFinite(rawLimit) && rawLimit >= 10 ? Math.min(rawLimit, 100) : undefined;
 
         const data = await fetchAccountChatInbox({
           companyId,
           dealId,
           channel,
           forceSync,
+          beforeOccurredAt,
+          threadId,
+          maxMessagesPerThread,
         });
         return NextResponse.json(
           { success: true, data },

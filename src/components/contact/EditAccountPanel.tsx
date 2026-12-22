@@ -30,6 +30,10 @@ import {
   type AccountProfileSectionAnchor,
   type AccountSubTab,
 } from "./AccountUnifiedTab";
+import {
+  AccountDocumentCompanionOverlay,
+  useAccountDocumentCompanion,
+} from "./AccountDocumentCompanionOverlay";
 
 const loadAccountUnifiedInboxView = () =>
   import("@/components/inbox/AccountUnifiedInboxView").then(
@@ -79,7 +83,8 @@ function resolveInitialNavigation(rawTab?: string): {
       return { tab: "account", accountSubTab: "profile", scrollToSection: "channels" };
     case "projects":
     case "deals":
-      return { tab: "account", accountSubTab: "deals", scrollToSection: null };
+    case "documents":
+      return { tab: "account", accountSubTab: "documents", scrollToSection: null };
     case "sale_target":
     case "target":
       return { tab: "account", accountSubTab: "target", scrollToSection: null };
@@ -237,11 +242,18 @@ export function EditAccountPanel({
 
   const role = session?.user?.role;
   const canManageMailboxes = role === "ADMIN" || role === "MANAGEMENT";
+  const docCompanion = useAccountDocumentCompanion({
+    resetKey: `${isOpen}:${companyId || ""}`,
+  });
 
   return (
+    <>
     <SlideOverPanel
       isOpen={isOpen && Boolean(companyId)}
       onClose={onClose}
+      leftCompanionOpen={Boolean(docCompanion.activeDocumentId)}
+      leftCompanionHostId="account-panel-companion-host"
+      leftCompanionWidth="document"
       title={companyName}
       subtitle={
         country
@@ -301,6 +313,9 @@ export function EditAccountPanel({
             selectedContactId={selectedContactId}
             canManageMailboxes={canManageMailboxes}
             returnTo="/contact"
+            activeDocumentId={docCompanion.activeDocumentId}
+            onSelectDocument={docCompanion.selectDocument}
+            onOpenDocumentBuilder={docCompanion.openDocumentBuilder}
             onAccountUpdated={onAccountUpdated}
           />
         </ErrorBoundary>
@@ -330,5 +345,17 @@ export function EditAccountPanel({
         </div>
       )}
     </SlideOverPanel>
+
+    <AccountDocumentCompanionOverlay
+      portalHostId="account-panel-companion-host"
+      companyId={companyId}
+      documentId={docCompanion.activeDocumentId}
+      onCloseDocument={() => docCompanion.setActiveDocumentId(null)}
+      onSelectDocument={docCompanion.selectDocument}
+      builderAction={docCompanion.builderAction}
+      onConsumeBuilderAction={docCompanion.clearBuilderAction}
+      toast={toast}
+    />
+    </>
   );
 }

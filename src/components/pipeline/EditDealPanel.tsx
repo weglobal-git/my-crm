@@ -1,7 +1,8 @@
 "use client";
 
-import { Link2, MessageSquare, Save } from "lucide-react";
+import { Check, Link2, MessageSquare, Save } from "lucide-react";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
+import { AiOverviewTriggerButton } from "@/components/ui/AiOverviewTriggerButton";
 import { OpportunityWithRelations } from "./KanbanCard";
 
 import { deleteActivityLog, updateOpportunity } from "@/lib/actions/opportunity";
@@ -33,6 +34,7 @@ import type { CustomerTabRef } from "./CustomerTab";
 import { EditDealMainBar } from "./EditDealMainBar";
 import { EditDealSubBar, SubBarActionItem } from "./EditDealSubBar";
 import { ActivityFeedTab } from "./ActivityFeedTab";
+import { AccountDocumentCompanionOverlay } from "@/components/contact/AccountDocumentCompanionOverlay";
 import { startDealProgressFlow, type DealProgressResponse } from "@/lib/actions/progress-flow";
 import {
   buildStartedFlowOpportunityPatch,
@@ -62,8 +64,6 @@ const DealProgressSystemTab = dynamic(
 );
 const loadSharedMediaTab = () => import("./SharedMediaTab").then((m) => m.SharedMediaTab);
 const SharedMediaTab = dynamic(loadSharedMediaTab, { ssr: false });
-const loadDealSystemLogsTab = () => import("./DealSystemLogsTab").then((m) => m.DealSystemLogsTab);
-const DealSystemLogsTab = dynamic(loadDealSystemLogsTab, { ssr: false });
 import { buildActivityWorkspaceSubTabs } from "./DealInboxTab";
 import { useDealAdvisorSession } from "./useDealAdvisorSession";
 const loadDealInboxTab = () => import("./DealInboxTab").then((m) => m.DealInboxTab);
@@ -307,20 +307,14 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       isAiVirtualOwner
   );
   const canManageAiMemory = Boolean(isAdmin || userRole === "MANAGEMENT");
-  const hasCardActions = Boolean(
-    canCloseDeal ||
-      canConvert ||
-      canConvertToInternal ||
-      canDelete ||
-      canManageAiMemory
-  );
+  const hasCardActions = true; // Always accessible so System Logs sub-tab inside Card Actions is reachable
   const canEditDueDate = (isOwner || isAdmin || userRole === "MANAGEMENT") && (isAdmin || canSeeActivity);
   const canEditTopic = isOwner || isAdmin || (isTeamMember && canSeeActivity);
 
 
   // Card Actions Drawer State (Standard Component)
   const [isActionsDrawerOpen, setIsActionsDrawerOpen] = useState(false);
-  const [actionsDrawerInitialTab, setActionsDrawerInitialTab] = useState<'deal' | 'ai'>('deal');
+  const [actionsDrawerInitialTab, setActionsDrawerInitialTab] = useState<'deal' | 'ai' | 'system'>('deal');
   const [accountScrollTarget, setAccountScrollTarget] = useState<'channels' | null>(null);
   const [isStartFlowDrawerOpen, setIsStartFlowDrawerOpen] = useState(false);
   const [isStartingProductionFlow, setIsStartingProductionFlow] = useState(false);
@@ -386,8 +380,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     } else if (tabId === 'progress') {
       void loadDealProgressTab();
       void preload(['deal-progress-flow', deal.id], () => fetchDealProgressFlowGet(deal.id, { includeLogs: false })).catch(() => {});
-    } else if (tabId === 'system') {
-      void loadDealSystemLogsTab();
     } else if (tabId === 'gmail' || tabId === 'whatsapp' || tabId === 'line' || tabId === 'inbox') {
       void loadDealInboxTab();
     }
@@ -626,16 +618,12 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   };
 
   const {
-    hasOpenedAdvisor,
-    isAdvisorOpen,
-    setIsAdvisorOpen,
-    activeAdvisorTurns,
-    setAdvisorTurnsForScope,
-    advisorLaunch,
-    setAdvisorLaunch,
-    openAiAdvisor,
-    handleWorkspaceHighlightAsk,
-  } = useDealAdvisorSession(deal.id, activeOverviewScope);
+    hasOpenedAdvisor, isAdvisorOpen, setIsAdvisorOpen,
+    activeDocumentId, setActiveDocumentId, selectDocument,
+    docBuilderAction, openDocumentBuilder, clearDocBuilderAction,
+    activeAdvisorTurns, setAdvisorTurnsForScope, advisorLaunch, setAdvisorLaunch,
+    openAiAdvisor, handleWorkspaceHighlightAsk,
+  } = useDealAdvisorSession(deal.id, activeOverviewScope, isOpen);
 
   const handleAdvisorActionExecuted = (result: {
     actionType: AiAdvisorActionType;
@@ -1056,13 +1044,11 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   return (
     <>
       <SlideOverPanel
-        isOpen={isOpen}
-        onClose={onClose}
-        size="default" layer="drawer" hideHeader noBodyPadding
-        leftCompanionOpen={isAdvisorOpen} leftCompanionHostId="deal-panel-ai-companion-host"
-        onWorkspaceHighlightAsk={handleWorkspaceHighlightAsk}
-        closeOnEscape={false}
-        ariaLabel={topic || "Deal Details"}
+        isOpen={isOpen} onClose={onClose} size="default" layer="drawer" hideHeader noBodyPadding
+        leftCompanionOpen={isAdvisorOpen || Boolean(activeDocumentId)}
+        leftCompanionHostId="deal-panel-ai-companion-host"
+        leftCompanionWidth={activeDocumentId ? "document" : "ai"}
+        onWorkspaceHighlightAsk={handleWorkspaceHighlightAsk} closeOnEscape={false} ariaLabel={topic || "Deal Details"}
       >
         <div
           id="deal-panel-slide-host"
@@ -1149,7 +1135,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
 
           {/* Sub Bar (Tab-specific navigation & actions) */}
           {(() => {
-            if (activeTab === 'activity' || activeTab === 'system') {
+            if (activeTab === 'activity') {
               const activityWorkspaceSubTabs = buildActivityWorkspaceSubTabs({
                 canShowInboxSubTabs,
                 hasPendingAiPlan: Boolean(deal.hasPendingAiPlan),
@@ -1157,10 +1143,19 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                 activeTab,
               });
               const actions: SubBarActionItem[] = [];
+              if (deal.hasPendingAiPlan && canDecideAiPlan) {
+                actions.push({
+                  id: 'mark-handled',
+                  label: 'Mark handled',
+                  icon: Check,
+                  variant: 'success',
+                  onClick: () => void handleMarkAiHandled(),
+                });
+              }
               if (canDecideAiPlan) {
                 actions.push({
                   id: 'ai-agent-plan',
-                  label: isGeneratingAiPlan ? 'Updating AI Overview...' : 'AI Overview',
+                  label: isGeneratingAiPlan ? 'Updating AI Overview...' : 'Refresh AI Overview',
                   icon: GeminiIcon,
                   loading: isGeneratingAiPlan,
                   disabled: isGeneratingAiPlan,
@@ -1189,6 +1184,20 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                   tabs={activityWorkspaceSubTabs}
                   activeTab={activeTab}
                   onTabChange={(tabId) => setActiveTab(tabId as TabType)}
+                  customActionSlot={
+                    <AiOverviewTriggerButton
+                      isLoading={shouldLoadAiOverview && isLoadingAiOverview}
+                      isActive={isAdvisorOpen && activeOverviewScope === 'activity'}
+                      turnCount={activeAdvisorTurns.length}
+                      hasPendingAlert={Boolean(deal.hasPendingAiPlan)}
+                      summaryTooltip={aiOverview?.highlightedPhrase ?? null}
+                      onClick={() =>
+                        isAdvisorOpen
+                          ? setIsAdvisorOpen(false)
+                          : openAiAdvisor({ mode: 'resume' })
+                      }
+                    />
+                  }
                   actions={actions.length > 0 ? actions : undefined}
                   search={{
                     isActive: isSearching,
@@ -1325,8 +1334,10 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                   : undefined
               }
               canDecideAiPlan={canDecideAiPlan}
+              isAdvisorOpen={isAdvisorOpen}
               advisorTurnCount={activeAdvisorTurns.length}
               onOpenAdvisor={openAiAdvisor}
+              onCloseAdvisor={() => setIsAdvisorOpen(false)}
               onRefreshAiOverview={handleRefreshAiOverview}
               onMarkAiHandled={handleMarkAiHandled}
               onOverviewUpdated={(next) => void mutateAiOverview({ success: true, data: next }, false)}
@@ -1339,11 +1350,10 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
             />
           ) : activeTab === 'cardInfo' && canUseAccountTab ? (
             <AccountUnifiedTab
-              companyId={deal.company?.id ?? null}
-              currentDealId={deal.id}
-              scrollToSection={accountScrollTarget}
-              canManageMailboxes={isAdmin || userRole === "MANAGEMENT"}
-              returnTo="/pipeline"
+              companyId={deal.company?.id ?? null} currentDealId={deal.id}
+              scrollToSection={accountScrollTarget} canManageMailboxes={isAdmin || userRole === "MANAGEMENT"}
+              returnTo="/pipeline" activeDocumentId={activeDocumentId}
+              onSelectDocument={selectDocument} onOpenDocumentBuilder={openDocumentBuilder}
             />
           ) : activeTab === 'progress' && progressSubTab === 'progress' ? (
             <DealProgressTab
@@ -1371,23 +1381,11 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                 />
               )}
 
-              {activeTab === 'system' && (
-                <DealSystemLogsTab
-                  localActivityLogs={localActivityLogs}
-                  isLoadingLogs={isLoadingLogs}
-                  rawLocalActivityPages={rawLocalActivityPages}
-                  activitySearchQuery={activitySearchQuery}
-                  session={session}
-                  onDeleteSystemLog={handleDeleteSystemLog}
-                />
-              )}
-
             {activeTab === 'information' && (
               <CustomerTab
-                saveHandleRef={customerTabRef}
-                deal={deal}
-                onClose={onClose}
+                saveHandleRef={customerTabRef} deal={deal} onClose={onClose}
                 canEditDealDates={isOwner || isAdmin || userRole === "MANAGEMENT"}
+                activeDocumentId={activeDocumentId} onPreviewDocument={selectDocument}
               />
             )}
 
@@ -1444,7 +1442,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       </SlideOverPanel>
 
       {/* Slide-in Omnichannel AI Advisor (shared across Activity / Gmail / WhatsApp / LINE) */}
-      {hasOpenedAdvisor && (
+      {hasOpenedAdvisor && !activeDocumentId && (
         <DealAiAdvisorDrawer
           isOpen={isAdvisorOpen} onClose={() => setIsAdvisorOpen(false)}
           dealId={deal.id} dealTopic={topic} scope={activeOverviewScope}
@@ -1457,6 +1455,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           turns={activeAdvisorTurns} setTurnsForScope={setAdvisorTurnsForScope}
           launchRequest={advisorLaunch} onLaunchHandled={() => setAdvisorLaunch(null)}
           onRefreshOverview={handleRefreshAiOverview}
+          onMarkHandled={handleMarkAiHandled}
           onOverviewUpdated={(next) => void mutateAiOverview({ success: true, data: next }, false)}
           onActionExecuted={handleAdvisorActionExecuted}
           toast={(opts) => toast({ title: opts.title, description: opts.description || '', type: opts.type || 'info' })}
@@ -1485,6 +1484,11 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           canConvertToInternal={canConvertToInternal}
           canDelete={canDelete}
           canManageAiMemory={canManageAiMemory}
+          localActivityLogs={localActivityLogs}
+          isLoadingLogs={isLoadingLogs}
+          rawLocalActivityPages={rawLocalActivityPages}
+          session={session}
+          onDeleteSystemLog={handleDeleteSystemLog}
           onNavigateToInformation={() => setActiveTab('information')}
           onDealClosed={(dealId, status) => { setIsActionsDrawerOpen(false); onDealClosed?.(dealId, status); onClose(); }}
           onDealConverted={(newType) => {
@@ -1604,6 +1608,12 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           isSubmitting={isTransferring}
         />
       )}
+      <AccountDocumentCompanionOverlay
+        portalHostId="deal-panel-ai-companion-host" companyId={deal.company?.id ?? null} dealId={deal.id}
+        documentId={activeDocumentId} onCloseDocument={() => setActiveDocumentId(null)}
+        onSelectDocument={selectDocument} builderAction={docBuilderAction}
+        onConsumeBuilderAction={clearDocBuilderAction} toast={toast}
+      />
     </>
   );
 }

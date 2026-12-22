@@ -291,6 +291,7 @@ export interface AiModeSlideContainerProps {
   backAriaLabel?: string;
   canReset: boolean;
   onReset: () => void;
+  headerActions?: React.ReactNode;
   isEmpty: boolean;
   isThinking: boolean;
   scrollTrigger: number;
@@ -318,6 +319,7 @@ export function AiModeSlideContainer({
   backAriaLabel = "Back",
   canReset,
   onReset,
+  headerActions,
   isEmpty,
   isThinking,
   scrollTrigger,
@@ -329,7 +331,7 @@ export function AiModeSlideContainer({
   bottomDock,
 }: AiModeSlideContainerProps) {
   const [internalIsOpen, setInternalIsOpen] = useState(false);
-  const feedEndRef = useRef<HTMLDivElement>(null);
+  const streamRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -348,7 +350,10 @@ export function AiModeSlideContainer({
 
   useEffect(() => {
     if (!isOpen) return;
-    feedEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    if (scrollTrigger === 0 && !isThinking) return;
+    const el = streamRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [isOpen, scrollTrigger, isThinking]);
 
   useEffect(() => {
@@ -368,10 +373,10 @@ export function AiModeSlideContainer({
     typeof document !== "undefined" ? document.getElementById(portalHostId) : null;
 
   const containerPositionClass = splitLayout
-    ? `h-full w-full lg:w-[min(477px,calc(100vw-675px))] lg:shrink-0 bg-[#1F2023] flex flex-col overflow-hidden text-[#E8EAED] max-lg:absolute max-lg:inset-0 max-lg:z-30 max-lg:transition-[transform,opacity] max-lg:duration-[300ms] max-lg:ease-[cubic-bezier(0.22,1,0.36,1)] lg:opacity-100 lg:translate-x-0 ${
+    ? `h-full w-full lg:w-full bg-[#1F2023] flex flex-col overflow-hidden text-[#E8EAED] max-lg:absolute max-lg:inset-0 max-lg:z-30 max-lg:transition-[transform,opacity] max-lg:duration-[300ms] max-lg:ease-[cubic-bezier(0.22,1,0.36,1)] lg:opacity-100 lg:translate-x-0 ${
         internalIsOpen
           ? "max-lg:translate-x-0 max-lg:opacity-100"
-          : "max-lg:translate-x-full max-lg:opacity-0 pointer-events-none"
+          : "max-lg:translate-x-full max-lg:opacity-0 max-lg:pointer-events-none"
       }`
     : `absolute inset-0 z-30 bg-[#1F2023] flex flex-col overflow-hidden text-[#E8EAED] transition-transform duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] ${
         internalIsOpen ? "translate-x-0" : "translate-x-full pointer-events-none"
@@ -410,6 +415,7 @@ export function AiModeSlideContainer({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {headerActions}
           {canReset && (
             <button
               type="button"
@@ -437,6 +443,7 @@ export function AiModeSlideContainer({
 
       {/* Open Borderless Conversation Stream */}
       <div
+        ref={streamRef}
         onScroll={onStreamScroll}
         className="flex-1 min-h-0 overflow-y-auto custom-scrollbar px-5 py-4 flex flex-col gap-5"
       >
@@ -446,9 +453,7 @@ export function AiModeSlideContainer({
               {dockedOverview && (
                 <div
                   data-ai-overview-left-slot="true"
-                  className={`hidden lg:block shrink-0 ${
-                    isOpen ? "crm-ai-bubble-emerge" : ""
-                  }`}
+                  className="hidden lg:block shrink-0"
                 >
                   {dockedOverview}
                 </div>
@@ -476,7 +481,6 @@ export function AiModeSlideContainer({
           );
           return wrapStream ? wrapStream(streamBody) : streamBody;
         })()}
-        <div ref={feedEndRef} />
       </div>
 
       {bottomDock}

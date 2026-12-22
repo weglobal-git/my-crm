@@ -229,28 +229,26 @@ export const TrackingActivityTab = React.memo(function TrackingActivityTab({
     [activities]
   );
 
-  const topOverviewNode =
-    subTab === "activity" && !searchQuery.trim() ? (
-      <TrackingAiOverviewCard
-        entityId={entityId}
-        scope="activity"
-        trackingStage={trackingStage}
-        trackingGoal={trackingGoal}
-        hasUnreadReply={hasUnreadReply}
-        latestActivityId={latestHumanActivity?.id ?? null}
-        activitiesCount={activities.length}
-        advisorTurnCount={advisorTurnCount}
-        onOpenAdvisor={onOpenAdvisor}
-        onSelectSource={onSelectSource}
-        onOverviewLoaded={onOverviewLoaded}
-        onChangeGoal={onChangeGoal}
-      />
-    ) : null;
-
   return (
     <div className="flex flex-col flex-1 min-h-0">
+      {subTab === "activity" && (
+        <TrackingAiOverviewCard
+          headless
+          entityId={entityId}
+          scope="activity"
+          trackingStage={trackingStage}
+          trackingGoal={trackingGoal}
+          hasUnreadReply={hasUnreadReply}
+          latestActivityId={latestHumanActivity?.id ?? null}
+          activitiesCount={activities.length}
+          advisorTurnCount={advisorTurnCount}
+          onOpenAdvisor={onOpenAdvisor}
+          onSelectSource={onSelectSource}
+          onOverviewLoaded={onOverviewLoaded}
+          onChangeGoal={onChangeGoal}
+        />
+      )}
       <ScrollableOverviewViewport
-        topOverview={topOverviewNode}
         scrollClassName="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-4 hide-scrollbar"
         contentClassName="flex flex-col gap-4 min-w-0"
         initialScrollToBottom={false}

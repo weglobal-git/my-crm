@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useSWRConfig } from 'swr';
 import { clearPipelineCardChannelAlert } from '@/lib/pipeline-board-alerts';
-import { CornerDownRight } from 'lucide-react';
+import { Check, CornerDownRight, Loader2 } from 'lucide-react';
 import {
   askDealAiAdvisor,
   executeDealAiAdvisorAction,
@@ -116,6 +116,7 @@ export interface DealAiAdvisorDrawerProps {
   launchRequest: AiAdvisorLaunchRequest | null;
   onLaunchHandled: () => void;
   onRefreshOverview?: () => Promise<void>;
+  onMarkHandled?: () => Promise<void>;
   onOverviewUpdated?: (next: DealAiOverviewDTO) => void;
   onActionExecuted?: (result: {
     actionType: AiAdvisorActionType;
@@ -198,12 +199,14 @@ export function DealAiAdvisorDrawer({
   launchRequest,
   onLaunchHandled,
   onRefreshOverview,
+  onMarkHandled,
   onOverviewUpdated,
   onActionExecuted,
   toast,
 }: DealAiAdvisorDrawerProps) {
   const [question, setQuestion] = useState('');
   const [askingScope, setAskingScope] = useState<AiOverviewScope | null>(null);
+  const [isMarkingHandled, setIsMarkingHandled] = useState(false);
   const isAsking = askingScope === scope;
   const [pendingAnnotations, setPendingAnnotations] = useState<AiHighlightAnnotation[]>([]);
   const highlightLayerRef = useRef<AiHighlightLayerHandle | null>(null);
@@ -354,7 +357,13 @@ export function DealAiAdvisorDrawer({
   };
 
   useEffect(() => {
-    if (!isOpen || !launchRequest) return;
+    if (!isOpen) {
+      if (typeof document !== 'undefined' && document.activeElement === inputRef.current) {
+        inputRef.current?.blur();
+      }
+      return;
+    }
+    if (!launchRequest) return;
     if (launchRequest.id === lastDispatchedLaunchIdRef.current) return;
     lastDispatchedLaunchIdRef.current = launchRequest.id;
 
@@ -376,7 +385,7 @@ export function DealAiAdvisorDrawer({
           req.annotations
         );
       } else {
-        inputRef.current?.focus();
+        inputRef.current?.focus({ preventScroll: true });
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -551,7 +560,6 @@ export function DealAiAdvisorDrawer({
     turnUnknownProducts.push(item);
   }
 
-  void hasPendingAiPlan;
   void isEmptyNewCard;
 
   const isLaunchingPrompt = Boolean(
@@ -592,6 +600,32 @@ export function DealAiAdvisorDrawer({
         setTurns([]);
         handleClearAnnotations();
       }}
+      headerActions={
+        hasPendingAiPlan && canDecide && onMarkHandled ? (
+          <button
+            type="button"
+            disabled={isMarkingHandled}
+            onClick={async () => {
+              if (isMarkingHandled) return;
+              setIsMarkingHandled(true);
+              try {
+                await onMarkHandled();
+              } finally {
+                setIsMarkingHandled(false);
+              }
+            }}
+            title="Mark unread alert as handled without posting an action"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#303134] hover:bg-[#3A3C40] border border-[#4A4D52] text-[11px] font-medium text-[#E8EAED] transition-colors cursor-pointer disabled:opacity-40"
+          >
+            {isMarkingHandled ? (
+              <Loader2 className="w-3 h-3 animate-spin text-[#C7F33C]" />
+            ) : (
+              <Check className="w-3 h-3 text-[#C7F33C]" />
+            )}
+            <span>Mark handled</span>
+          </button>
+        ) : undefined
+      }
       isEmpty={turns.length === 0}
       isThinking={isAsking || isLaunchingPrompt}
       scrollTrigger={turns.length}

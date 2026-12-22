@@ -12,7 +12,7 @@ import { ensureAiAgentSystemUser } from './service';
 import { resolveWhatsAppBoundRouting } from './whatsapp-routing';
 import { notifyPrivatePipelineUpdate } from '@/lib/pipeline-security';
 import { pipelineCardSelect } from '@/lib/pipeline-card-dto';
-import { isCourtesyOnlyMessage } from '@/lib/inbox/account-inbox-core';
+import { encodeWhatsAppMediaRef, isCourtesyOnlyMessage } from '@/lib/inbox/account-inbox-core';
 
 aiGateway.registerAdapter('GOOGLE_GEMINI', new GoogleGeminiAdapter());
 
@@ -26,6 +26,7 @@ export interface ParsedWhatsAppEvent {
   textContent: string | null;
   mediaId: string | null;
   mediaMimeType: string | null;
+  replyToExternalMessageId?: string | null;
   occurredAt: Date;
 }
 
@@ -35,6 +36,7 @@ interface RawMetaMessage {
   to?: string;
   timestamp?: string;
   type?: string;
+  context?: { id?: string; from?: string };
   text?: { body?: string };
   image?: { id?: string; caption?: string; mime_type?: string };
   audio?: { id?: string; mime_type?: string };
@@ -62,7 +64,9 @@ export interface RawChakraNormalizedPayload {
   dataType?: string;
   direction?: string;
   text?: string | { body?: string };
-  body?: { body?: string; caption?: string; filename?: string; mime_type?: string };
+  body?: { id?: string; body?: string; caption?: string; filename?: string; mime_type?: string };
+  context?: { id?: string; message_id?: string };
+  inReplyTo?: string | null;
   image?: { id?: string; caption?: string; mime_type?: string };
   audio?: { id?: string; mime_type?: string };
   document?: { id?: string; filename?: string; caption?: string; mime_type?: string };
@@ -146,6 +150,7 @@ function mapWhatsAppMessage(
     textContent,
     mediaId,
     mediaMimeType,
+    replyToExternalMessageId: (msg.context?.id || '').trim() || null,
     occurredAt,
   };
 }
@@ -235,20 +240,20 @@ export function extractWhatsAppCoexistenceEvents(
           textContent = textBody || null;
         } else if (rawType === 'image') {
           messageType = 'IMAGE';
-          mediaId = p.image?.id || null;
+          mediaId = p.image?.id || p.body?.id || null;
           mediaMimeType = p.image?.mime_type || p.body?.mime_type || 'image/jpeg';
           textContent = (p.image?.caption || p.body?.caption || textBody).trim() || null;
         } else if (rawType === 'audio' || rawType === 'voice') {
           messageType = 'AUDIO';
-          mediaId = p.audio?.id || null;
+          mediaId = p.audio?.id || p.body?.id || null;
           mediaMimeType = p.audio?.mime_type || p.body?.mime_type || 'audio/ogg';
         } else if (rawType === 'document' || rawType === 'file') {
           messageType = 'FILE';
-          mediaId = p.document?.id || null;
+          mediaId = p.document?.id || p.body?.id || null;
           mediaMimeType = p.document?.mime_type || p.body?.mime_type || 'application/pdf';
           const fname = p.document?.filename || p.body?.filename;
           const cap = (p.document?.caption || p.body?.caption || '').trim();
-          const label = fname ? `[ไฟล์: ${fname}]` : '[ส่งเอกสาร]';
+          const label = fname ? `[File: ${fname}]` : '[Document]';
           textContent = cap ? `${label} ${cap}` : label;
         } else {
           textContent = textBody || null;
@@ -267,6 +272,9 @@ export function extractWhatsAppCoexistenceEvents(
           textContent,
           mediaId,
           mediaMimeType,
+          replyToExternalMessageId:
+            (p.context?.id || p.context?.message_id || '').trim() ||
+            (p.inReplyTo?.trim().startsWith('wamid.') ? p.inReplyTo.trim() : null),
           occurredAt: parseWebhookTimestamp(p.timestamp ?? p.createdAt),
         });
       }
@@ -642,7 +650,9 @@ export async function processWhatsAppWebhookEvents(
               : ev.customerDisplayName || ev.customerPhoneE164,
           messageType: ev.messageType,
           textContent: ev.textContent,
+          mediaUrl: encodeWhatsAppMediaRef(ev.mediaId),
           mediaMimeType,
+          replyToExternalMessageId: ev.replyToExternalMessageId ?? null,
           transcriptOrOcr,
           opportunityId,
           batchStatus: hasUsefulContent ? 'PENDING' : 'SKIPPED',

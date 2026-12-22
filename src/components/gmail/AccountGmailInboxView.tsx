@@ -77,6 +77,8 @@ export interface AccountGmailInboxViewProps {
   subBarTabs?: SubBarTab[];
   activeSubBarTab?: string;
   onSubBarTabChange?: (tabId: string) => void;
+  subBarCustomActionSlot?: React.ReactNode;
+  extraSubBarActions?: SubBarActionItem[];
   onActiveEmailContextChange?: (context: ActiveGmailReplyContext | null) => void;
   onRequestCollapseOverview?: () => void;
   topOverview?: React.ReactNode;
@@ -126,6 +128,8 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
   subBarTabs,
   activeSubBarTab,
   onSubBarTabChange,
+  subBarCustomActionSlot,
+  extraSubBarActions,
   onActiveEmailContextChange,
   onRequestCollapseOverview,
   topOverview,
@@ -519,7 +523,7 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
     return { saved: true, note: "Saved to Gmail Drafts" };
   };
 
-  const subBarActions: SubBarActionItem[] = [];
+  const subBarActions: SubBarActionItem[] = [...(extraSubBarActions ?? [])];
   if (history?.hasAnyConnected && companyId) {
     subBarActions.push({
       id: "compose",
@@ -560,6 +564,7 @@ export const AccountGmailInboxView = React.memo(function AccountGmailInboxView({
         tabs={subBarTabs}
         activeTab={activeSubBarTab}
         onTabChange={onSubBarTabChange}
+        customActionSlot={subBarCustomActionSlot}
         search={
           history?.hasAnyConnected && companyId
             ? {

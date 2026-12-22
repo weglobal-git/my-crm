@@ -2,7 +2,6 @@ import "server-only";
 
 import prisma from "@/lib/prisma";
 import {
-  fetchChakraWhatsAppMessagesForPhone,
   getWhatsAppConfig,
   isWhatsAppCloudConfigured,
   normalizeWhatsAppPhoneE164,
@@ -19,8 +18,9 @@ import {
 } from "@/lib/gmail/account-gmail";
 import { notifyPrivatePipelineUpdate } from "@/lib/pipeline-security";
 import {
+  extractChatMediaFilename,
+  extractWhatsAppMediaId,
   isCourtesyOnlyMessage,
-  mapChakraHistoryMessage,
   normalizeWhatsAppInputE164,
   type AccountChatInboxResponse,
   type AccountChatMessageDTO,
@@ -30,124 +30,15 @@ import {
   type AvailableLineGroupOption,
   type ChatInboxChannel,
   type DealChannelSummaryDTO,
-  type RawChakraHistoryMessage,
 } from "./account-inbox-core";
+import {
+  resolveQuotedRepliesForThreads,
+  syncChakraWhatsAppHistoryForThread,
+} from "./whatsapp-history-sync";
 
-const CHAKRA_SYNC_COOLDOWN_MS = 60_000;
-const chakraLastSyncByThread = new Map<string, number>();
+export { syncChakraWhatsAppHistoryForThread };
 
-/**
- * Pulls historical WhatsApp Coexistence messages for a bound thread from ChakraHQ
- * and persists new messages idempotently (`skipDuplicates: true` on `(threadId, externalMessageId)`).
- * Uses `batchStatus: "SKIPPED"` so historical backfill never triggers false red-card AI alerts,
- * while updating `lastMessageAt` / `lastCustomerMessageAt` / `lastStaffMessageAt` accurately.
- */
-export async function syncChakraWhatsAppHistoryForThread(params: {
-  threadId: string;
-  phoneE164: string;
-  displayName?: string | null;
-  opportunityId?: string | null;
-  currentLastMessageAt?: Date | null;
-  currentLastCustomerMessageAt?: Date | null;
-  currentLastStaffMessageAt?: Date | null;
-  limit?: number;
-  forceSync?: boolean;
-}): Promise<{ syncedCount: number; totalFetched: number }> {
-  const waCfg = getWhatsAppConfig();
-  if (!waCfg.chakraApiKey) {
-    return { syncedCount: 0, totalFetched: 0 };
-  }
-
-  const now = Date.now();
-  if (!params.forceSync) {
-    const prev = chakraLastSyncByThread.get(params.threadId) ?? 0;
-    if (now - prev < CHAKRA_SYNC_COOLDOWN_MS) {
-      return { syncedCount: 0, totalFetched: 0 };
-    }
-  }
-  if (chakraLastSyncByThread.size > 500) {
-    chakraLastSyncByThread.clear();
-  }
-  chakraLastSyncByThread.set(params.threadId, now);
-
-  const fetched = await fetchChakraWhatsAppMessagesForPhone(
-    params.phoneE164,
-    params.limit ?? 60
-  );
-  if (!fetched.ok || fetched.messages.length === 0) {
-    return { syncedCount: 0, totalFetched: 0 };
-  }
-
-  const customerLabel = params.displayName?.trim() || params.phoneE164;
-  const dedupedByExternalId = new Map<string, ReturnType<typeof mapChakraHistoryMessage>>();
-  for (const raw of fetched.messages) {
-    const mapped = mapChakraHistoryMessage(raw as RawChakraHistoryMessage, customerLabel);
-    if (!mapped) continue;
-    if (!dedupedByExternalId.has(mapped.externalMessageId)) {
-      dedupedByExternalId.set(mapped.externalMessageId, mapped);
-    }
-  }
-
-  const mappedList = Array.from(dedupedByExternalId.values()).filter(
-    (m): m is NonNullable<typeof m> => m !== null
-  );
-  if (mappedList.length === 0) {
-    return { syncedCount: 0, totalFetched: fetched.messages.length };
-  }
-
-  const inserted = await prisma.externalMessage.createMany({
-    data: mappedList.map((m) => ({
-      threadId: params.threadId,
-      externalMessageId: m.externalMessageId,
-      direction: m.direction,
-      senderType: m.senderType,
-      senderExternalId: params.phoneE164,
-      senderDisplayName: m.senderDisplayName,
-      messageType: m.messageType,
-      textContent: m.textContent,
-      transcriptOrOcr: m.transcriptOrOcr,
-      mediaMimeType: m.mediaMimeType,
-      opportunityId: params.opportunityId ?? null,
-      batchStatus: "SKIPPED",
-      occurredAt: m.occurredAt,
-    })),
-    skipDuplicates: true,
-  });
-
-  let maxMsgMs = params.currentLastMessageAt?.getTime() ?? 0;
-  let maxCustMs = params.currentLastCustomerMessageAt?.getTime() ?? 0;
-  let maxStaffMs = params.currentLastStaffMessageAt?.getTime() ?? 0;
-  let needsThreadUpdate = false;
-
-  for (const m of mappedList) {
-    const ts = m.occurredAt.getTime();
-    if (ts > maxMsgMs) {
-      maxMsgMs = ts;
-      needsThreadUpdate = true;
-    }
-    if (m.senderType === "CUSTOMER" && ts > maxCustMs) {
-      maxCustMs = ts;
-      needsThreadUpdate = true;
-    }
-    if (m.senderType === "STAFF" && ts > maxStaffMs) {
-      maxStaffMs = ts;
-      needsThreadUpdate = true;
-    }
-  }
-
-  if (needsThreadUpdate) {
-    await prisma.channelThread.update({
-      where: { id: params.threadId },
-      data: {
-        ...(maxMsgMs > 0 ? { lastMessageAt: new Date(maxMsgMs) } : {}),
-        ...(maxCustMs > 0 ? { lastCustomerMessageAt: new Date(maxCustMs) } : {}),
-        ...(maxStaffMs > 0 ? { lastStaffMessageAt: new Date(maxStaffMs) } : {}),
-      },
-    });
-  }
-
-  return { syncedCount: inserted.count, totalFetched: fetched.messages.length };
-}
+const fullBackfilledThreadIds = new Set<string>();
 
 function collectAccountPhoneCandidates(params: {
   accountName: string;
@@ -209,11 +100,17 @@ export async function fetchAccountChatInbox(params: {
   dealId?: string | null;
   channel: ChatInboxChannel;
   maxMessagesPerThread?: number;
+  beforeOccurredAt?: string | null;
+  threadId?: string | null;
   forceSync?: boolean;
 }): Promise<AccountChatInboxResponse> {
   const companyId = params.companyId?.trim() || null;
   const dealId = params.dealId?.trim() || null;
   const maxMsgs = Math.max(10, Math.min(params.maxMessagesPerThread ?? 60, 100));
+  const beforeDate = params.beforeOccurredAt ? new Date(params.beforeOccurredAt) : null;
+  const validBeforeDate =
+    beforeDate && !Number.isNaN(beforeDate.getTime()) ? beforeDate : null;
+  const targetThreadId = params.threadId?.trim() || null;
 
   const waCfg = getWhatsAppConfig();
   const lineCfg = getLineConfig();
@@ -244,6 +141,7 @@ export async function fetchAccountChatInbox(params: {
             status: "ACTIVE",
             platform: { in: [...platformFilter] },
             OR: scopeOr,
+            ...(targetThreadId ? { id: targetThreadId } : {}),
           },
           orderBy: [
             { lastMessageAt: { sort: "desc", nulls: "last" } },
@@ -251,10 +149,12 @@ export async function fetchAccountChatInbox(params: {
           ],
           take: 10,
           include: {
+            _count: { select: { messages: true } },
             pinnedOpportunity: { select: { topic: true } },
             messages: {
+              ...(validBeforeDate ? { where: { occurredAt: { lt: validBeforeDate } } } : {}),
               orderBy: { occurredAt: "desc" },
-              take: maxMsgs,
+              take: maxMsgs + 1,
               select: {
                 id: true,
                 threadId: true,
@@ -264,8 +164,10 @@ export async function fetchAccountChatInbox(params: {
                 senderDisplayName: true,
                 messageType: true,
                 textContent: true,
+                mediaUrl: true,
                 transcriptOrOcr: true,
                 mediaMimeType: true,
+                replyToExternalMessageId: true,
                 occurredAt: true,
                 senderUser: { select: { name: true } },
               },
@@ -311,18 +213,29 @@ export async function fetchAccountChatInbox(params: {
   ]);
   let rawThreads = initialRawThreads;
 
-  // Automatic ChakraHQ history backfill for bound WhatsApp threads that have 0 local messages
-  // (or whenever the user clicks Refresh with forceSync=true).
-  if (params.channel === "whatsapp" && waCfg.chakraApiKey && rawThreads.length > 0) {
-    const threadsToSync = rawThreads.filter(
-      (t) =>
-        (params.forceSync || t.messages.length === 0) &&
-        Boolean(t.phoneE164 || t.externalThreadId)
-    );
+  // Automatic 180-day ChakraHQ history backfill for bound WhatsApp threads (runs once when
+  // previously capped <= 60 msgs, missing media/replies, or whenever the user clicks Refresh).
+  if (
+    params.channel === "whatsapp" &&
+    waCfg.chakraApiKey &&
+    rawThreads.length > 0 &&
+    !validBeforeDate
+  ) {
+    const threadsToSync = rawThreads.filter((t) => {
+      if (!t.phoneE164 && !t.externalThreadId) return false;
+      if (params.forceSync || t._count.messages === 0) return true;
+      const needsLegacyUpgrade =
+        !fullBackfilledThreadIds.has(t.id) &&
+        (t._count.messages <= 60 ||
+          t.messages.some(
+            (m) => (m.messageType === "FILE" || m.messageType === "IMAGE") && !m.mediaUrl
+          ));
+      return needsLegacyUpgrade;
+    });
     if (threadsToSync.length > 0) {
       const syncResults = await Promise.all(
-        threadsToSync.map((t) =>
-          syncChakraWhatsAppHistoryForThread({
+        threadsToSync.map(async (t) => {
+          const res = await syncChakraWhatsAppHistoryForThread({
             threadId: t.id,
             phoneE164: t.phoneE164 || t.externalThreadId,
             displayName: t.displayName,
@@ -330,36 +243,60 @@ export async function fetchAccountChatInbox(params: {
             currentLastMessageAt: t.lastMessageAt,
             currentLastCustomerMessageAt: t.lastCustomerMessageAt,
             currentLastStaffMessageAt: t.lastStaffMessageAt,
-            limit: maxMsgs,
+            limit: 1000,
             forceSync: params.forceSync,
-          }).catch(() => ({ syncedCount: 0, totalFetched: 0 }))
-        )
+          }).catch(() => ({ syncedCount: 0, updatedCount: 0, totalFetched: 0 }));
+          if (fullBackfilledThreadIds.size > 500) fullBackfilledThreadIds.clear();
+          fullBackfilledThreadIds.add(t.id);
+          return res;
+        })
       );
-      if (syncResults.some((r) => r.syncedCount > 0)) {
+      if (syncResults.some((r) => r.syncedCount > 0 || r.updatedCount > 0)) {
         rawThreads = await loadRawThreads();
       }
     }
   }
 
-  const threads: AccountChatThreadDTO[] = rawThreads.map((t) => {
-    const orderedMsgs: AccountChatMessageDTO[] = [...t.messages]
+  const trimmedRawThreads = rawThreads.map((t) => ({
+    ...t,
+    hasMoreOlder: t.messages.length > maxMsgs,
+    pageMessages: t.messages.slice(0, maxMsgs),
+  }));
+
+  const quotedByKey = await resolveQuotedRepliesForThreads({
+    threads: trimmedRawThreads.map((t) => ({
+      id: t.id,
+      displayName: t.displayName,
+      phoneE164: t.phoneE164,
+      messages: t.pageMessages,
+    })),
+  });
+
+  const threads: AccountChatThreadDTO[] = trimmedRawThreads.map((t) => {
+    const orderedMsgs: AccountChatMessageDTO[] = [...t.pageMessages]
       .reverse()
-      .map((m) => ({
-        id: m.id,
-        threadId: m.threadId,
-        externalMessageId: m.externalMessageId,
-        direction: m.direction as AccountChatMessageDTO["direction"],
-        senderType: m.senderType as AccountChatMessageDTO["senderType"],
-        senderDisplayName:
-          m.senderUser?.name ||
-          m.senderDisplayName ||
-          (m.senderType === "STAFF" ? "Export Team" : t.displayName || t.phoneE164 || "Customer"),
-        messageType: m.messageType as AccountChatMessageDTO["messageType"],
-        textContent: m.textContent,
-        transcriptOrOcr: m.transcriptOrOcr,
-        mediaMimeType: m.mediaMimeType,
-        occurredAt: m.occurredAt.toISOString(),
-      }));
+      .map((m) => {
+        const refId = m.replyToExternalMessageId?.trim() || null;
+        return {
+          id: m.id,
+          threadId: m.threadId,
+          externalMessageId: m.externalMessageId,
+          direction: m.direction as AccountChatMessageDTO["direction"],
+          senderType: m.senderType as AccountChatMessageDTO["senderType"],
+          senderDisplayName:
+            m.senderUser?.name ||
+            m.senderDisplayName ||
+            (m.senderType === "STAFF" ? "Export Team" : t.displayName || t.phoneE164 || "Customer"),
+          messageType: m.messageType as AccountChatMessageDTO["messageType"],
+          textContent: m.textContent,
+          transcriptOrOcr: m.transcriptOrOcr,
+          mediaMimeType: m.mediaMimeType,
+          hasMedia: Boolean(extractWhatsAppMediaId(m.mediaUrl)),
+          mediaFilename: extractChatMediaFilename(m.textContent, m.mediaMimeType, m.messageType),
+          replyTo: refId ? quotedByKey.get(`${t.id}:${refId}`) ?? null : null,
+          occurredAt: m.occurredAt.toISOString(),
+        };
+      });
 
     return {
       id: t.id,
@@ -375,6 +312,8 @@ export async function fetchAccountChatInbox(params: {
         ? t.lastCustomerMessageAt.toISOString()
         : null,
       lastStaffMessageAt: t.lastStaffMessageAt ? t.lastStaffMessageAt.toISOString() : null,
+      hasMoreOlder: t.hasMoreOlder,
+      totalMessagesCount: t._count.messages,
       messages: orderedMsgs,
     };
   });
@@ -434,6 +373,7 @@ export async function sendAccountChatReply(params: {
   companyId?: string | null;
   dealId?: string | null;
   text: string;
+  replyToExternalMessageId?: string | null;
   actorUserId: string;
   actorName: string;
 }): Promise<{
@@ -475,7 +415,9 @@ export async function sendAccountChatReply(params: {
 
   if (thread.platform === "WHATSAPP_COEX") {
     const targetPhone = thread.phoneE164 || thread.externalThreadId;
-    const sendRes = await sendWhatsAppTextMessage(targetPhone, cleanText);
+    const sendRes = await sendWhatsAppTextMessage(targetPhone, cleanText, {
+      replyToMessageId: params.replyToExternalMessageId || null,
+    });
     if (!sendRes.ok) {
       return { ok: false, error: sendRes.error || "WhatsApp send failed." };
     }
@@ -519,6 +461,7 @@ export async function sendAccountChatReply(params: {
         senderDisplayName: params.actorName,
         messageType: "TEXT",
         textContent: cleanText,
+        replyToExternalMessageId: params.replyToExternalMessageId?.trim() || null,
         opportunityId: targetDealId,
         batchStatus: "PROCESSED",
         occurredAt: now,
@@ -698,7 +641,7 @@ export async function connectAccountWhatsAppThread(params: {
       phoneE164: normalizedPhone,
       displayName: label,
       opportunityId: dealId,
-      limit: 60,
+      limit: 1000,
       forceSync: true,
     }).catch(() => {});
   }
@@ -874,9 +817,9 @@ export async function fetchDealChannelSummary(params: {
   let gmailTimeoutId: ReturnType<typeof setTimeout> | null = null;
   const gmailSummaryPromise = companyId
     ? Promise.race([
-        fetchAccountGmailHistory({ companyId, maxPerMailbox: 8 }).catch(() => null),
+        fetchAccountGmailHistory({ companyId, maxPerMailbox: 5 }).catch(() => null),
         new Promise<null>((resolve) => {
-          gmailTimeoutId = setTimeout(() => resolve(null), 1600);
+          gmailTimeoutId = setTimeout(() => resolve(null), 2800);
         }),
       ]).finally(() => {
         if (gmailTimeoutId) clearTimeout(gmailTimeoutId);

@@ -180,16 +180,16 @@ export function QuotationSidebarControls({
         </div>
       ) : null}
 
-      {/* Standalone AI Quick Quote Action */}
+      {/* Inline Paste Order Helper inside Quotation Builder */}
       {onOpenAiQuickQuote && (
         <button
           type="button"
           onClick={onOpenAiQuickQuote}
-          className="w-full py-2 px-3 rounded-xl bg-[#242D16] hover:bg-[#2E3A1C] border border-[#688523] text-[#C7F33C] text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-          title="Paste shorthand order text from chat to auto-fill quotation rows with self-learning AI"
+          className="w-full py-1.5 px-3 rounded-xl bg-[#242D16]/75 hover:bg-[#2E3A1C] border border-[#688523]/70 text-[#C7F33C] text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          title="Paste long shorthand order text from chat to auto-fill quotation rows"
         >
           <Sparkles className="w-3.5 h-3.5 shrink-0" />
-          <span>AI Quick Quote (Paste Text)</span>
+          <span>Paste Order</span>
         </button>
       )}
 

@@ -130,7 +130,8 @@ function getWhatsAppApiEndpointAndAuth(pathSuffix: string): {
  */
 export async function sendWhatsAppTextMessage(
   toPhoneE164: string,
-  text: string
+  text: string,
+  options?: { replyToMessageId?: string | null }
 ): Promise<{ ok: boolean; messageId?: string; error?: string }> {
   const cfg = getWhatsAppConfig();
   const target = cfg.phoneNumberId
@@ -153,6 +154,12 @@ export async function sendWhatsAppTextMessage(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10_000);
 
+  const replyToWamid = (options?.replyToMessageId || '').trim();
+  const hasValidReplyContext =
+    Boolean(replyToWamid) &&
+    !replyToWamid.startsWith('crm-') &&
+    !replyToWamid.startsWith('optimistic-');
+
   try {
     const res = await fetch(target.url, {
       method: 'POST',
@@ -164,6 +171,7 @@ export async function sendWhatsAppTextMessage(
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
         to: recipientDigits,
+        ...(hasValidReplyContext ? { context: { message_id: replyToWamid } } : {}),
         type: 'text',
         text: {
           preview_url: false,
@@ -229,15 +237,30 @@ export async function sendWhatsAppTextMessage(
 }
 
 /**
- * Downloads inbound WhatsApp media (image / audio / document) via Graph API in 2 steps:
- * 1) GET /{mediaId} to resolve temporary download URL + mime_type
- * 2) GET download URL with Bearer token (capped at maxBytes, default 8MB)
+ * Downloads WhatsApp media (image / audio / document) in 2 steps:
+ * 1) Resolve media metadata URL via ChakraHQ (`GET /v1/whatsapp/v22.0/media/{mediaId}`)
+ *    or Meta Graph API (`GET /{apiVersion}/{mediaId}`).
+ * 2) Download binary stream with Bearer auth (capped at maxBytes, default 8MB).
  */
 export async function downloadWhatsAppMedia(
   mediaId: string,
   maxBytes: number = 8 * 1024 * 1024
 ): Promise<{ ok: boolean; buffer?: Buffer; mimeType?: string; error?: string }> {
-  const target = mediaId ? getWhatsAppApiEndpointAndAuth(encodeURIComponent(mediaId)) : null;
+  const cfg = getWhatsAppConfig();
+  const cleanMediaId = (mediaId || '').trim();
+  const target = !cleanMediaId
+    ? null
+    : cfg.useChakraPassThrough
+      ? {
+          url: `https://api.chakrahq.com/v1/whatsapp/v22.0/media/${encodeURIComponent(cleanMediaId)}`,
+          bearerToken: cfg.chakraApiKey,
+        }
+      : cfg.accessToken
+        ? {
+            url: `https://graph.facebook.com/${encodeURIComponent(cfg.apiVersion)}/${encodeURIComponent(cleanMediaId)}`,
+            bearerToken: cfg.accessToken,
+          }
+        : null;
   if (!target) {
     return { ok: false, error: 'WhatsApp token or mediaId missing' };
   }
@@ -309,7 +332,7 @@ export interface ChakraHistoryApiResponse {
  */
 export async function fetchChakraWhatsAppMessagesForPhone(
   phoneE164: string,
-  limit: number = 60
+  limit: number = 500
 ): Promise<ChakraHistoryApiResponse> {
   const cfg = getWhatsAppConfig();
   if (!cfg.chakraApiKey) {
@@ -321,9 +344,9 @@ export async function fetchChakraWhatsAppMessagesForPhone(
     return { ok: false, messages: [], error: 'Invalid customer phone number' };
   }
 
-  const safeLimit = Math.max(10, Math.min(limit, 100));
+  const safeLimit = Math.max(10, Math.min(limit, 1000));
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5_500);
+  const timeout = setTimeout(() => controller.abort(), 9_000);
 
   try {
     const res = await fetch(`${CHAKRA_API_BASE}/list-chat-messages-for-phone-number`, {

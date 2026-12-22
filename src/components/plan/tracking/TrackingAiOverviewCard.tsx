@@ -29,6 +29,8 @@ export interface TrackingAiOverviewCardProps {
   isAwaitingCustomerReply?: boolean;
   advisorTurnCount?: number;
   collapseSignal?: number;
+  /** When true, fetches & syncs the scoped AI Overview silently with zero visual bar (launched via sub-bar trigger). */
+  headless?: boolean;
   onChangeGoal?: (nextGoal: TrackingGoal) => Promise<void>;
   onOpenAdvisor?: (req: TrackingAdvisorLaunchPayload) => void;
   onSelectSource?: (source: AiOverviewShellSourceKind) => void;
@@ -58,6 +60,7 @@ export const TrackingAiOverviewCard = React.memo(function TrackingAiOverviewCard
   isAwaitingCustomerReply = false,
   advisorTurnCount = 0,
   collapseSignal = 0,
+  headless = false,
   onChangeGoal,
   onOpenAdvisor,
   onSelectSource,
@@ -136,6 +139,10 @@ export const TrackingAiOverviewCard = React.memo(function TrackingAiOverviewCard
 
   const scopeBadge = scope === "gmail" ? "Gmail" : null;
   void isAwaitingCustomerReply;
+
+  if (headless) {
+    return null;
+  }
 
   return (
     <AiOverviewShell

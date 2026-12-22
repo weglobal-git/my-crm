@@ -1,11 +1,11 @@
 "use client";
 
 import React, { useCallback, useRef, useState } from "react";
+import { Check } from "lucide-react";
 import type { OpportunityWithRelations } from "./KanbanCard";
-import type { SubBarTab } from "./EditDealSubBar";
+import type { SubBarActionItem, SubBarTab } from "./EditDealSubBar";
 import type { AiAdvisorLaunchRequest } from "./DealAiAdvisorDrawer";
-import { DealAiOverviewCard } from "./DealAiOverviewCard";
-import { AiOverviewEmptyCtaBar } from "@/components/ui/AiOverviewShell";
+import { AiOverviewTriggerButton } from "@/components/ui/AiOverviewTriggerButton";
 import {
   AccountGmailInboxView,
   type ActiveGmailReplyContext,
@@ -84,7 +84,6 @@ export function buildActivityWorkspaceSubTabs(params: {
           },
         ]
       : []),
-    { id: "system", label: "System" },
   ];
 }
 
@@ -101,8 +100,10 @@ export interface DealInboxTabProps {
   channelSummary?: DealChannelSummaryDTO | null;
   onOpenChannelSettings?: () => void;
   canDecideAiPlan?: boolean;
+  isAdvisorOpen?: boolean;
   advisorTurnCount?: number;
   onOpenAdvisor?: (req: Omit<AiAdvisorLaunchRequest, "id">) => void;
+  onCloseAdvisor?: () => void;
   onRefreshAiOverview?: () => Promise<void>;
   onMarkAiHandled?: () => Promise<void>;
   onOverviewUpdated?: (next: DealAiOverviewDTO) => void;
@@ -127,8 +128,10 @@ export const DealInboxTab = React.memo(function DealInboxTab({
   channelSummary = null,
   onOpenChannelSettings,
   canDecideAiPlan = false,
+  isAdvisorOpen = false,
   advisorTurnCount = 0,
   onOpenAdvisor,
+  onCloseAdvisor,
   onRefreshAiOverview,
   onMarkAiHandled,
   onOverviewUpdated,
@@ -139,7 +142,7 @@ export const DealInboxTab = React.memo(function DealInboxTab({
   const accountName =
     deal.company?.displayName || deal.company?.name || deal.topic;
   const activeGmailCtxRef = useRef<ActiveGmailReplyContext | null>(null);
-  const [gmailCollapseSignal, setGmailCollapseSignal] = useState(0);
+  const [isMarkingHandled, setIsMarkingHandled] = useState(false);
   const handleActiveGmailContextChange = useCallback(
     (ctx: ActiveGmailReplyContext | null) => {
       activeGmailCtxRef.current = ctx;
@@ -147,68 +150,57 @@ export const DealInboxTab = React.memo(function DealInboxTab({
     []
   );
   const handleCollapseGmailOverview = useCallback(() => {
-    setGmailCollapseSignal((n) => n + 1);
+    // AI Overview now opens via sub-bar trigger button; no Row-2 banner to collapse
   }, []);
 
-  const channelState =
-    channel === "gmail"
-      ? channelSummary?.gmail
-      : channel === "whatsapp"
-      ? channelSummary?.whatsapp
-      : channelSummary?.line;
-  const isChannelReadyForAi = Boolean(channelState?.connected && channelState?.hasMessages);
-  const channelTitle =
-    channel === "gmail" ? "Gmail" : channel === "whatsapp" ? "WhatsApp" : "LINE";
+  void channelSummary;
+  void onOpenChannelSettings;
+  void onRefreshAiOverview;
+  void onOverviewUpdated;
+  void onSelectSource;
 
-  const channelSetupCta = (() => {
-    if (!channelState) return null;
-    const notConnected = !channelState.connected;
-    const btnLabel = notConnected ? `Connect ${channelTitle}` : "Manage Channels";
-    return (
-      <AiOverviewEmptyCtaBar
-        scopeBadge={channelTitle}
-        ctaLabel={onOpenChannelSettings ? btnLabel : undefined}
-        onCtaClick={onOpenChannelSettings}
-        onOpenAiMode={onOpenAdvisor ? () => onOpenAdvisor({ mode: "resume" }) : undefined}
-      />
-    );
-  })();
+  const activeScopedOverview =
+    aiOverview && (!aiOverview.scope || aiOverview.scope === channel) ? aiOverview : null;
 
-  const scopedOverviewNode =
-    !isChannelReadyForAi && channelSummary
-      ? channelSetupCta
-      : (aiOverview || isLoadingAiOverview) && onRefreshAiOverview && onOverviewUpdated ? (
-          <DealAiOverviewCard
-            dealId={deal.id}
-            companyId={companyId}
-            companyName={accountName}
-            scope={channel}
-            overview={aiOverview}
-            isLoading={isLoadingAiOverview}
-            canDecide={canDecideAiPlan}
-            hasPendingAiPlan={Boolean(deal.hasPendingAiPlan)}
-            advisorTurnCount={advisorTurnCount}
-            collapseSignal={channel === "gmail" ? gmailCollapseSignal : 0}
-            onOpenAdvisor={(req) =>
-              onOpenAdvisor?.({
-                ...req,
-                ...(channel === "gmail" && activeGmailCtxRef.current
-                  ? { emailContext: activeGmailCtxRef.current }
-                  : {}),
-              })
-            }
-            onMarkHandled={onMarkAiHandled}
-            onRefreshOverview={onRefreshAiOverview}
-            onOverviewUpdated={onOverviewUpdated}
-            onSelectSource={onSelectSource}
-            toast={toast}
-          />
-        ) : onOpenAdvisor ? (
-          <AiOverviewEmptyCtaBar
-            scopeBadge={channelTitle}
-            onOpenAiMode={() => onOpenAdvisor({ mode: "resume" })}
-          />
-        ) : null;
+  const subBarAiTrigger = onOpenAdvisor ? (
+    <AiOverviewTriggerButton
+      isLoading={isLoadingAiOverview}
+      isActive={isAdvisorOpen}
+      turnCount={advisorTurnCount}
+      hasPendingAlert={Boolean(deal.hasPendingAiPlan)}
+      summaryTooltip={activeScopedOverview?.highlightedPhrase ?? null}
+      onClick={() => {
+        if (isAdvisorOpen && onCloseAdvisor) {
+          onCloseAdvisor();
+          return;
+        }
+        onOpenAdvisor({
+          mode: "resume",
+          ...(channel === "gmail" && activeGmailCtxRef.current
+            ? { emailContext: activeGmailCtxRef.current }
+            : {}),
+        });
+      }}
+    />
+  ) : undefined;
+
+  const extraSubBarActions: SubBarActionItem[] =
+    deal.hasPendingAiPlan && canDecideAiPlan && onMarkAiHandled
+      ? [
+          {
+            id: "mark-handled",
+            label: isMarkingHandled ? "Marking handled..." : "Mark handled",
+            icon: Check,
+            variant: "success",
+            loading: isMarkingHandled,
+            onClick: () => {
+              if (isMarkingHandled) return;
+              setIsMarkingHandled(true);
+              void onMarkAiHandled().finally(() => setIsMarkingHandled(false));
+            },
+          },
+        ]
+      : [];
 
   if (channel === "gmail") {
     return (
@@ -222,9 +214,10 @@ export const DealInboxTab = React.memo(function DealInboxTab({
         subBarTabs={subBarTabs}
         activeSubBarTab={activeSubBarTab}
         onSubBarTabChange={onSubBarTabChange}
+        subBarCustomActionSlot={subBarAiTrigger}
+        extraSubBarActions={extraSubBarActions}
         onActiveEmailContextChange={handleActiveGmailContextChange}
         onRequestCollapseOverview={handleCollapseGmailOverview}
-        topOverview={scopedOverviewNode}
         dockPortalId="deal-panel-activity-dock"
         toast={toast}
       />
@@ -242,7 +235,8 @@ export const DealInboxTab = React.memo(function DealInboxTab({
       subBarTabs={subBarTabs}
       activeSubBarTab={activeSubBarTab}
       onSubBarTabChange={onSubBarTabChange}
-      topOverview={scopedOverviewNode}
+      subBarCustomActionSlot={subBarAiTrigger}
+      extraSubBarActions={extraSubBarActions}
       hideConnectAction={true}
       dockPortalId="deal-panel-activity-dock"
       toast={toast}

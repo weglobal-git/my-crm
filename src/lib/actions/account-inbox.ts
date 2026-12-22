@@ -84,6 +84,7 @@ export async function sendAccountChatReplyAction(input: {
   companyId?: string | null;
   dealId?: string | null;
   text: string;
+  replyToExternalMessageId?: string | null;
 }): Promise<AccountInboxActionResult<AccountChatMessageDTO>> {
   try {
     const ctx = await requireInboxWorkspaceActor();
@@ -98,6 +99,7 @@ export async function sendAccountChatReplyAction(input: {
       companyId: input.companyId || null,
       dealId: input.dealId || null,
       text: input.text,
+      replyToExternalMessageId: input.replyToExternalMessageId || null,
       actorUserId: ctx.userId,
       actorName: ctx.name || "Export Team",
     });

@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic";
 import useSWR, { useSWRConfig } from "swr";
 import { CompanyAddress, ContactType } from "@prisma/client";
-import { ExternalLink, Loader2, Plus, Save } from "lucide-react";
+import { Loader2, Plus, Save } from "lucide-react";
 import {
   createContactSafe,
   deleteCompanyAddressSafe,
@@ -53,7 +53,10 @@ import {
 } from "./AccountChannelsSection";
 import { extractCorporateDomainFromEmail } from "@/lib/plan/core/tracking-types";
 import { normalizeWhatsAppInputE164 } from "@/lib/inbox/account-inbox-core";
-import { AccountDealsSection } from "./AccountDealsSection";
+import {
+  AccountDocumentsSection,
+  type AccountDocumentBuilderAction,
+} from "./AccountDocumentsSection";
 
 const SaleTargetTab = dynamic(
   () => import("./SaleTargetTab").then((m) => m.SaleTargetTab),
@@ -64,7 +67,7 @@ const AccountLogsSection = dynamic(
   { ssr: false }
 );
 
-export type AccountSubTab = "profile" | "deals" | "target" | "log";
+export type AccountSubTab = "profile" | "documents" | "target" | "log";
 export type AccountProfileSectionAnchor = "people" | "channels";
 
 export interface AccountUnifiedTabProps {
@@ -77,6 +80,9 @@ export interface AccountUnifiedTabProps {
   selectedContactId?: string | null;
   canManageMailboxes?: boolean;
   returnTo?: string;
+  activeDocumentId?: string | null;
+  onSelectDocument?: (docId: string | null) => void;
+  onOpenDocumentBuilder?: (req: AccountDocumentBuilderAction) => void;
   onAccountUpdated?: (
     updatedCompany?: Partial<CompanyMasterItem> & { revision?: string },
     mutationId?: string
@@ -142,6 +148,9 @@ export const AccountUnifiedTab = React.memo(function AccountUnifiedTab({
   selectedContactId = null,
   canManageMailboxes = false,
   returnTo,
+  activeDocumentId = null,
+  onSelectDocument,
+  onOpenDocumentBuilder,
   onAccountUpdated,
 }: AccountUnifiedTabProps) {
   const { toast, confirm } = useDialog();
@@ -879,8 +888,6 @@ export const AccountUnifiedTab = React.memo(function AccountUnifiedTab({
     }
   };
 
-  const dealsCount = overview?.deals.length ?? 0;
-
   const { matchedAccountEmails, matchedAccountDomains, savedAccountPhones } = useMemo(() => {
     if (!overview) {
       return {
@@ -950,34 +957,17 @@ export const AccountUnifiedTab = React.memo(function AccountUnifiedTab({
   const subTabs: SubBarTab[] = useMemo(() => {
     const items: SubBarTab[] = [
       { id: "profile", label: "Profile" },
-      {
-        id: "deals",
-        label: dealsCount > 0 ? `Deals (${dealsCount})` : "Deals",
-      },
+      { id: "documents", label: "Documents" },
     ];
     if (canSeeSaleTarget) {
       items.push({ id: "target", label: "Target" });
     }
     items.push({ id: "log", label: "Log" });
     return items;
-  }, [dealsCount, canSeeSaleTarget]);
+  }, [canSeeSaleTarget]);
 
   const subBarActions: SubBarActionItem[] | undefined = useMemo(() => {
     if (!overview) return undefined;
-    if (subTab === "deals" && !currentDealId && overview.company.name) {
-      return [
-        {
-          id: "view-pipeline",
-          label: "Pipeline",
-          icon: ExternalLink,
-          onClick: () =>
-            window.open(
-              `/pipeline?search=${encodeURIComponent(overview.company.name)}`,
-              "_blank"
-            ),
-        },
-      ];
-    }
     if (subTab === "target") {
       return [
         {
@@ -989,7 +979,7 @@ export const AccountUnifiedTab = React.memo(function AccountUnifiedTab({
       ];
     }
     return undefined;
-  }, [overview, subTab, currentDealId]);
+  }, [overview, subTab]);
 
   if (!companyId) {
     return (
@@ -1179,12 +1169,12 @@ export const AccountUnifiedTab = React.memo(function AccountUnifiedTab({
               />
             )}
 
-            {subTab === "deals" && (
-              <AccountDealsSection
-                deals={overview.deals}
-                maskedOpportunityCount={overview.maskedOpportunityCount}
-                currentDealId={currentDealId}
-                metrics={overview.metrics}
+            {subTab === "documents" && (
+              <AccountDocumentsSection
+                companyId={companyId}
+                activeDocumentId={activeDocumentId}
+                onSelectDocument={(docId) => onSelectDocument?.(docId)}
+                onOpenBuilder={(req) => onOpenDocumentBuilder?.(req)}
               />
             )}
 

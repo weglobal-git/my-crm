@@ -449,14 +449,20 @@ export function extractGmailInboundAttachments(
   const seen = new Set<string>();
   const walk = (part?: GmailRawMimePartLike | null) => {
     if (!part) return;
-    const fileName = (part.filename || "").trim();
+    const rawFileName = (part.filename || "").trim();
+    const mimeType = (part.mimeType || "application/octet-stream").trim();
     const attachmentId = (part.body?.attachmentId || "").trim();
+    const fallbackImageName =
+      !rawFileName && mimeType.toLowerCase().startsWith("image/")
+        ? `image.${mimeType.split("/")[1]?.split(";")[0]?.replace(/[^a-z0-9]/gi, "") || "png"}`
+        : "";
+    const fileName = rawFileName || fallbackImageName;
     if (fileName && attachmentId && !seen.has(attachmentId)) {
       seen.add(attachmentId);
       items.push({
         attachmentId,
         fileName,
-        mimeType: (part.mimeType || "application/octet-stream").trim(),
+        mimeType,
         sizeBytes: typeof part.body?.size === "number" ? part.body.size : undefined,
       });
     }

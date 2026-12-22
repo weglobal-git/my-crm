@@ -861,6 +861,7 @@ describe("Formal Quotation / Invoice / Packing List DTO & Calculation Engine", (
       "../../components/quotation/QuotationHistorySidebar.tsx",
       "../../components/quotation/QuotationHistoryActionBar.tsx",
       "../../components/quotation/QuotationQuickToolsPill.tsx",
+      "../../components/quotation/ProductAliasMemoryPanel.tsx",
       "../../components/product/ProductAiQuickQuoteDrawer.tsx",
     ];
     for (const rel of files) {
@@ -993,7 +994,7 @@ describe("Formal Quotation / Invoice / Packing List DTO & Calculation Engine", (
     assert.doesNotMatch(sidebarSrc, /Trade &amp; Bank Details/);
     assert.doesNotMatch(sidebarSrc, /\+ FG Product/);
     assert.doesNotMatch(sidebarSrc, /\+ Free-Key/);
-    assert.match(sidebarSrc, /AI Quick Quote \(Paste Text\)/);
+    assert.match(sidebarSrc, /Paste Order/);
 
     const actionsSrc = readFileSync(
       new URL("../actions/quotation.ts", import.meta.url),

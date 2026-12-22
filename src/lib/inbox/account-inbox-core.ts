@@ -7,6 +7,13 @@ export type InboxChannelTab = "gmail" | "whatsapp" | "line";
 export type ChatInboxChannel = "whatsapp" | "line";
 export type AccountChatPlatform = "WHATSAPP_COEX" | "LINE_GROUP" | "LINE_1TO1_STAFF";
 
+export interface AccountChatQuotedReplyDTO {
+  externalMessageId: string;
+  senderDisplayName: string;
+  messageType: "TEXT" | "IMAGE" | "AUDIO" | "FILE" | "STICKER" | "OTHER";
+  textContent: string | null;
+}
+
 export interface AccountChatMessageDTO {
   id: string;
   threadId: string;
@@ -18,6 +25,9 @@ export interface AccountChatMessageDTO {
   textContent: string | null;
   transcriptOrOcr: string | null;
   mediaMimeType: string | null;
+  hasMedia?: boolean;
+  mediaFilename?: string | null;
+  replyTo?: AccountChatQuotedReplyDTO | null;
   occurredAt: string;
   isOptimistic?: boolean;
 }
@@ -34,6 +44,8 @@ export interface AccountChatThreadDTO {
   lastMessageAt: string | null;
   lastCustomerMessageAt: string | null;
   lastStaffMessageAt: string | null;
+  hasMoreOlder?: boolean;
+  totalMessagesCount?: number;
   messages: AccountChatMessageDTO[];
 }
 
@@ -356,6 +368,37 @@ export function reconcileSentChatMessage(
   };
 }
 
+export const WA_MEDIA_REF_PREFIX = "wa-media:";
+
+export function encodeWhatsAppMediaRef(mediaId: string | null | undefined): string | null {
+  const clean = (mediaId || "").trim();
+  return clean ? `${WA_MEDIA_REF_PREFIX}${clean}` : null;
+}
+
+export function extractWhatsAppMediaId(mediaUrl: string | null | undefined): string | null {
+  const clean = (mediaUrl || "").trim();
+  if (!clean.startsWith(WA_MEDIA_REF_PREFIX)) return null;
+  const id = clean.slice(WA_MEDIA_REF_PREFIX.length).trim();
+  return id || null;
+}
+
+export function extractChatMediaFilename(
+  textContent: string | null | undefined,
+  mediaMimeType: string | null | undefined,
+  messageType?: string | null
+): string | null {
+  const match = (textContent || "").match(/^\[(?:File|ไฟล์):\s*([^\]]+)\]/i);
+  if (match?.[1]?.trim()) return match[1].trim();
+  const mime = (mediaMimeType || "").toLowerCase();
+  if (mime.includes("pdf")) return "document.pdf";
+  if (mime.includes("png")) return "image.png";
+  if (mime.includes("jpeg") || mime.includes("jpg")) return "image.jpg";
+  if (mime.includes("webp")) return "image.webp";
+  if (mime.includes("ogg") || mime.includes("mpeg") || mime.includes("audio")) return "voice-note.ogg";
+  if (messageType === "FILE") return "attachment";
+  return null;
+}
+
 export interface RawChakraHistoryMessage {
   id?: string | null;
   externalId?: string | null;
@@ -363,7 +406,18 @@ export interface RawChakraHistoryMessage {
   dataType?: string | null;
   text?: string | null;
   transcript?: string | null;
+  inReplyTo?: string | null;
+  context?: {
+    id?: string | null;
+    message_id?: string | null;
+  } | null;
+  attachments?: Array<{
+    externalId?: string | null;
+    filename?: string | null;
+    filetype?: string | null;
+  }> | null;
   body?: {
+    id?: string | null;
     body?: string | null;
     caption?: string | null;
     filename?: string | null;
@@ -382,7 +436,9 @@ export interface MappedChakraHistoryMessage {
   messageType: "TEXT" | "IMAGE" | "AUDIO" | "FILE" | "OTHER";
   textContent: string | null;
   transcriptOrOcr: string | null;
+  mediaUrl: string | null;
   mediaMimeType: string | null;
+  replyToExternalMessageId: string | null;
   occurredAt: Date;
 }
 
@@ -412,7 +468,8 @@ function parseChakraTimestampMs(
  */
 export function mapChakraHistoryMessage(
   msg: RawChakraHistoryMessage,
-  customerDisplayName: string
+  customerDisplayName: string,
+  chakraIdToExternalId?: ReadonlyMap<string, string>
 ): MappedChakraHistoryMessage | null {
   const rawType = (msg.dataType || "text").toLowerCase().trim();
   if (rawType === "error" || rawType === "reaction" || rawType === "unsupported") {
@@ -431,8 +488,25 @@ export function mapChakraHistoryMessage(
   const bodyText = (msg.body?.body || "").trim();
   const fallbackText = (msg.text || "").trim();
   const caption = (msg.body?.caption || "").trim();
-  const filename = (msg.body?.filename || "").trim();
+  const attach0 = Array.isArray(msg.attachments) ? msg.attachments[0] : null;
+  const filename =
+    (msg.body?.filename || "").trim() ||
+    (attach0?.filename
+      ? attach0.filetype && !attach0.filename.toLowerCase().endsWith(`.${attach0.filetype.toLowerCase()}`)
+        ? `${attach0.filename}.${attach0.filetype}`
+        : attach0.filename
+      : "");
   const mediaMimeType = (msg.body?.mime_type || msg.body?.mimeType || "").trim() || null;
+  const rawMediaId = (msg.body?.id || attach0?.externalId || "").trim() || null;
+  const mediaUrl = encodeWhatsAppMediaRef(rawMediaId);
+
+  const rawInReplyTo = (msg.inReplyTo || "").trim();
+  const resolvedInReplyTo = rawInReplyTo
+    ? chakraIdToExternalId?.get(rawInReplyTo) ??
+      (rawInReplyTo.startsWith("wamid.") ? rawInReplyTo : `chakra:${rawInReplyTo}`)
+    : null;
+  const replyToExternalMessageId =
+    (msg.context?.id || msg.context?.message_id || "").trim() || resolvedInReplyTo || null;
 
   let messageType: MappedChakraHistoryMessage["messageType"] = "OTHER";
   let textContent: string | null = null;
@@ -475,7 +549,9 @@ export function mapChakraHistoryMessage(
     messageType,
     textContent,
     transcriptOrOcr,
+    mediaUrl,
     mediaMimeType,
+    replyToExternalMessageId,
     occurredAt: parseChakraTimestampMs(msg.timestamp, msg.createdAt),
   };
 }

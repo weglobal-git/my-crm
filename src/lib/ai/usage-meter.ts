@@ -56,8 +56,11 @@ export function recordGeminiUsage(params: {
   feature: AiUsageFeatureKey;
   model: string;
   usageMetadata?: GeminiUsageMetadataLike | null;
+  hasAudioInput?: boolean;
 }): Promise<void> {
-  const usage = extractGeminiTokenUsage(params.usageMetadata);
+  const usage = extractGeminiTokenUsage(params.usageMetadata, {
+    hasAudioInput: params.hasAudioInput,
+  });
   if (usage.totalTokens === 0 && usage.inputTokens === 0 && usage.outputTokens === 0) {
     return Promise.resolve();
   }
@@ -117,6 +120,7 @@ export function scheduleGeminiUsageRecord(params: {
   feature: AiUsageFeatureKey;
   model: string;
   usageMetadata?: GeminiUsageMetadataLike | null;
+  hasAudioInput?: boolean;
 }): void {
   try {
     after(async () => {

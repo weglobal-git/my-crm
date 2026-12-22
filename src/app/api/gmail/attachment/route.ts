@@ -3,6 +3,7 @@ import { resolveAccessContext } from "@/lib/access/access-context";
 import { requireAnyMenuPermission } from "@/lib/access/menu-guard";
 import { fetchAccountGmailAttachmentBinary } from "@/lib/gmail/account-gmail";
 import { normalizeGmailMailboxSlot } from "@/lib/gmail/account-gmail-core";
+import { buildSafeContentDisposition } from "@/lib/gmail/gmail-rich-body-core";
 
 export const dynamic = "force-dynamic";
 
@@ -65,10 +66,10 @@ export async function GET(request: NextRequest) {
     const contentType = SAFE_INLINE_MIMES.has(rawMime)
       ? rawMime
       : "application/octet-stream";
-    const disposition =
-      wantInline && SAFE_INLINE_MIMES.has(rawMime)
-        ? `inline; filename="${fileName}"`
-        : `attachment; filename="${fileName}"`;
+    const disposition = buildSafeContentDisposition(
+      wantInline && SAFE_INLINE_MIMES.has(rawMime) ? "inline" : "attachment",
+      fileName
+    );
 
     return new NextResponse(new Uint8Array(bytes), {
       status: 200,

@@ -1283,9 +1283,10 @@ model ExternalMessage {
   senderUserId      String?
   messageType       ExternalMessageType        @default(TEXT)
   textContent       String?                    @db.Text
-  mediaUrl          String?                    @db.Text
-  mediaMimeType     String?
-  transcriptOrOcr   String?                    @db.Text
+  mediaUrl                 String?                    @db.Text
+  mediaMimeType            String?
+  replyToExternalMessageId String?
+  transcriptOrOcr          String?                    @db.Text
   opportunityId     String?
   batchStatus       ExternalMessageBatchStatus @default(PENDING)
   occurredAt        DateTime                   @default(now())

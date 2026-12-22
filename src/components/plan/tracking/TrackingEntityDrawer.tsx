@@ -59,6 +59,7 @@ import {
 } from "./TrackingAiAdvisorDrawer";
 import type { TrackingAiOverviewDto } from "@/lib/plan/core/tracking-ai-overview";
 import type { AiOverviewShellSourceKind } from "@/components/ui/AiOverviewShell";
+import { AiOverviewTriggerButton } from "@/components/ui/AiOverviewTriggerButton";
 import {
   PromoteToPipelineDrawer,
   type PromoteToPipelinePayload,
@@ -574,17 +575,35 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
                             );
                           })}
                         </div>
-                        {activeTab === "activity" && (
-                          <button
-                            type="button"
-                            onClick={() => setIsSearchingActivity(true)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C] transition-colors cursor-pointer"
-                            title="Search updates"
-                            aria-label="Search updates"
-                          >
-                            <Search className="w-4 h-4" />
-                          </button>
-                        )}
+                        <div className="flex items-center gap-2 shrink-0">
+                          {activeTab === "activity" && (
+                            <button
+                              type="button"
+                              onClick={() => setIsSearchingActivity(true)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C] transition-colors cursor-pointer"
+                              title="Search updates"
+                              aria-label="Search updates"
+                            >
+                              <Search className="w-4 h-4" />
+                            </button>
+                          )}
+                          <AiOverviewTriggerButton
+                            isActive={isAdvisorOpen}
+                            turnCount={advisorTurnsByScope[activeAdvisorScope].length}
+                            hasPendingAlert={cardNeedsEmailReply && activeTab === "gmail"}
+                            summaryTooltip={
+                              overviewByScope[activeAdvisorScope]?.highlightedPhrase ?? null
+                            }
+                            onClick={() =>
+                              isAdvisorOpen
+                                ? setIsAdvisorOpen(false)
+                                : handleOpenAdvisor({
+                                    mode: "resume",
+                                    scope: activeAdvisorScope,
+                                  })
+                            }
+                          />
+                        </div>
                       </div>
                     ))}
 

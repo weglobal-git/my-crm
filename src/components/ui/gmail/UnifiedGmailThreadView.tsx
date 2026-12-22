@@ -3,13 +3,8 @@
 import React, { useState } from "react";
 import {
   ArrowLeft,
-  ChevronDown,
-  ChevronUp,
-  Download,
   Forward,
-  Image as ImageIcon,
   MoreHorizontal,
-  Paperclip,
   RefreshCw,
   Reply,
   ReplyAll,
@@ -26,10 +21,15 @@ import {
   type UnifiedGmailMessageItem,
   type UnifiedGmailThreadItem,
 } from "@/lib/gmail/unified-gmail-core";
+import { splitQuotedEmailBody } from "@/lib/gmail/gmail-mime-core";
+import { extractGoogleDriveLinksFromEmailBody } from "@/lib/gmail/gmail-rich-body-core";
 import {
-  formatAttachmentBytes,
-  splitQuotedEmailBody,
-} from "@/lib/gmail/gmail-mime-core";
+  GmailReaderLangToggle,
+  shouldShowReaderTranslateToggle,
+  useGmailThreadTranslations,
+} from "./GmailMessageTranslateToggle";
+import { GmailMessageDetailsPopover } from "./GmailMessageDetailsPopover";
+import { GmailMessageMediaBlocks } from "./GmailMessageMediaBlocks";
 
 export interface UnifiedGmailThreadListProps {
   threads: UnifiedGmailThreadItem[];
@@ -160,6 +160,13 @@ export const UnifiedGmailThreadDetail = React.memo(function UnifiedGmailThreadDe
     items: Array<{ url: string; name?: string }>;
     index: number;
   } | null>(null);
+  const {
+    activeLangByKey,
+    translatedByKey,
+    loadingByKey,
+    errorByKey,
+    selectLanguage,
+  } = useGmailThreadTranslations();
 
   const messages = thread.messages;
   const decodedSubject = decodeHtmlEntities(thread.subject) || "(No subject)";
@@ -253,9 +260,10 @@ export const UnifiedGmailThreadDetail = React.memo(function UnifiedGmailThreadDe
         </div>
       </div>
 
-      {/* Expandable / Collapsible Message Stack */}
-      <div className="flex flex-col gap-1">
+      {/* Unified Chronological Thread Stack (Gmail-standard aligned column — zero mismatched indentation) */}
+      <div className="rounded-2xl border border-[#3A3B3C] bg-[#222426]/60 divide-y divide-[#3A3B3C]/70">
         {messages.map((msg, idx) => {
+          const isFirst = idx === 0;
           const isLatest = idx === messages.length - 1;
           const isExpanded = expandedIds[msg.id] ?? isLatest;
           const isInbound = msg.direction === "RECEIVED";
@@ -269,15 +277,29 @@ export const UnifiedGmailThreadDetail = React.memo(function UnifiedGmailThreadDe
               ? `${msg.mailboxTag || "me"} +${toList.length - 1}`
               : msg.mailboxTag || "me"
             : toList.join(", ") || msg.to;
+          const decodedBody = isExpanded ? decodeHtmlEntities(msg.bodyText) : "";
+          const { mainText, quotedText } = isExpanded
+            ? splitQuotedEmailBody(decodedBody)
+            : { mainText: "", quotedText: "" };
+          const { cleanedText, driveFiles } = isExpanded
+            ? extractGoogleDriveLinksFromEmailBody(mainText)
+            : { cleanedText: "", driveFiles: [] };
+          const canTranslate = isExpanded && shouldShowReaderTranslateToggle(cleanedText);
+          const activeLang = activeLangByKey[msg.key] ?? "EN";
+          const cachedTh = translatedByKey[msg.key];
+          const isTranslatingMsg = Boolean(loadingByKey[msg.key]);
+          const translateErr = errorByKey[msg.key];
 
           return (
             <article
               key={msg.key}
-              className={
-                isLatest
-                  ? "rounded-2xl border border-[#C7F33C]/75 bg-[#2A2C2E]/55 px-3 py-2.5 mt-0.5"
-                  : `py-2 first:pt-1 ${idx > 0 ? "border-t border-[#3A3B3C]/50" : ""}`
-              }
+              className={`px-3 py-2.5 transition-colors ${
+                isFirst ? "rounded-t-2xl" : ""
+              } ${isLatest ? "rounded-b-2xl" : ""} ${
+                isExpanded
+                  ? "bg-[#2A2C2E]/80"
+                  : "hover:bg-white/[0.03]"
+              }`}
             >
               <div
                 role="button"
@@ -321,53 +343,38 @@ export const UnifiedGmailThreadDetail = React.memo(function UnifiedGmailThreadDe
                       )}
                     </div>
 
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      <span className="text-[11px] text-slate-400 tabular-nums mr-0.5">
+                    <div className="flex items-center gap-1 shrink-0">
+                      {canTranslate && (
+                        <GmailReaderLangToggle
+                          activeLang={activeLang}
+                          hasTranslation={Boolean(cachedTh)}
+                          isLoading={isTranslatingMsg}
+                          onSelect={(lang) =>
+                            void selectLanguage({
+                              msgKey: msg.key,
+                              messageId: msg.id,
+                              mainText: cleanedText,
+                              lang,
+                            })
+                          }
+                        />
+                      )}
+                      <span className="text-[11px] text-slate-400 tabular-nums">
                         {formatGmailCompactDate(msg.date)}
                       </span>
-                      {isExpanded && !msg.isAutomatedNoise && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onReply(msg);
-                            }}
-                            className="p-1 rounded-full text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C] cursor-pointer"
-                            title={isInbound ? "Reply" : "Follow up"}
-                            aria-label={isInbound ? "Reply" : "Follow up"}
-                          >
-                            <Reply className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onForward(msg);
-                            }}
-                            className="p-1 rounded-full text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C] cursor-pointer"
-                            title="Forward"
-                            aria-label="Forward"
-                          >
-                            <Forward className="w-3.5 h-3.5" />
-                          </button>
-                        </>
-                      )}
-                      {isExpanded ? (
-                        <ChevronUp className="w-3.5 h-3.5 text-slate-500" />
-                      ) : (
-                        <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
-                      )}
                     </div>
                   </div>
 
                   {isExpanded ? (
-                    <div className="text-[11px] text-slate-400 truncate">
-                      <span>to {displayTo}</span>
-                      {msg.cc && (
-                        <span className="text-slate-500"> · cc {msg.cc}</span>
-                      )}
-                    </div>
+                    <GmailMessageDetailsPopover
+                      from={msg.from}
+                      to={msg.to}
+                      cc={msg.cc}
+                      date={msg.date}
+                      subject={decodedSubject}
+                      mailboxEmail={msg.mailboxEmail}
+                      displayTo={displayTo}
+                    />
                   ) : (
                     <p className="text-[11.5px] text-slate-400 truncate mt-0.5">
                       {decodeHtmlEntities(msg.snippet)}
@@ -377,19 +384,22 @@ export const UnifiedGmailThreadDetail = React.memo(function UnifiedGmailThreadDe
               </div>
 
               {isExpanded && (() => {
-                const decodedBody = decodeHtmlEntities(msg.bodyText);
-                const { mainText, quotedText } = splitQuotedEmailBody(decodedBody);
                 const isQuoteOpen = Boolean(expandedQuotes[msg.key]);
-                const richAttachments = msg.attachments ?? [];
-                const imageAttachments = richAttachments.filter((a) =>
-                  a.mimeType.toLowerCase().startsWith("image/")
-                );
+                const visibleBodyText =
+                  activeLang === "TH" && cachedTh?.translatedText
+                    ? cachedTh.translatedText
+                    : cleanedText;
 
                 return (
                   <div className="sm:pl-[38px] pt-2 space-y-2">
-                    <div className="text-[12.5px] text-slate-200 whitespace-pre-line leading-[1.65] break-words">
-                      {mainText}
-                    </div>
+                    {translateErr && (
+                      <div className="text-[11px] text-rose-400">{translateErr}</div>
+                    )}
+                    {visibleBodyText && (
+                      <div className="text-[12.5px] text-slate-200 whitespace-pre-line leading-[1.65] break-words">
+                        {visibleBodyText}
+                      </div>
+                    )}
 
                     {quotedText && (
                       <div className="space-y-1.5" data-annotation-ignore="true">
@@ -415,79 +425,12 @@ export const UnifiedGmailThreadDetail = React.memo(function UnifiedGmailThreadDe
                       </div>
                     )}
 
-                    {richAttachments.length > 0 ? (
-                      <div
-                        className="flex flex-wrap gap-1.5 pt-1"
-                        data-annotation-ignore="true"
-                      >
-                        {richAttachments.map((att) => {
-                          const isImg = att.mimeType.toLowerCase().startsWith("image/");
-                          const isPdf = att.mimeType.toLowerCase() === "application/pdf";
-                          const sizeText = formatAttachmentBytes(att.sizeBytes);
-                          if (isImg) {
-                            const imgIdx = imageAttachments.findIndex(
-                              (i) => i.attachmentId === att.attachmentId
-                            );
-                            return (
-                              <button
-                                key={att.attachmentId}
-                                type="button"
-                                onClick={() =>
-                                  setLightboxState({
-                                    items: imageAttachments.map((i) => ({
-                                      url: buildAttachmentUrl(msg, i, true),
-                                      name: i.fileName,
-                                    })),
-                                    index: Math.max(0, imgIdx),
-                                  })
-                                }
-                                title={`Preview ${att.fileName}`}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#252728] hover:bg-[#3A3B3C] border border-[#4E4F50] text-[11px] text-slate-200 hover:text-white transition-colors cursor-pointer max-w-full"
-                              >
-                                <ImageIcon className="w-3 h-3 text-[#8AB4F8] shrink-0" />
-                                <span className="truncate max-w-[180px]">{att.fileName}</span>
-                                {sizeText && (
-                                  <span className="text-[10px] text-slate-500 shrink-0">
-                                    {sizeText}
-                                  </span>
-                                )}
-                              </button>
-                            );
-                          }
-                          return (
-                            <a
-                              key={att.attachmentId}
-                              href={buildAttachmentUrl(msg, att, isPdf)}
-                              target={isPdf ? "_blank" : undefined}
-                              rel={isPdf ? "noopener noreferrer" : undefined}
-                              download={isPdf ? undefined : att.fileName}
-                              title={isPdf ? `Open ${att.fileName}` : `Download ${att.fileName}`}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#252728] hover:bg-[#3A3B3C] border border-[#4E4F50] text-[11px] text-slate-200 hover:text-[#C7F33C] transition-colors cursor-pointer max-w-full"
-                            >
-                              <Download className="w-3 h-3 text-slate-400 shrink-0" />
-                              <span className="truncate max-w-[180px]">{att.fileName}</span>
-                              {sizeText && (
-                                <span className="text-[10px] text-slate-500 shrink-0">
-                                  {sizeText}
-                                </span>
-                              )}
-                            </a>
-                          );
-                        })}
-                      </div>
-                    ) : msg.attachmentNames && msg.attachmentNames.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5 pt-0.5">
-                        {msg.attachmentNames.map((fileName) => (
-                          <span
-                            key={fileName}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-[#4E4F50] text-[11px] text-slate-300 max-w-full"
-                          >
-                            <Paperclip className="w-3 h-3 text-slate-400 shrink-0" />
-                            <span className="truncate">{fileName}</span>
-                          </span>
-                        ))}
-                      </div>
-                    ) : null}
+                    <GmailMessageMediaBlocks
+                      msg={msg}
+                      driveFiles={driveFiles}
+                      buildAttachmentUrl={buildAttachmentUrl}
+                      onOpenLightbox={(items, index) => setLightboxState({ items, index })}
+                    />
                   </div>
                 );
               })()}

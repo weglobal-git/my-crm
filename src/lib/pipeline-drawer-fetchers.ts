@@ -150,6 +150,9 @@ export async function fetchAccountChatInboxGet(input: {
   dealId?: string | null;
   channel: ChatInboxChannel;
   forceSync?: boolean;
+  beforeOccurredAt?: string | null;
+  threadId?: string | null;
+  limit?: number;
 }): Promise<{
   success: boolean;
   data?: AccountChatInboxResponse;
@@ -159,6 +162,9 @@ export async function fetchAccountChatInboxGet(input: {
   if (input.companyId) params.set("companyId", input.companyId);
   if (input.dealId) params.set("dealId", input.dealId);
   if (input.forceSync) params.set("sync", "1");
+  if (input.beforeOccurredAt) params.set("before", input.beforeOccurredAt);
+  if (input.threadId) params.set("threadId", input.threadId);
+  if (input.limit) params.set("limit", String(input.limit));
   try {
     return await fetchDrawerJson<{
       success: boolean;

@@ -13,16 +13,11 @@ import {
   ProductOverviewDTO,
   getProductOverviewKey,
 } from "@/lib/product/product-dto";
-import { getRequotePayload } from "@/lib/actions/quotation";
 import type {
   AiCatalogProductSummary,
   AiQuickQuoteAppliedItem,
 } from "@/lib/quotation/quotation-ai-parser";
-import type {
-  QuotationDocumentType,
-  QuotationListItemDTO,
-  RequoteSeed,
-} from "@/lib/quotation/quotation-dto";
+import type { RequoteSeed } from "@/lib/quotation/quotation-dto";
 import {
   getProductCardDensityStorageKey,
   getStoredProductCardDensityClient,
@@ -48,9 +43,11 @@ const loadProductCatalogPrintModal = () =>
   import("./ProductCatalogPrintModal").then((mod) => mod.ProductCatalogPrintModal);
 const ProductCatalogPrintModal = dynamic(loadProductCatalogPrintModal, { ssr: false });
 
-const loadProductAiQuickQuoteDrawer = () =>
-  import("./ProductAiQuickQuoteDrawer").then((mod) => mod.ProductAiQuickQuoteDrawer);
-const ProductAiQuickQuoteDrawer = dynamic(loadProductAiQuickQuoteDrawer, { ssr: false });
+const loadProductAliasMemoryDrawer = () =>
+  import("@/components/quotation/ProductAliasMemoryPanel").then(
+    (mod) => mod.ProductAliasMemoryDrawer
+  );
+const ProductAliasMemoryDrawer = dynamic(loadProductAliasMemoryDrawer, { ssr: false });
 
 const loadProductOverviewReportModal = () =>
   import("./ProductOverviewReportModal").then((mod) => mod.ProductOverviewReportModal);
@@ -162,7 +159,7 @@ export function ProductView({
   const [printModalLaunchMode, setPrintModalLaunchMode] = useState<
     "catalog" | "quotation" | "quotation_history"
   >("catalog");
-  const [isAiQuickQuoteDrawerOpen, setIsAiQuickQuoteDrawerOpen] = useState(false);
+  const [isAliasDrawerOpen, setIsAliasDrawerOpen] = useState(false);
   const [pendingAiModalItems, setPendingAiModalItems] = useState<{
     items: AiQuickQuoteAppliedItem[];
     catalogProducts: AiCatalogProductSummary[];
@@ -197,29 +194,6 @@ export function ProductView({
       setIsPrintModalOpen(true);
     },
     []
-  );
-
-  const handleOpenHistoryInBuilder = useCallback(
-    async (
-      doc: QuotationListItemDTO,
-      mode: "edit" | "duplicate",
-      overrideDocType?: QuotationDocumentType
-    ) => {
-      try {
-        const payload = await getRequotePayload(doc.id, overrideDocType, mode);
-        openCentralModal({
-          mode: "quotation",
-          requote: {
-            seed: payload.seed,
-            selectedProducts: payload.selectedProducts,
-            initialOverviews: payload.initialOverviews,
-          },
-        });
-      } catch (err) {
-        console.error("Failed to open document in Builder from product drawer:", err);
-      }
-    },
-    [openCentralModal]
   );
 
   // Support deep-link /product?quotation=history (e.g. redirected from /quotations)
@@ -1007,15 +981,15 @@ export function ProductView({
                     )}
                   </button>
 
-                  {/* Unified Catalog | Quotation | AI Quick Quote Long Pill */}
+                  {/* Unified Catalog | Quotation | Product Aliases Long Pill */}
                   <QuotationQuickToolsPill
                     className="hidden md:flex"
                     selectedCount={selectedForPrintIds.size}
                     onOpenCatalog={() => openCentralModal({ mode: "catalog" })}
                     onOpenQuotation={() => openCentralModal({ mode: "quotation" })}
-                    onOpenAiQuote={() => {
-                      void loadProductAiQuickQuoteDrawer();
-                      setIsAiQuickQuoteDrawerOpen(true);
+                    onOpenAliases={() => {
+                      void loadProductAliasMemoryDrawer();
+                      setIsAliasDrawerOpen(true);
                     }}
                   />
 
@@ -1188,30 +1162,11 @@ export function ProductView({
         />
       )}
 
-      {/* Unified AI Quick Quote & History Drawer */}
-      {isAiQuickQuoteDrawerOpen && (
-        <ProductAiQuickQuoteDrawer
-          isOpen={isAiQuickQuoteDrawerOpen}
-          onClose={() => setIsAiQuickQuoteDrawerOpen(false)}
-          onApplyAiItems={(items, catalogProducts) =>
-            openCentralModal({
-              mode: "quotation",
-              aiItems: { items, catalogProducts },
-            })
-          }
-          onOpenBlankBuilder={() => openCentralModal({ mode: "quotation" })}
-          onOpenHistoryDocument={(doc) =>
-            openCentralModal({
-              mode: "quotation_history",
-              historyDocId: doc.id,
-            })
-          }
-          onEditHistoryDocument={(doc) =>
-            void handleOpenHistoryInBuilder(doc, "edit")
-          }
-          onDuplicateHistoryDocument={(doc, docType) =>
-            void handleOpenHistoryInBuilder(doc, "duplicate", docType)
-          }
+      {/* AI Product Alias Memory Drawer (Global & Customer nicknames) */}
+      {isAliasDrawerOpen && (
+        <ProductAliasMemoryDrawer
+          isOpen={isAliasDrawerOpen}
+          onClose={() => setIsAliasDrawerOpen(false)}
         />
       )}
 

@@ -28,7 +28,6 @@ import {
   type UnifiedGmailThreadItem,
 } from "@/lib/gmail/unified-gmail-core";
 import type { ExportImporterItem } from "@/lib/plan/plan-snapshot";
-import { AiOverviewEmptyCtaBar } from "@/components/ui/AiOverviewShell";
 import { ScrollableOverviewViewport } from "@/components/ui/ScrollableOverviewViewport";
 import { TrackingAiOverviewCard } from "@/components/plan/tracking/TrackingAiOverviewCard";
 import type { TrackingAdvisorLaunchPayload } from "@/components/plan/tracking/TrackingAiAdvisorDrawer";
@@ -484,42 +483,27 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
   const latestMessageId =
     allMessages.length > 0 ? allMessages[allMessages.length - 1]?.id ?? null : null;
 
-  const gmailOverviewNode =
-    !isLoading && allMessages.length === 0 ? (
-      <AiOverviewEmptyCtaBar
-        scopeBadge="Gmail"
-        ctaLabel="Compose Email"
-        onOpenAiMode={() => launchAiModeWithContext({ mode: "resume", scope: "gmail" })}
-        onCtaClick={() =>
-          openInlineComposer({
-            mode: "new",
-            subject: aiPitchDraft?.subject || undefined,
-            body: aiPitchDraft?.body || "",
-          })
-        }
-      />
-    ) : allMessages.length > 0 ? (
-      <TrackingAiOverviewCard
-        entityId={card.id}
-        scope="gmail"
-        trackingStage={card.trackingStage}
-        trackingGoal={card.trackingGoal}
-        hasUnreadReply={card.hasUnreadReply}
-        latestActivityId={latestMessageId}
-        activitiesCount={allMessages.length}
-        isAwaitingCustomerReply={isAwaitingCustomerReply}
-        advisorTurnCount={advisorTurnCount}
-        collapseSignal={overviewCollapseSignal}
-        onChangeGoal={onChangeGoal}
-        onOpenAdvisor={launchAiModeWithContext}
-        onOverviewLoaded={onOverviewLoaded}
-      />
-    ) : null;
-
   return (
     <div className="flex flex-col flex-1 min-h-0">
+      {allMessages.length > 0 && (
+        <TrackingAiOverviewCard
+          headless
+          entityId={card.id}
+          scope="gmail"
+          trackingStage={card.trackingStage}
+          trackingGoal={card.trackingGoal}
+          hasUnreadReply={card.hasUnreadReply}
+          latestActivityId={latestMessageId}
+          activitiesCount={allMessages.length}
+          isAwaitingCustomerReply={isAwaitingCustomerReply}
+          advisorTurnCount={advisorTurnCount}
+          collapseSignal={overviewCollapseSignal}
+          onChangeGoal={onChangeGoal}
+          onOpenAdvisor={launchAiModeWithContext}
+          onOverviewLoaded={onOverviewLoaded}
+        />
+      )}
       <ScrollableOverviewViewport
-        topOverview={gmailOverviewNode}
         scrollClassName="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-2.5 hide-scrollbar"
         contentClassName="flex flex-col gap-2 min-w-0"
         initialScrollToBottom={!showInboxList && messages.length > 0}

@@ -16,6 +16,8 @@ import {
   Check,
   FileText
 } from "lucide-react";
+import type { Session } from "next-auth";
+import type { ActivityLogWithRelations, ActivityLogPage } from "@/lib/pipeline-activity-cache";
 import { OpportunityWithRelations } from "./KanbanCard";
 import { updateOpportunity, moveOpportunity, deleteOpportunity } from "@/lib/actions/opportunity";
 import { useDialog } from "@/providers/DialogProvider";
@@ -27,9 +29,24 @@ const DealAiMemoryContent = dynamic(
   { ssr: false }
 );
 
+const ProductAliasMemoryPanel = dynamic(
+  () =>
+    import("@/components/quotation/ProductAliasMemoryPanel").then(
+      (m) => m.ProductAliasMemoryPanel
+    ),
+  { ssr: false }
+);
+
+const DealSystemLogsTab = dynamic(
+  () => import("./DealSystemLogsTab").then((m) => m.DealSystemLogsTab),
+  { ssr: false }
+);
+
+export type CardActionsTab = "deal" | "ai" | "system";
+
 export interface DealActionsDrawerProps {
   isOpen: boolean;
-  initialTab?: "deal" | "ai";
+  initialTab?: CardActionsTab;
   onClose: () => void;
   deal: OpportunityWithRelations;
   isAdmin?: boolean;
@@ -38,6 +55,11 @@ export interface DealActionsDrawerProps {
   canConvertToInternal?: boolean;
   canDelete: boolean;
   canManageAiMemory?: boolean;
+  localActivityLogs?: ActivityLogWithRelations[];
+  isLoadingLogs?: boolean;
+  rawLocalActivityPages?: ActivityLogPage[];
+  session?: Session | null;
+  onDeleteSystemLog?: (logId: string) => Promise<void> | void;
   onNavigateToInformation?: () => void;
   onDealClosed?: (dealId: string, status: "WON" | "LOST") => void;
   onDealConverted?: (newType?: string) => void;
@@ -55,6 +77,11 @@ export function DealActionsDrawer({
   canConvertToInternal,
   canDelete,
   canManageAiMemory = false,
+  localActivityLogs,
+  isLoadingLogs = false,
+  rawLocalActivityPages,
+  session = null,
+  onDeleteSystemLog,
   onNavigateToInformation,
   onDealClosed,
   onDealConverted,
@@ -80,17 +107,23 @@ export function DealActionsDrawer({
   const [isConverting, setIsConverting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // AI Playbook & Memory tab state (channel connections now live in Account > Channels)
+  // AI Playbook & System sub-tabs inside Card Actions
   const hasDealActions = canCloseDeal || canConvert || canConvertToInternal || canDelete;
   const hasAiSection = canManageAiMemory;
-  const resolvedDefaultTab: "deal" | "ai" =
+  const hasSystemSection = localActivityLogs !== undefined;
+  const resolvedDefaultTab: CardActionsTab =
     initialTab === "ai" && hasAiSection
       ? "ai"
+      : initialTab === "system" && hasSystemSection
+      ? "system"
       : hasDealActions
       ? "deal"
-      : "ai";
+      : hasAiSection
+      ? "ai"
+      : "system";
 
-  const [activeTab, setActiveTab] = useState<"deal" | "ai">(resolvedDefaultTab);
+  const [activeTab, setActiveTab] = useState<CardActionsTab>(resolvedDefaultTab);
+  const [aiPlaybookSection, setAiPlaybookSection] = useState<"rules" | "aliases">("rules");
 
   const [prevOpenKey, setPrevOpenKey] = useState(`${isOpen}:${deal.id}:${initialTab}`);
   const nextOpenKey = `${isOpen}:${deal.id}:${initialTab}`;
@@ -297,8 +330,13 @@ export function DealActionsDrawer({
   };
 
 
-  const hasAnyActions = hasAiSection || hasDealActions;
-  const showTabBar = hasDealActions && hasAiSection;
+  const hasAnyActions = hasAiSection || hasDealActions || hasSystemSection;
+  const cardActionsTabs = [
+    ...(hasDealActions ? [{ id: "deal", label: "Deal Actions" }] : []),
+    ...(hasAiSection ? [{ id: "ai", label: "AI Playbook" }] : []),
+    ...(hasSystemSection ? [{ id: "system", label: "System" }] : []),
+  ];
+  const showTabBar = cardActionsTabs.length > 1;
 
   const isBusy = isSubmittingClose || isConverting || isDeleting;
 
@@ -332,12 +370,9 @@ export function DealActionsDrawer({
       subBar={
         showTabBar ? (
           <EditDealSubBar
-            tabs={[
-              { id: "deal", label: "Deal Actions" },
-              { id: "ai", label: "AI Playbook" },
-            ]}
+            tabs={cardActionsTabs}
             activeTab={activeTab}
-            onTabChange={(id) => setActiveTab(id as "deal" | "ai")}
+            onTabChange={(id) => setActiveTab(id as CardActionsTab)}
           />
         ) : undefined
       }
@@ -348,16 +383,58 @@ export function DealActionsDrawer({
               <div className="py-12 text-center text-xs text-slate-500">
                 No actions available for your current permission role.
               </div>
+            ) : activeTab === "system" && hasSystemSection ? (
+              <DealSystemLogsTab
+                localActivityLogs={localActivityLogs ?? []}
+                isLoadingLogs={isLoadingLogs}
+                rawLocalActivityPages={rawLocalActivityPages}
+                session={session}
+                onDeleteSystemLog={onDeleteSystemLog}
+              />
             ) : activeTab === "ai" && hasAiSection ? (
-              <div className="space-y-6">
-                {canManageAiMemory && isOpen && (
-                  <DealAiMemoryContent
+              <div className="space-y-4">
+                <div className="inline-flex items-center gap-1 bg-[#1C1C1D] p-1 rounded-xl border border-[#343537]">
+                  <button
+                    type="button"
+                    onClick={() => setAiPlaybookSection("rules")}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      aiPlaybookSection === "rules"
+                        ? "bg-[#3A3B3C] text-[#C7F33C]"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Style Rules
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAiPlaybookSection("aliases")}
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      aiPlaybookSection === "aliases"
+                        ? "bg-[#3A3B3C] text-[#C7F33C]"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Product Names
+                  </button>
+                </div>
+
+                {aiPlaybookSection === "aliases" ? (
+                  <ProductAliasMemoryPanel
                     embedded
                     companyId={deal.company?.id ?? null}
                     companyName={deal.company?.displayName || deal.company?.name || null}
-                    isAdmin={isAdmin}
-                    canManageRules={canManageAiMemory}
                   />
+                ) : (
+                  canManageAiMemory &&
+                  isOpen && (
+                    <DealAiMemoryContent
+                      embedded
+                      companyId={deal.company?.id ?? null}
+                      companyName={deal.company?.displayName || deal.company?.name || null}
+                      isAdmin={isAdmin}
+                      canManageRules={canManageAiMemory}
+                    />
+                  )
                 )}
               </div>
             ) : (
