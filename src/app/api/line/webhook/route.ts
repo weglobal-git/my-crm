@@ -13,8 +13,6 @@ import {
   processLineGroupJoin,
   processLineGroupLeave,
   processLineGroupMessage,
-  processLinePlanPostback,
-  processLineStaffCopilotMessage,
   type IncomingLineWebhookEvent,
 } from "@/lib/ai-agent/line-ingestion";
 
@@ -88,7 +86,7 @@ export async function POST(request: NextRequest) {
         if (replyToken) {
           await replyLineText(
             replyToken,
-            `ยินดีต้อนรับสู่ SB CRM ครับ\n\nวิธีเชื่อมต่อเพื่อรับแจ้งเตือนและใช้งาน AI Agent:\n1. เข้าหน้า Profile → Notifications ในระบบ CRM\n   ${appPublicUrl}/profile\n2. กดปุ่ม "สร้างรหัสเชื่อมต่อ 6 หลัก"\n3. ส่งรหัส 6 หลักนั้นมาในแชทนี้ได้เลยครับ`
+            `ยินดีต้อนรับสู่ SB CRM ครับ\n\nวิธีเชื่อมต่อเพื่อรับแจ้งเตือน Production Flow:\n1. เข้าหน้า Profile → Notifications ในระบบ CRM\n   ${appPublicUrl}/profile\n2. กดปุ่ม "สร้างรหัสเชื่อมต่อ 6 หลัก"\n3. ส่งรหัส 6 หลักนั้นมาในแชทนี้ได้เลยครับ`
           );
         }
         continue;
@@ -102,34 +100,6 @@ export async function POST(request: NextRequest) {
             lineDisplayName: null,
           },
         });
-        continue;
-      }
-
-      if (event.type === "postback" && lineUserId && event.postback?.data) {
-        const linkedStaff = await prisma.user.findUnique({
-          where: { lineUserId },
-          select: {
-            id: true,
-            name: true,
-            role: true,
-            lineUserId: true,
-            departments: { select: { id: true, name: true } },
-          },
-        });
-        if (linkedStaff && linkedStaff.lineUserId) {
-          const staffSnapshot = {
-            ...linkedStaff,
-            lineUserId: linkedStaff.lineUserId,
-          };
-          backgroundTasks.push(() =>
-            processLinePlanPostback(event, staffSnapshot)
-          );
-        } else if (replyToken) {
-          await replyLineText(
-            replyToken,
-            `กรุณาเชื่อมต่อบัญชี SB CRM ที่หน้า Profile ก่อนกดอนุมัติครับ:\n${appPublicUrl}/profile`
-          );
-        }
         continue;
       }
 
@@ -195,37 +165,18 @@ export async function POST(request: NextRequest) {
                 replyToken,
                 `เชื่อมต่อบัญชี SB CRM สำเร็จแล้วครับ!\n\nบัญชี CRM: ${
                   matchedUser.name || matchedUser.email || "User"
-                }\n\nนอกจากแจ้งเตือน Production Flow แล้ว คุณสามารถส่งข้อความหรือภาพแคปแชทมาในแชทนี้เพื่อให้ AI Agent อัปเดตการ์ดงานใน Pipeline และกดอนุมัติแผนงานใน 1 คลิกได้ทันทีครับ`
+                }\n\nคุณจะได้รับการแจ้งเตือน Production Flow และงานสำคัญจากระบบผ่านแชทนี้ครับ`
               );
             }
             continue;
           }
         }
 
-        // 2. Check if sender is a linked CRM staff -> Staff AI Copilot (text / audio / image)
         const linkedStaff = await prisma.user.findUnique({
           where: { lineUserId },
-          select: {
-            id: true,
-            name: true,
-            role: true,
-            lineUserId: true,
-            departments: { select: { id: true, name: true } },
-          },
+          select: { id: true },
         });
-
-        if (linkedStaff && linkedStaff.lineUserId) {
-          const msgType = event.message?.type;
-          // Text & image only (voice notes disabled per user preference)
-          if (msgType === "text" || msgType === "image") {
-            const staffSnapshot = {
-              ...linkedStaff,
-              lineUserId: linkedStaff.lineUserId,
-            };
-            backgroundTasks.push(() =>
-              processLineStaffCopilotMessage(event, staffSnapshot)
-            );
-          }
+        if (linkedStaff) {
           continue;
         }
 

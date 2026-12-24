@@ -479,13 +479,7 @@ export async function sendAccountChatReply(params: {
     return msg;
   });
 
-  // Clear pending red-border AI alert if a human just replied directly from CRM
   if (targetDealId) {
-    const cleared = await prisma.opportunity.updateMany({
-      where: { id: targetDealId, hasPendingAiPlan: true },
-      data: { hasPendingAiPlan: false },
-    });
-
     await notifyPrivatePipelineUpdate(targetDealId, {
       action: "EXTERNAL_CHAT_UPDATED",
       dealId: targetDealId,
@@ -493,14 +487,6 @@ export async function sendAccountChatReply(params: {
       threadId: thread.id,
       platform: thread.platform,
     }).catch(() => {});
-
-    if (cleared.count > 0) {
-      await notifyPrivatePipelineUpdate(targetDealId, {
-        action: "AI_ACTION_PLAN_UPDATED",
-        dealId: targetDealId,
-        hasPendingAiPlan: false,
-      }).catch(() => {});
-    }
   }
 
   return {

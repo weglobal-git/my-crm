@@ -2125,9 +2125,9 @@ export function useFormalQuotationComposer({
         return false;
       }
 
-      if (shouldPrint && savedQuotation && !hasUnsavedChanges) {
-        window.print();
-        return true;
+      if (savedQuotation && !hasUnsavedChanges) {
+        if (shouldPrint) window.print();
+        if (shouldPrint || !editingQuotation) return true;
       }
 
       setIsSaving(true);

@@ -83,7 +83,6 @@ export interface ActivityFeedTabProps {
   isLoadingAiOverview?: boolean;
   canDecideAiPlan?: boolean;
   onRefreshAiOverview?: () => Promise<void>;
-  onMarkAiHandled?: () => Promise<void>;
   onOverviewUpdated?: (next: DealAiOverviewDTO) => void;
   onOpenAdvisor?: (req: Omit<AiAdvisorLaunchRequest, 'id'>) => void;
   advisorTurnCount?: number;
@@ -136,7 +135,6 @@ export function ActivityFeedTab({
   isLoadingAiOverview = false,
   canDecideAiPlan = false,
   onRefreshAiOverview,
-  onMarkAiHandled,
   onOverviewUpdated,
   onOpenAdvisor,
   advisorTurnCount = 0,
@@ -541,7 +539,6 @@ export function ActivityFeedTab({
                     ...opp,
                     dueDate: resolvedDueDate as Date | null,
                     activityLogs: nextLogs,
-                    hasPendingAiPlan: false,
                   };
                 }
                 return opp;
@@ -729,7 +726,6 @@ export function ActivityFeedTab({
   void isLoadingAiOverview;
   void canDecideAiPlan;
   void onRefreshAiOverview;
-  void onMarkAiHandled;
   void onOverviewUpdated;
   void onOpenAdvisor;
   void advisorTurnCount;

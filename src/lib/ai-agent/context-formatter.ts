@@ -5,7 +5,7 @@ import {
   type AccountLivingProfile,
   type DealWorkingMemory,
 } from './memory-profile';
-import { formatProductionFlowForAiPrompt } from '@/lib/pipeline/ai-queue/production-flow-signals';
+import { formatProductionFlowForAiPrompt } from './production-flow-signals';
 import type { AiChannelPlatform } from './types';
 
 export interface SilenceMetrics {

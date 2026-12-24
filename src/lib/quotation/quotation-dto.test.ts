@@ -857,12 +857,10 @@ describe("Formal Quotation / Invoice / Packing List DTO & Calculation Engine", (
       "../../components/quotation/QuotationFgProductPicker.tsx",
       "../../components/quotation/QuotationAiQuickQuoteModal.tsx",
       "../../components/quotation/QuotationAiQuickQuoteWorkspace.tsx",
-      "../../components/quotation/QuotationDrawerHistoryList.tsx",
       "../../components/quotation/QuotationHistorySidebar.tsx",
       "../../components/quotation/QuotationHistoryActionBar.tsx",
       "../../components/quotation/QuotationQuickToolsPill.tsx",
       "../../components/quotation/ProductAliasMemoryPanel.tsx",
-      "../../components/product/ProductAiQuickQuoteDrawer.tsx",
     ];
     for (const rel of files) {
       const src = readFileSync(new URL(rel, import.meta.url), "utf8");

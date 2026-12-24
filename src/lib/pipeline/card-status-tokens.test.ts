@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  getCompactCardClasses,
+  getStandardCardSurfaceClass,
   PIPELINE_CARD_COLORS,
   resolvePipelineCardVisualState,
 } from "./card-status-tokens";
@@ -32,4 +34,20 @@ test("card-status-tokens: Option A separates Red (#E05A5A), Yellow (#E5B84B), an
   assert.equal(PIPELINE_CARD_COLORS.yellow.hex, "#E5B84B");
   assert.equal(PIPELINE_CARD_COLORS.ai.hex, "#A78BFA");
   assert.notEqual(PIPELINE_CARD_COLORS.red.hex, PIPELINE_CARD_COLORS.ai.hex);
+});
+
+test("card-status-tokens: AI Plan never paints purple card borders/surfaces so Red & Yellow SLA signals stay unmistakable", () => {
+  assert.equal(
+    getStandardCardSurfaceClass("ai_plan"),
+    PIPELINE_CARD_COLORS.normal.standardSurface
+  );
+  assert.equal(
+    getCompactCardClasses("ai_plan").statusBarClass,
+    PIPELINE_CARD_COLORS.normal.compactBar
+  );
+  assert.equal(
+    getCompactCardClasses("ai_plan").rowBgClass,
+    PIPELINE_CARD_COLORS.normal.compactRow
+  );
+  assert.equal(PIPELINE_CARD_COLORS.ai.compactRing, "");
 });

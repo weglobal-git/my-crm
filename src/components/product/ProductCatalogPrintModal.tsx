@@ -2668,7 +2668,7 @@ export function ProductCatalogPrintModal({
 
                   <button
                     type="button"
-                    onClick={() => void quotationComposer.saveDocument(QuoteStatus.SENT, true)}
+                    onClick={() => void quotationComposer.saveDocument(QuoteStatus.SENT, false)}
                     disabled={
                       quotationComposer.rowCount === 0 ||
                       !quotationComposer.selectedCustomerId ||
@@ -2678,54 +2678,40 @@ export function ProductCatalogPrintModal({
                     className="w-full py-2.5 px-3 bg-[#C7F33C] hover:bg-[#b0d635] disabled:opacity-45 disabled:cursor-not-allowed text-black font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                     title={
                       quotationComposer.editingQuotationId
-                        ? "Update this saved document in place and print A4 PDF"
-                        : "Save formal document snapshot to history and print A4 PDF"
+                        ? "Save changes to this document"
+                        : "Save formal document to history"
                     }
                   >
                     {quotationComposer.isSaving ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
                     ) : (
-                      <Printer className="w-4 h-4 text-black" />
+                      <Save className="w-4 h-4 text-black" />
                     )}
-                    <span>
-                      {quotationComposer.isSaving
-                        ? "Saving..."
-                        : quotationComposer.savedQuotation && !quotationComposer.hasUnsavedChanges
-                        ? `Print ${quotationComposer.savedQuotation.quoteNumber}`
-                        : quotationComposer.editingQuotationId
-                        ? "Update & Print PDF"
-                        : "Save & Print PDF"}
-                    </span>
+                    <span>{quotationComposer.isSaving ? "Saving..." : "Save"}</span>
                   </button>
 
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={() =>
-                        void quotationComposer.saveDocument(
-                          quotationComposer.editingQuotationId
-                            ? QuoteStatus.SENT
-                            : QuoteStatus.DRAFT,
-                          false
-                        )
-                      }
-                      disabled={
-                        quotationComposer.rowCount === 0 ||
-                        !quotationComposer.selectedCustomerId ||
-                        Boolean(quotationComposer.documentNumberConflict) ||
-                        quotationComposer.isSaving
-                      }
+                      onClick={() => {
+                        const prevTitle = document.title;
+                        const docTitle = sanitizeCatalogFileName(
+                          quotationComposer.documentData.documentNumber || "Document"
+                        );
+                        if (docTitle) document.title = docTitle;
+                        window.print();
+                        if (docTitle) {
+                          setTimeout(() => {
+                            document.title = prevTitle;
+                          }, 800);
+                        }
+                      }}
+                      disabled={quotationComposer.rowCount === 0}
                       className="py-2 px-2 bg-[#2A2B2D] hover:bg-[#353638] disabled:opacity-45 disabled:cursor-not-allowed text-slate-100 border border-[#45474A] font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                      title={
-                        quotationComposer.editingQuotationId
-                          ? "Save changes to this document without printing"
-                          : "Save draft without printing"
-                      }
+                      title="Print or export this document as A4 PDF"
                     >
-                      <Save className="w-3.5 h-3.5 text-[#C7F33C]" />
-                      <span>
-                        {quotationComposer.editingQuotationId ? "Save Changes" : "Save Draft"}
-                      </span>
+                      <Printer className="w-3.5 h-3.5 text-[#C7F33C]" />
+                      <span>PDF</span>
                     </button>
 
                     <button
@@ -2736,7 +2722,7 @@ export function ProductCatalogPrintModal({
                       title="Export document line items to CSV"
                     >
                       <FileSpreadsheet className="w-3.5 h-3.5 text-[#C7F33C]" />
-                      <span>CSV ({quotationComposer.rowCount})</span>
+                      <span>CSV</span>
                     </button>
                   </div>
                 </>

@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { matchesSmartSearch } from '@/lib/smart-search';
 import { extractWarehouseCodeName } from '@/lib/progress/flow-types';
+import type { AccountTargetPaceSummary } from '@/lib/target-pace';
 
 /**
  * Authoritative Prisma select config for Kanban Board Cards.
@@ -159,6 +160,7 @@ export type KanbanCardDTO = Omit<RawKanbanCardDTO, OptionalProgressCardFields | 
   Partial<Pick<RawKanbanCardDTO, OptionalProgressCardFields>> & {
     owner: KanbanCardOwnerDTO;
     channelAlerts?: PipelineCardChannelAlerts;
+    companyTargetPace?: AccountTargetPaceSummary | null;
   };
 export type PipelineCardDTO = KanbanCardDTO;
 
@@ -545,11 +547,12 @@ export type PendingAcceleratorItem = { count?: number; earliestPendingAt?: strin
 
 export function sortDeals<T extends KanbanCardDTO>(
   dealsList: T[],
-  pendingAcceleratorsMap: Record<string, PendingAcceleratorItem> = {},
+  _pendingAcceleratorsMap: Record<string, PendingAcceleratorItem> = {},
   companyHolidays: Set<string> = new Set(),
   userLeavesByOwner?: Map<string, Set<string>>,
   precomputedTimingMap?: Map<string, CardTimingState>
 ): T[] {
+  void _pendingAcceleratorsMap;
   const offDatesMap = precomputedTimingMap
     ? undefined
     : buildEffectiveOffDatesMap(companyHolidays, userLeavesByOwner);
@@ -572,19 +575,7 @@ export function sortDeals<T extends KanbanCardDTO>(
     if (aPinned && !bPinned) return -1;
     if (!aPinned && bPinned) return 1;
 
-    // 1. AI Pending Action Plan (Red Border) or legacy pending accelerator check
-    const aInfo = pendingAcceleratorsMap[a.id];
-    const bInfo = pendingAcceleratorsMap[b.id];
-    const aPending =
-      Boolean(a.hasPendingAiPlan) ||
-      (typeof aInfo === 'number' ? aInfo : (aInfo?.count || 0)) > 0;
-    const bPending =
-      Boolean(b.hasPendingAiPlan) ||
-      (typeof bInfo === 'number' ? bInfo : (bInfo?.count || 0)) > 0;
-    if (aPending && !bPending) return -1;
-    if (!aPending && bPending) return 1;
-
-    // 2. Red Card check
+    // 1. Red Card check (overdue SLA cards ALWAYS appear immediately below Pinned)
     const aState = timingState.get(a.id);
     const bState = timingState.get(b.id);
     const aRed = aState?.isRed ?? false;

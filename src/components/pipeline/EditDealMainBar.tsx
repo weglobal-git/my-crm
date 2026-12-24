@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { Building2, Menu, X, Pencil, GitBranch, Users } from "lucide-react";
-import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import { DealTypeIcon } from "./DealTypeBadge";
 import { OpportunityType } from "@prisma/client";
 
@@ -13,11 +12,8 @@ export interface EditDealMainBarProps {
   canEditTopic: boolean;
   companyName?: string | null;
   companyDisplayName?: string | null;
+  onAccountClick?: () => void;
   hasActions?: boolean;
-  canToggleAi?: boolean;
-  aiEnabled?: boolean;
-  isTogglingAi?: boolean;
-  onToggleAi?: () => void;
   showProductionFlowButton?: boolean;
   isProductionFlowActive?: boolean;
   onProductionFlowClick?: () => void;
@@ -35,11 +31,8 @@ export function EditDealMainBar({
   canEditTopic,
   companyName,
   companyDisplayName,
+  onAccountClick,
   hasActions = true,
-  canToggleAi = false,
-  aiEnabled = false,
-  isTogglingAi = false,
-  onToggleAi,
   showProductionFlowButton = false,
   isProductionFlowActive = false,
   onProductionFlowClick,
@@ -78,9 +71,19 @@ export function EditDealMainBar({
     }
   };
 
+  const accountLabel = companyDisplayName || companyName || null;
+  const accountTitle =
+    companyDisplayName && companyName && companyDisplayName !== companyName
+      ? `${companyDisplayName} (${companyName})`
+      : accountLabel || undefined;
+
   return (
-    <div className="flex items-center justify-between px-4 py-3 border-b border-[#1C1C1D] shrink-0 min-h-[56px] relative bg-[#252728]">
-      {/* Left: Project Title & Account */}
+    <div
+      className={`flex items-center justify-between px-4 py-3 ${
+        accountLabel ? "md:pt-4" : ""
+      } border-b border-[#1C1C1D] shrink-0 min-h-[56px] relative bg-[#252728]`}
+    >
+      {/* Left: Project Title & Mobile Account Pill (Desktop shows floating top-center Account Pill) */}
       <div className="flex flex-col flex-1 pr-3 min-w-0">
         <div className="flex items-center gap-2">
           <div title={dealType === "SALES_DEAL" ? "Sales Deal" : "Internal Task"} className="shrink-0">
@@ -128,67 +131,34 @@ export function EditDealMainBar({
           )}
         </div>
 
-        {/* Customer / Company Row */}
-        {(companyDisplayName || companyName) && (
-          <div
-            className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-400 font-medium pl-0.5"
-            title={companyName || undefined}
-          >
-            <Building2 className="w-3 h-3 text-slate-500 shrink-0" />
-            <span className="truncate">{companyDisplayName || companyName}</span>
-            {companyDisplayName && companyDisplayName !== companyName && (
-              <span className="text-xs text-slate-500 truncate">({companyName})</span>
+        {/* Mobile prominent Account Pill (Desktop renders floating top-center pill on drawer edge) */}
+        {accountLabel && (
+          <div className="mt-1.5 flex md:hidden items-center">
+            {onAccountClick ? (
+              <button
+                type="button"
+                onClick={onAccountClick}
+                title={accountTitle}
+                className="h-6 px-2.5 rounded-full bg-[#242B16] border border-[#C7F33C]/65 hover:border-[#C7F33C] text-[#E6FA9C] text-[11.5px] font-semibold inline-flex items-center gap-1.5 max-w-full cursor-pointer transition-colors"
+              >
+                <Building2 className="w-3 h-3 text-[#C7F33C] shrink-0" />
+                <span className="truncate">{accountLabel}</span>
+              </button>
+            ) : (
+              <span
+                title={accountTitle}
+                className="h-6 px-2.5 rounded-full bg-[#242B16] border border-[#C7F33C]/65 text-[#E6FA9C] text-[11.5px] font-semibold inline-flex items-center gap-1.5 max-w-full"
+              >
+                <Building2 className="w-3 h-3 text-[#C7F33C] shrink-0" />
+                <span className="truncate">{accountLabel}</span>
+              </span>
             )}
           </div>
         )}
       </div>
 
-      {/* Right: AI Overview Toggle + Production Flow + Hamburger Menu & Close Button */}
+      {/* Right: Team Members + Production Flow + Hamburger Menu & Close Button */}
       <div className="flex items-center gap-1.5 shrink-0 relative">
-        {canToggleAi && onToggleAi && (
-          <button
-            type="button"
-            role="switch"
-            aria-checked={aiEnabled}
-            aria-label={aiEnabled ? "Pause AI Overview for this deal" : "Enable AI Overview for this deal"}
-            disabled={isTogglingAi}
-            onClick={onToggleAi}
-            title={
-              aiEnabled
-                ? "AI Overview is ON — Click to pause"
-                : "AI Overview is OFF — Click to enable"
-            }
-            className={`h-8 px-2.5 rounded-full border flex items-center gap-1.5 text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
-              aiEnabled
-                ? "border-[#4E4F50] bg-[#1E1F20] text-[#E8EAED] hover:border-[#C7F33C]/60"
-                : "border-[#3A3B3C] bg-[#1C1C1D] text-slate-400 hover:border-[#4E4F50] hover:text-slate-200"
-            }`}
-          >
-            <GeminiIcon
-              thinking={isTogglingAi}
-              className={`w-3.5 h-3.5 shrink-0 ${
-                aiEnabled || isTogglingAi ? "text-[#8AB4F8]" : "text-slate-500"
-              }`}
-            />
-            <span className="hidden sm:inline">AI</span>
-            <span
-              aria-hidden="true"
-              className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors ${
-                aiEnabled
-                  ? "bg-[#C7F33C] border-[#C7F33C]"
-                  : "bg-[#2A2B2D] border-[#4E4F50]"
-              }`}
-            >
-              <span
-                className={`inline-block h-2.5 w-2.5 rounded-full transition-transform ${
-                  aiEnabled ? "translate-x-3.5 bg-black" : "translate-x-0.5 bg-slate-400"
-                }`}
-              />
-            </span>
-          </button>
-        )}
-
-        {/* Team Members Counter Button (Opens Department-grouped DealMembersDrawer) */}
         {onOpenMembers && typeof memberCount === "number" && (
           <button
             type="button"
@@ -204,7 +174,6 @@ export function EditDealMainBar({
           </button>
         )}
 
-        {/* Square Production Flow Button (Sales Deal only) */}
         {dealType === "SALES_DEAL" &&
           showProductionFlowButton &&
           onProductionFlowClick && (
@@ -234,7 +203,6 @@ export function EditDealMainBar({
             </button>
           )}
 
-        {/* Hamburger Action Menu Button (opens standard DealActionsDrawer) */}
         {hasActions && (
           <button
             type="button"
@@ -247,12 +215,11 @@ export function EditDealMainBar({
           </button>
         )}
 
-        {/* Close Button */}
         <button
-          onClick={onClose}
           type="button"
-          aria-label="Close card panel"
+          onClick={onClose}
           className="p-2 hover:bg-[#3A3B3C] rounded-full transition-colors text-slate-400 hover:text-slate-200 cursor-pointer"
+          aria-label="Close panel"
         >
           <X className="w-4 h-4" />
         </button>

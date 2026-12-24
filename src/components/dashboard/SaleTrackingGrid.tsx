@@ -1,8 +1,9 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { Target } from "lucide-react";
 import type { AccountSaleProgress } from "@/lib/dashboard/sales-overview";
+import { evaluateTargetPace } from "@/lib/target-pace";
+import { TargetPaceBar } from "@/components/ui/TargetPaceBar";
 
 export type SortOption = "lowest" | "highest" | "alphabetical";
 
@@ -59,8 +60,22 @@ export function SaleTrackingGrid({ tracking, year, sortOption = "lowest" }: Sale
         {displayedItems.map((item) => {
           const isZeroTarget = item.target === 0;
           const percentage = item.percentage;
-          const isReached = percentage !== null && percentage >= 100;
-          const visualProgress = percentage === null ? 0 : Math.min(Math.max(percentage, 0), 100);
+          const summary = {
+            year,
+            currency: item.currency,
+            target: item.target,
+            actual: item.actual,
+            openPipeline: item.openPipeline ?? 0,
+          };
+          const pace = evaluateTargetPace(summary);
+          const pctToneClass =
+            pace.status === "achieved" || pace.status === "on_pace"
+              ? "text-[#C7F33C]"
+              : pace.status === "slightly_behind"
+                ? "text-[#F3D06B]"
+                : pace.status === "behind"
+                  ? "text-[#F07171]"
+                  : "text-slate-100";
 
           return (
             <article
@@ -73,63 +88,48 @@ export function SaleTrackingGrid({ tracking, year, sortOption = "lowest" }: Sale
                     <h3 className="font-semibold text-slate-100 truncate text-sm">
                       {item.accountName}
                     </h3>
-                    <div className="mt-1 text-xs text-slate-400">
+                    <div className="mt-1 text-xs text-slate-400 tabular-nums">
                       <div>
-                        {formatMoney(item.actual, item.currency)} /{" "}
-                        {formatMoney(item.target, item.currency)}
+                        <span className="text-slate-200 font-medium">
+                          {formatMoney(item.actual, item.currency)}
+                        </span>{" "}
+                        / {formatMoney(item.target, item.currency)}
                       </div>
-                      <div className="flex flex-wrap items-center gap-1 mt-0.5">
-                        {isZeroTarget ? (
-                          <span className="text-amber-400 font-medium">
-                            (Target is 0)
-                          </span>
-                        ) : isReached ? (
-                          <span className="text-[#C7F33C] font-medium">
-                            (Target achieved)
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">
-                            ({formatMoney(Math.max(item.target - item.actual, 0), item.currency)} remaining)
-                          </span>
-                        )}
-                        {item.excludedCurrencyDealCount > 0 && (
-                          <span className="text-slate-500 text-[11px]">
-                            ({item.excludedCurrencyDealCount} other currency {item.excludedCurrencyDealCount === 1 ? "deal" : "deals"} excluded)
-                          </span>
-                        )}
-                      </div>
+                      {(isZeroTarget || item.excludedCurrencyDealCount > 0) && (
+                        <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                          {isZeroTarget && (
+                            <span className="text-amber-400 font-medium">
+                              (Target is 0)
+                            </span>
+                          )}
+                          {item.excludedCurrencyDealCount > 0 && (
+                            <span className="text-slate-500 text-[11px]">
+                              ({item.excludedCurrencyDealCount} other currency{" "}
+                              {item.excludedCurrencyDealCount === 1 ? "deal" : "deals"} excluded)
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
 
-                  <div className="text-right shrink-0">
+                  <div className="text-right shrink-0 tabular-nums">
                     {percentage === null ? (
                       <span className="text-xs font-semibold text-slate-400">—</span>
                     ) : (
-                      <span
-                        className={`text-xl font-bold tracking-tight ${
-                          isReached ? "text-[#C7F33C]" : "text-slate-100"
-                        }`}
-                      >
+                      <span className={`text-xl font-bold tracking-tight ${pctToneClass}`}>
                         {Math.round(percentage)}%
                       </span>
                     )}
                   </div>
                 </div>
 
-                {/* Progress bar (Flat design, no gradient/shadow) */}
-                <div
-                  className="mt-6 h-2.5 overflow-hidden rounded-full bg-[#252728]"
-                  role="progressbar"
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={Math.round(visualProgress)}
-                  aria-label={`${item.accountName} target progress`}
-                >
-                  <div
-                    className="h-full rounded-full transition-all duration-300 bg-[#C7F33C]"
-                    style={{ width: `${visualProgress}%` }}
-                  />
-                </div>
+                <TargetPaceBar
+                  summary={summary}
+                  variant="detailed"
+                  trackClassName="bg-[#252728]"
+                  className="mt-4"
+                />
               </div>
             </article>
           );
@@ -142,7 +142,7 @@ export function SaleTrackingGrid({ tracking, year, sortOption = "lowest" }: Sale
           <button
             type="button"
             onClick={() => setShowAll((v) => !v)}
-            className="px-4 py-1.5 rounded-full border border-[#4E4F50] bg-[#3A3B3C] text-xs font-medium text-slate-300 hover:text-white hover:border-slate-300 transition-colors"
+            className="px-4 py-1.5 rounded-full border border-[#4E4F50] bg-[#3A3B3C] text-xs font-medium text-slate-300 hover:text-white hover:border-slate-300 transition-colors cursor-pointer"
           >
             {showAll ? "Show less" : `Show all ${tracking.length} accounts`}
           </button>

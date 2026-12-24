@@ -11,7 +11,7 @@ import {
 } from "@/lib/pusher";
 import { releaseAllChannels } from "@/lib/pusher-subscription-manager";
 import { mutate } from "swr";
-import { isAiActionPlanKey, isDealAiOverviewKey, isDealChannelsKey } from "@/lib/ai-agent/types";
+import { isDealAiOverviewKey, isDealChannelsKey } from "@/lib/ai-agent/types";
 
 export const DORMANCY_TIMEOUT_MS = 45_000; // 45 seconds after tab is hidden
 export const NOTIFICATIONS_CHANGED_EVENT = "my-crm:notifications-changed";
@@ -100,10 +100,9 @@ export function triggerTargetedRecovery() {
     window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED_EVENT));
   }
 
-  // 2. Active Pipeline board, AI action plans & mounted channels
+  // 2. Active Pipeline board, AI overviews & mounted channels
   if (typeof window !== "undefined" && window.location.pathname.startsWith("/pipeline")) {
     void mutate((key) => Array.isArray(key) && key[0] === "pipeline-deals");
-    void mutate(isAiActionPlanKey);
     void mutate(isDealAiOverviewKey);
     void mutate(isDealChannelsKey);
   }

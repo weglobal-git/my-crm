@@ -39,20 +39,6 @@ export const CRON_JOBS_REGISTRY = [
     expectedMaxAgeMinutes: 26 * 60, // Daily Vercel floor (or 15m external)
   },
   {
-    id: "ai-agent-batch",
-    label: "AI Agent Channel Batch Processor",
-    path: "/api/cron/ai-agent-batch",
-    scheduler: "external",
-    expectedMaxAgeMinutes: 60,
-  },
-  {
-    id: "ai-agent-watchdog",
-    label: "Sales AI Watchdog & Memory Consolidator",
-    path: "/api/cron/ai-agent-watchdog",
-    scheduler: "external",
-    expectedMaxAgeMinutes: 60,
-  },
-  {
     id: "calendar-reminders",
     label: "Calendar Reminder Worker",
     path: "/api/cron/calendar-reminders",

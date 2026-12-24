@@ -13,23 +13,21 @@ import {
   updateUserDetails
 } from "@/lib/actions/user";
 import { SettingsLayout, SettingsSidebar, SettingsSidebarItem, SettingsContent, SettingsGroup, SettingsRow } from '@/components/layout/SettingsLayout';
-import { HardDrive, Link2, Archive, Edit2, Shield, User as UserIcon, Briefcase, Plus, Check, X, Trash2, BrainCircuit, Loader2 } from 'lucide-react';
+import { HardDrive, Link2, Archive, Edit2, Shield, User as UserIcon, Briefcase, Plus, Check, X, Trash2, Loader2 } from 'lucide-react';
 import { useDialog } from '@/providers/DialogProvider';
 import Image from "next/image";
-import AiAutomationHealthPanel from "./AiAutomationHealthPanel";
 import SystemDashboardPanel from "./SystemDashboardPanel";
-import type { AiAutomationAdminOverview } from "@/lib/ai-agent/automation/automation-config-server";
 
 type UserWithDepts = User & { departments: Department[] };
-type Tab = 'dashboard' | 'integrations' | 'archiving' | 'ai_automation' | 'users_all' | string;
-interface Props { initialUsers?: UserWithDepts[]; initialDepartments?: Department[]; initialAiAutomation?: AiAutomationAdminOverview; currentUserRole?: string; }
+type Tab = 'dashboard' | 'integrations' | 'archiving' | 'users_all' | string;
+interface Props { initialUsers?: UserWithDepts[]; initialDepartments?: Department[]; currentUserRole?: string; }
 
 const fetchJson = async (url: string) => {
   const res = await fetch(url, { cache: 'no-store' });
   return res.json();
 };
 
-export default function SystemGeneralClient({ initialUsers = [], initialDepartments = [], initialAiAutomation, currentUserRole = "GENERAL" }: Props) {
+export default function SystemGeneralClient({ initialUsers = [], initialDepartments = [], currentUserRole = "GENERAL" }: Props) {
   const { toast, confirm } = useDialog();
   const { mutate: mutateSwr } = useSWRConfig();
   const [activeTab, setActiveTab] = useState<Tab>('dashboard');
@@ -356,9 +354,6 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
             <SettingsSidebarItem icon={<HardDrive />} label="Dashboard" isActive={activeTab === 'dashboard'} onClick={() => setActiveTab('dashboard')} iconBgColor="bg-slate-800" />
             <SettingsSidebarItem icon={<Link2 />} label="Integrations" isActive={activeTab === 'integrations'} onClick={() => setActiveTab('integrations')} iconBgColor="bg-indigo-500" />
             <SettingsSidebarItem icon={<Archive />} label="Archiving Policy" isActive={activeTab === 'archiving'} onClick={() => setActiveTab('archiving')} iconBgColor="bg-rose-500" />
-            {initialAiAutomation && (
-              <SettingsSidebarItem icon={<BrainCircuit />} label="AI Automation" isActive={activeTab === 'ai_automation'} onClick={() => setActiveTab('ai_automation')} iconBgColor="bg-emerald-600" />
-            )}
           </div>
 
           <div>
@@ -414,9 +409,6 @@ export default function SystemGeneralClient({ initialUsers = [], initialDepartme
         </SettingsSidebar>
 
         {/* Right Content Area */}
-        {activeTab === 'ai_automation' && initialAiAutomation && (
-          <AiAutomationHealthPanel initialOverview={initialAiAutomation} />
-        )}
         {activeTab === 'dashboard' && (
           <SystemDashboardPanel
             isAdmin={isAdmin}

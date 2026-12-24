@@ -22,15 +22,15 @@ test("cron-health-core: classifies HEALTHY, STALE, ERROR, and NEVER_RUN accurate
     durationMs: 85,
     now: new Date("2026-12-18T09:00:00.000Z"), // 60m ago > 15m expectedMaxAgeMinutes
   });
-  map = upsertCronHeartbeatEntry(map, "ai-agent-watchdog", {
+  map = upsertCronHeartbeatEntry(map, "calendar-reminders", {
     status: "ok",
     durationMs: 420,
     now: new Date("2026-12-18T09:30:00.000Z"),
   });
-  map = upsertCronHeartbeatEntry(map, "ai-agent-watchdog", {
+  map = upsertCronHeartbeatEntry(map, "calendar-reminders", {
     status: "error",
     durationMs: 310,
-    error: "Gemini API timeout",
+    error: "Calendar dispatch timeout",
     now: new Date("2026-12-18T09:55:00.000Z"),
   });
 
@@ -53,10 +53,10 @@ test("cron-health-core: classifies HEALTHY, STALE, ERROR, and NEVER_RUN accurate
   assert.equal(slaJob?.ageMinutes, 60);
   assert.equal(slaJob?.overdueByMinutes, 45);
 
-  const watchdogJob = snapshot.jobs.find((j) => j.id === "ai-agent-watchdog");
-  assert.equal(watchdogJob?.health, "ERROR");
-  assert.equal(watchdogJob?.error, "Gemini API timeout");
-  assert.equal(watchdogJob?.lastSuccessAt, "2026-12-18T09:30:00.000Z");
+  const reminderJob = snapshot.jobs.find((j) => j.id === "calendar-reminders");
+  assert.equal(reminderJob?.health, "ERROR");
+  assert.equal(reminderJob?.error, "Calendar dispatch timeout");
+  assert.equal(reminderJob?.lastSuccessAt, "2026-12-18T09:30:00.000Z");
 });
 
 test("cron-health-core: recovers gracefully from malformed JSON and unknown job IDs", () => {

@@ -8,6 +8,7 @@ import { getUserVisibleMenuKeys } from '@/lib/actions/permission';
 import { getBangkokYear, SUPPORTED_SALES_CURRENCIES } from '@/lib/dashboard/sales-overview';
 import { dispatchDashboardInvalidation } from '@/lib/dashboard/dashboard-realtime-server';
 import { actionFail, actionOk, type ActionResult } from '@/lib/contact/action-result';
+import { getSingleAccountTargetProgressMap } from '@/lib/target-pace-server';
 
 const SALE_TARGET_TX_OPTIONS = {
   maxWait: 10_000,
@@ -35,16 +36,21 @@ export type CompanySaleTargetDTO = {
   amount: string;
   currency: string;
   updatedAt: string;
+  actual?: number;
+  openPipeline?: number;
 };
 
-function toDTO(target: {
-  id: string;
-  companyId: string;
-  year: number;
-  amount: Prisma.Decimal;
-  currency: string;
-  updatedAt: Date;
-}): CompanySaleTargetDTO {
+function toDTO(
+  target: {
+    id: string;
+    companyId: string;
+    year: number;
+    amount: Prisma.Decimal;
+    currency: string;
+    updatedAt: Date;
+  },
+  progress?: { actual: number; openPipeline: number }
+): CompanySaleTargetDTO {
   return {
     id: target.id,
     companyId: target.companyId,
@@ -52,6 +58,7 @@ function toDTO(target: {
     amount: target.amount.toFixed(2),
     currency: target.currency,
     updatedAt: target.updatedAt.toISOString(),
+    ...(progress ? { actual: progress.actual, openPipeline: progress.openPipeline } : {}),
   };
 }
 
@@ -100,7 +107,13 @@ export async function getCompanySaleTargets(companyIdInput: string): Promise<Com
     where: { companyId, year: { lte: getBangkokYear() } },
     orderBy: [{ year: 'desc' }, { currency: 'asc' }],
   });
-  return targets.map(toDTO);
+  const progressMap = await getSingleAccountTargetProgressMap(
+    companyId,
+    targets.map((t) => t.year)
+  );
+  return targets.map((t) =>
+    toDTO(t, progressMap.get(`${t.year}::${t.currency}`) ?? { actual: 0, openPipeline: 0 })
+  );
 }
 
 export async function upsertCompanySaleTargetSafe(input: {

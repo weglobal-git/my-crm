@@ -18,7 +18,21 @@ import {
   extractPrimaryStepPayloadText,
   isInternalTelemetryPattern,
 } from './learning-policy';
-import { parseJsonObject, parseRawExamples } from './plan-serialization';
+
+function parseJsonObject(val: unknown): Record<string, unknown> {
+  if (val && typeof val === 'object' && !Array.isArray(val)) {
+    return val as Record<string, unknown>;
+  }
+  return {};
+}
+
+function parseRawExamples(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .map((v) => v.trim())
+    .slice(0, 5);
+}
 
 /**
  * Layer 1 (Clean Telemetry Capture — Zero Prompt Pollution):

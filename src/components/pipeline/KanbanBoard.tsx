@@ -24,7 +24,6 @@ import type { PipelineCardDensity } from "@/lib/pipeline-card-density-shared";
 import { useCompanyHolidays, useUserLeaves } from "@/lib/useCompanyHolidays";
 import type { UserLeaveDTO } from "@/lib/actions/holiday";
 import type { PendingAcceleratorInfo } from "@/lib/actions/ai-accelerator";
-import type { AgentActionPlanDTO } from "@/lib/ai-agent/types";
 import {
   getStoredPinnedDealIdsClient,
   saveStoredPinnedDealIdsClient,
@@ -60,10 +59,6 @@ type PipelineUpdateEvent = {
   logId?: string;
   nextLatestLog?: OpportunityWithRelations['activityLogs'][number] | null;
   deal?: OpportunityWithRelations;
-  plan?: AgentActionPlanDTO | null;
-  hasPendingAiPlan?: boolean;
-  aiEnabled?: boolean;
-  aiRiskLevel?: string | null;
   revision?: number;
   mutationId?: string;
   summary?: {
@@ -233,7 +228,7 @@ export function KanbanBoard({
   const [hasMoreCompleted, setHasMoreCompleted] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
 
-  // Manager Call retired in Slice 1; AI Pending state travels directly on Opportunity.hasPendingAiPlan
+  // Legacy accelerator & AI Manager badges retired
   void initialPendingAccelerators;
   const pendingAcceleratorsMap = EMPTY_PENDING_ACCELERATORS;
   const boardGmailAlertCompanyIds = useBoardGmailAlerts(rawOpportunities, !isCompletedTab);
@@ -792,40 +787,6 @@ export function KanbanBoard({
             return opp;
           })
         );
-      } else if (data?.action === 'AI_ACTION_PLAN_UPDATED' && data.dealId) {
-        const dealId = data.dealId;
-        if (data.plan !== undefined) {
-          void globalMutate(
-            ['deal-ai-action-plan', dealId],
-            { success: true, data: data.plan },
-            false
-          );
-        }
-        if (data.hasPendingAiPlan === true) {
-          void globalMutate(['deal-ai-overview', dealId]);
-        }
-        const currentPool =
-          rawOpportunitiesRef.current ??
-          (tabRef.current === initialTabRef.current ? initialOpportunitiesRef.current : undefined);
-        if (!currentPool?.some((opp) => opp.id === dealId)) {
-          // User has access to this card (e.g. newly invited member or department AI inbox card)
-          // but it isn't in local SWR cache yet — revalidate once so the card appears automatically.
-          void mutate();
-          return;
-        }
-        void updatePipelineDealsCacheRef.current((source) =>
-          source.map((opp) =>
-            opp.id === dealId
-              ? {
-                  ...opp,
-                  ...(data.hasPendingAiPlan !== undefined ? { hasPendingAiPlan: data.hasPendingAiPlan } : {}),
-                  ...(data.aiEnabled !== undefined ? { aiEnabled: data.aiEnabled } : {}),
-                  ...(data.aiRiskLevel !== undefined ? { aiRiskLevel: data.aiRiskLevel } : {}),
-                }
-              : opp
-          )
-        );
-        return;
       } else if (data?.action === 'DEAL_ACCELERATORS_UPDATED') {
         // Legacy Manager Call event retired in Slice 1
         return;

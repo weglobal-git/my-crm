@@ -57,6 +57,8 @@ export interface SlideOverPanelProps {
   hideHeader?: boolean;
   noBodyPadding?: boolean;
   bottomDockId?: string;
+  /** Optional floating top-center pill straddling the desktop top border of the drawer (e.g. Account badge). */
+  topBadge?: React.ReactNode;
   /** Optional smooth left-expanding split companion host (e.g. side-by-side AI Mode or Document Preview on desktop). */
   leftCompanionOpen?: boolean;
   leftCompanionHostId?: string;
@@ -100,6 +102,7 @@ export function SlideOverPanel({
   hideHeader = false,
   noBodyPadding = false,
   bottomDockId,
+  topBadge,
   leftCompanionOpen = false,
   leftCompanionHostId,
   leftCompanionWidth = "ai",
@@ -247,14 +250,26 @@ export function SlideOverPanel({
           )}
 
           <div
-            className={`relative flex flex-col flex-1 min-h-0 min-w-0 overflow-hidden ${
+            className={`relative flex flex-col flex-1 min-h-0 min-w-0 ${
               hasLeftCompanion
-                ? `pointer-events-auto z-10 w-full md:w-[640px] lg:w-[640px] lg:flex-none lg:shrink-0 bg-[#252728] border-0 md:border border-[#3A3B3C] rounded-none md:rounded-2xl transition-[border-radius] duration-200 ${
-                    leftCompanionOpen ? "lg:rounded-l-none" : ""
-                  }`
-                : "w-full"
+                ? "pointer-events-auto z-10 w-full md:w-[640px] lg:w-[640px] lg:flex-none lg:shrink-0 h-full"
+                : "w-full h-full"
             }`}
           >
+            {topBadge && (
+              <div className="hidden md:flex absolute -top-3.5 left-1/2 -translate-x-1/2 z-30 pointer-events-auto">
+                {topBadge}
+              </div>
+            )}
+            <div
+              className={`relative flex flex-col flex-1 min-h-0 min-w-0 overflow-hidden w-full h-full ${
+                hasLeftCompanion
+                  ? `bg-[#252728] border-0 md:border border-[#3A3B3C] rounded-none md:rounded-2xl transition-[border-radius] duration-200 ${
+                      leftCompanionOpen ? "lg:rounded-l-none" : ""
+                    }`
+                  : ""
+              }`}
+            >
             <div className="flex flex-col md:flex-row flex-1 min-h-0 w-full overflow-hidden">
             {tabs && tabs.length > 0 && (
               <div className="hidden md:flex w-16 bg-[#252728] border-r border-[#1C1C1D] flex-col items-center py-4 gap-3 shrink-0 z-10">
@@ -385,6 +400,7 @@ export function SlideOverPanel({
               })}
             </div>
           )}
+          </div>
           </div>
         </div>
         </SlideOverCompanionContext.Provider>

@@ -1,9 +1,7 @@
 import type { AiOverviewScope, DealAiOverviewDTO } from "./types";
-import { fetchDealAiOverview } from "@/lib/pipeline-drawer-fetchers";
 
 const STORAGE_KEY = "sb_crm_ai_overview_cache_v3";
 const MAX_ENTRIES = 60;
-const PROBE_COOLDOWN_MS = 60_000;
 
 interface StoredOverviewEntry {
   overview: DealAiOverviewDTO;
@@ -11,7 +9,6 @@ interface StoredOverviewEntry {
 }
 
 const memoryCache = new Map<string, StoredOverviewEntry>();
-const recentProbeTimestamps = new Map<string, number>();
 let hydratedFromStorage = false;
 
 function makeKey(dealId: string, scope: AiOverviewScope): string {
@@ -88,35 +85,4 @@ export function writeCachedDealOverview(
     savedAt: Date.now(),
   });
   flushToSessionStorage();
-}
-
-/**
- * Zero-token hover prefetch: probes `/api/pipeline/drawer/ai-overview?cacheOnly=1`
- * (1 single DB lookup, never invokes Gemini) so clicking a cached card renders in 0ms.
- */
-export function prefetchCachedDealOverview(
-  dealId: string,
-  scope: AiOverviewScope = "activity",
-  onSeed?: (res: { success: boolean; data: DealAiOverviewDTO }) => void
-): void {
-  if (!dealId) return;
-  if (readCachedDealOverview(dealId, scope)) return;
-
-  const key = makeKey(dealId, scope);
-  const now = Date.now();
-  const lastProbe = recentProbeTimestamps.get(key) ?? 0;
-  if (now - lastProbe < PROBE_COOLDOWN_MS) return;
-  if (recentProbeTimestamps.size > 300) recentProbeTimestamps.clear();
-  recentProbeTimestamps.set(key, now);
-
-  void fetchDealAiOverview(dealId, { scope, cacheOnly: true })
-    .then((res) => {
-      if (res.success && res.data) {
-        writeCachedDealOverview(dealId, scope, res.data);
-        onSeed?.({ success: true, data: res.data });
-      }
-    })
-    .catch(() => {
-      // Hover prefetch is strictly best-effort
-    });
 }

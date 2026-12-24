@@ -6,10 +6,8 @@ import {
   buildAiVerifiedActivityContent,
   computeRuleApprovalRate,
   computeStepFeedbackScore,
-  dealAiActionPlanKey,
   dealAiOverviewKey,
   dealChannelsKey,
-  isAiActionPlanKey,
   isDealAiOverviewKey,
   isDealChannelsKey,
   isExternalCustomerStep,
@@ -44,10 +42,6 @@ import {
   selectActivePlaybookRulesForPrompt,
   validateConsolidationDecision,
 } from './learning-policy';
-import {
-  evaluateWatchdogEligibility,
-  isWithinStaffWorkingHours,
-} from './watchdog-policy';
 import {
   expandThaiCosmeticSearchText,
   filterUnknownProductTerms,
@@ -308,7 +302,7 @@ test('ai-agent access policy: Export salesperson can view & claim unclaimed AI A
   assert.equal(whereClause.OR?.length, 3);
 });
 
-test('ai-agent board sort: hasPendingAiPlan floats above Red Card and Normal Card', () => {
+test('ai-agent board sort: Red Card sorts above Normal Card regardless of legacy hasPendingAiPlan', () => {
   const now = new Date('2026-11-25T10:00:00+07:00');
   const stale = new Date('2026-11-01T09:00:00+07:00');
 
@@ -359,19 +353,12 @@ test('ai-agent board sort: hasPendingAiPlan floats above Red Card and Normal Car
   const sorted = sortDeals([normalCard, redCard, aiPendingCard]);
   assert.deepEqual(
     sorted.map((d) => d.id),
-    ['ai-pending', 'red', 'normal'],
-    'AI pending cards sort ahead of Red and Normal cards'
+    ['red', 'ai-pending', 'normal'],
+    'Red SLA cards ALWAYS sort ahead of normal cards regardless of legacy hasPendingAiPlan flag'
   );
 });
 
 test('ai-agent SWR key factory enforces strict on-demand boundary', () => {
-  assert.equal(dealAiActionPlanKey('deal-1', 'activity', false, true), null, 'Closed drawer returns null');
-  assert.equal(dealAiActionPlanKey('deal-1', 'notes', true, true), null, 'Inactive tab returns null');
-  assert.equal(dealAiActionPlanKey('deal-1', 'activity', true, false), null, 'No pending plan returns null');
-  assert.deepEqual(dealAiActionPlanKey('deal-1', 'activity', true, true), ['deal-ai-action-plan', 'deal-1']);
-  assert.equal(isAiActionPlanKey(['deal-ai-action-plan', 'deal-1']), true);
-  assert.equal(isAiActionPlanKey(['pipeline-deals', 'u1']), false);
-
   assert.equal(dealChannelsKey('deal-1', 'activity', true), null, 'Channels only load on Bot summary tab');
   assert.equal(dealChannelsKey('deal-1', 'summary', false), null, 'Closed drawer returns null');
   assert.deepEqual(dealChannelsKey('deal-1', 'summary', true), ['deal-ai-channels', 'deal-1']);
@@ -733,186 +720,6 @@ test('4-layer AI learning: Conflict Arbitrator validator blocks hallucinated rul
   assert.equal(validSupersede.action, 'SUPERSEDE');
   assert.equal(validSupersede.targetRuleId, 'rule-old-1');
   assert.equal(validSupersede.scopeKey, 'GLOBAL');
-});
-
-test('sales auto-watchdog: prioritizes unanswered customer chats (>=2 working hours) and enforces 72h stale cooldown', () => {
-  // Monday 2026-11-30 14:00 Bangkok (active working hours)
-  const now = new Date('2026-11-30T14:00:00+07:00');
-  const threeHoursAgo = new Date('2026-11-30T11:00:00+07:00');
-  const oneHourAgo = new Date('2026-11-30T13:00:00+07:00');
-  const twentyHoursAgo = new Date('2026-11-29T18:00:00+07:00');
-  const fourDaysAgo = new Date('2026-11-26T10:00:00+07:00');
-  const twentyDaysAgo = new Date('2026-11-10T10:00:00+07:00');
-
-  // 1. Unanswered customer chat >= 2 working hours triggers immediately even if card already has unread flag
-  const unanswered = evaluateWatchdogEligibility({
-    dealId: 'deal-chat',
-    aiEnabled: true,
-    status: 'OPEN',
-    hasPendingAiPlan: true,
-    hasSynthesizedPendingPlan: false,
-    dueDate: null,
-    createdAt: twentyDaysAgo,
-    latestActivityAt: twentyHoursAgo,
-    latestPlanAt: twentyHoursAgo,
-    latestCustomerMessageAt: threeHoursAgo,
-    latestStaffMessageAt: twentyHoursAgo,
-    hasInteractiveChat: true,
-    now,
-  });
-  assert.equal(unanswered.eligible, true);
-  assert.equal(unanswered.reason, 'WATCHDOG_UNANSWERED');
-
-  // 2. Customer chat already answered by staff does NOT trigger WATCHDOG_UNANSWERED
-  const answered = evaluateWatchdogEligibility({
-    dealId: 'deal-answered',
-    aiEnabled: true,
-    status: 'OPEN',
-    hasPendingAiPlan: false,
-    dueDate: null,
-    createdAt: twentyDaysAgo,
-    latestActivityAt: oneHourAgo,
-    latestPlanAt: twentyHoursAgo,
-    latestCustomerMessageAt: threeHoursAgo,
-    latestStaffMessageAt: oneHourAgo,
-    hasInteractiveChat: true,
-    now,
-  });
-  assert.equal(answered.eligible, false);
-
-  // 3. Stale RED card within 72h cooldown does NOT spam Sales
-  const staleWithinCooldown = evaluateWatchdogEligibility({
-    dealId: 'deal-stale-cool',
-    aiEnabled: true,
-    status: 'OPEN',
-    hasPendingAiPlan: false,
-    dueDate: null,
-    createdAt: twentyDaysAgo,
-    latestActivityAt: twentyDaysAgo,
-    latestPlanAt: twentyHoursAgo,
-    latestCustomerMessageAt: null,
-    latestStaffMessageAt: null,
-    hasInteractiveChat: false,
-    now,
-  });
-  assert.equal(staleWithinCooldown.eligible, false);
-
-  // 4. Stale RED card past 72h cooldown IS eligible for WATCHDOG_STALE
-  const stalePastCooldown = evaluateWatchdogEligibility({
-    dealId: 'deal-stale-due',
-    aiEnabled: true,
-    status: 'OPEN',
-    hasPendingAiPlan: false,
-    dueDate: null,
-    createdAt: twentyDaysAgo,
-    latestActivityAt: twentyDaysAgo,
-    latestPlanAt: fourDaysAgo,
-    latestCustomerMessageAt: null,
-    latestStaffMessageAt: null,
-    hasInteractiveChat: false,
-    now,
-  });
-  assert.equal(stalePastCooldown.eligible, true);
-  assert.equal(stalePastCooldown.reason, 'WATCHDOG_STALE');
-  assert.ok(unanswered.priority > stalePastCooldown.priority);
-});
-
-test('sales auto-watchdog: respects Bangkok working hours (08:00-17:00), Sundays, holidays, personal leaves & overnight 2h SLA', () => {
-  const mondayNight = new Date('2026-11-30T22:00:00+07:00');
-  const midnightCheck = new Date('2026-11-30T23:55:00+07:00');
-  const tuesday9am = new Date('2026-12-01T09:00:00+07:00'); // Only 1 working hour elapsed
-  const tuesday1005am = new Date('2026-12-01T10:05:00+07:00'); // 2h 5m working time elapsed
-  const sundayAfternoon = new Date('2026-11-29T14:00:00+07:00');
-
-  assert.equal(isWithinStaffWorkingHours(midnightCheck), false, 'Night is off-duty');
-  assert.equal(isWithinStaffWorkingHours(sundayAfternoon), false, 'Sunday is off-duty');
-  assert.equal(isWithinStaffWorkingHours(tuesday1005am), true, 'Tuesday 10:05 is active working hours');
-  assert.equal(
-    isWithinStaffWorkingHours(tuesday1005am, new Set(['2026-12-01'])),
-    false,
-    'Company holiday pauses Watchdog'
-  );
-  assert.equal(
-    isWithinStaffWorkingHours(tuesday1005am, new Set(), new Set(['2026-12-01'])),
-    false,
-    'Owner personal leave pauses Watchdog'
-  );
-
-  // Overnight customer message at 22:00 MUST NOT wake staff at midnight
-  const atMidnight = evaluateWatchdogEligibility({
-    dealId: 'deal-night',
-    aiEnabled: true,
-    status: 'OPEN',
-    hasPendingAiPlan: true,
-    hasSynthesizedPendingPlan: false,
-    dueDate: null,
-    createdAt: new Date('2026-11-20T09:00:00+07:00'),
-    latestActivityAt: new Date('2026-11-30T15:00:00+07:00'),
-    latestPlanAt: null,
-    latestCustomerMessageAt: mondayNight,
-    latestStaffMessageAt: new Date('2026-11-30T15:00:00+07:00'),
-    hasInteractiveChat: true,
-    now: midnightCheck,
-  });
-  assert.equal(atMidnight.eligible, false);
-  assert.equal(atMidnight.skippedOutsideWorkHours, true);
-
-  // At 09:00 next morning, only 1 working hour elapsed -> still wait until 10:00
-  const at9am = evaluateWatchdogEligibility({
-    dealId: 'deal-night',
-    aiEnabled: true,
-    status: 'OPEN',
-    hasPendingAiPlan: true,
-    hasSynthesizedPendingPlan: false,
-    dueDate: null,
-    createdAt: new Date('2026-11-20T09:00:00+07:00'),
-    latestActivityAt: new Date('2026-11-30T15:00:00+07:00'),
-    latestPlanAt: null,
-    latestCustomerMessageAt: mondayNight,
-    latestStaffMessageAt: new Date('2026-11-30T15:00:00+07:00'),
-    hasInteractiveChat: true,
-    now: tuesday9am,
-  });
-  assert.equal(at9am.eligible, false);
-
-  // At 10:05 next morning (2h 5m working time), Watchdog alerts Sales cleanly
-  const at1005am = evaluateWatchdogEligibility({
-    dealId: 'deal-night',
-    aiEnabled: true,
-    status: 'OPEN',
-    hasPendingAiPlan: true,
-    hasSynthesizedPendingPlan: false,
-    dueDate: null,
-    createdAt: new Date('2026-11-20T09:00:00+07:00'),
-    latestActivityAt: new Date('2026-11-30T15:00:00+07:00'),
-    latestPlanAt: null,
-    latestCustomerMessageAt: mondayNight,
-    latestStaffMessageAt: new Date('2026-11-30T15:00:00+07:00'),
-    hasInteractiveChat: true,
-    now: tuesday1005am,
-  });
-  assert.equal(at1005am.eligible, true);
-  assert.equal(at1005am.reason, 'WATCHDOG_UNANSWERED');
-
-  // If owner is on personal leave on Tuesday 2026-12-01, do NOT buzz them
-  const onLeave = evaluateWatchdogEligibility({
-    dealId: 'deal-night',
-    aiEnabled: true,
-    status: 'OPEN',
-    hasPendingAiPlan: true,
-    hasSynthesizedPendingPlan: false,
-    dueDate: null,
-    createdAt: new Date('2026-11-20T09:00:00+07:00'),
-    latestActivityAt: new Date('2026-11-30T15:00:00+07:00'),
-    latestPlanAt: null,
-    latestCustomerMessageAt: mondayNight,
-    latestStaffMessageAt: new Date('2026-11-30T15:00:00+07:00'),
-    hasInteractiveChat: true,
-    ownerPersonalLeaves: new Set(['2026-12-01']),
-    now: tuesday1005am,
-  });
-  assert.equal(onLeave.eligible, false);
-  assert.equal(onLeave.skippedOutsideWorkHours, true);
 });
 
 test('AI Quick Quote fixes: protects high-trust GLOBAL alias with CUSTOMER override and ranks relevant hints first', () => {

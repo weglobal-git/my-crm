@@ -1,24 +1,15 @@
 'use server';
 
-import prisma from '@/lib/prisma';
 import { resolveAccessContext } from '@/lib/access/access-context';
 import { requireAnyMenuPermission } from '@/lib/access/menu-guard';
 import { requireOpportunityAccess, requirePipelineActor } from '@/lib/pipeline-security';
 import {
-  approveAiActionPlanForActor,
   bindChannelToDealForActor,
-  cancelAiActionPlanForActor,
   createManualAgentLearningRuleForActor,
   deleteAgentLearningRuleForActor,
-  generateDealAiActionPlanForActor,
   getDealChannelBindingsForDeal,
-  getPendingAiActionPlanForDeal,
   listAgentLearningRulesForActor,
-  markAiAdviceHelpfulForActor,
-  saveAiAdviceAsTodoForActor,
-  toggleOpportunityAiEnabledForActor,
   unbindChannelFromDealForActor,
-  undoAutoExecutedActivityForActor,
   updateAgentLearningRuleFlagsForActor,
 } from '@/lib/ai-agent/service';
 import {
@@ -30,7 +21,6 @@ import {
   executeDealAiAdvisorActionForActor,
   getOrGenerateDealAiOverviewForActor,
   listCatalogOptionsForProductBrain,
-  markDealAiHandledForActor,
   resolveDealUnknownProductForActor,
 } from '@/lib/ai-agent/overview';
 import {
@@ -40,72 +30,18 @@ import {
 import type { BilingualSyncResult } from '@/lib/ai-agent/bilingual-draft-core';
 import type { GmailOutgoingAttachment } from '@/lib/gmail/gmail-mime-core';
 import type {
-  AgentActionPlanDTO,
   AgentLearningRuleDTO,
-  AgentStepDecisionInput,
   AiAdvisorActionType,
   AiAdvisorAskResponse,
   AiAdvisorChatMessage,
-  AiCancelReasonTag,
-  AiChannelPlatform,
   AiHighlightAnnotation,
   AiLearningRuleCategory,
   AiMemoryConsolidationResult,
-  AiOverviewScope, CatalogProductPickerOption,
+  AiOverviewScope,
+  CatalogProductPickerOption,
   DealAiOverviewDTO,
   DealChannelBindingsResponse,
 } from '@/lib/ai-agent/types';
-
-export async function toggleOpportunityAiEnabled(dealId: string, enabled: boolean) {
-  const context = await resolveAccessContext();
-  const { actor } = await requireOpportunityAccess(dealId, {
-    context,
-    capability: 'deal:toggle_ai',
-  });
-  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
-  return toggleOpportunityAiEnabledForActor(actor, dealId, Boolean(enabled));
-}
-
-export async function getDealPendingAiActionPlan(
-  dealId: string
-): Promise<{ success: boolean; data?: AgentActionPlanDTO | null; error?: string }> {
-  try {
-    const context = await resolveAccessContext();
-    const { actor } = await requireOpportunityAccess(dealId, {
-      context,
-      capability: 'deal:view',
-    });
-    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
-    const plan = await getPendingAiActionPlanForDeal(dealId, actor);
-    return { success: true, data: plan };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to load AI Action Plan';
-    return { success: false, error: msg };
-  }
-}
-
-export async function generateDealAiActionPlan(
-  dealId: string,
-  options?: { pastedChatText?: string; channelHint?: AiChannelPlatform }
-): Promise<{ success: boolean; data?: AgentActionPlanDTO; error?: string }> {
-  try {
-    const context = await resolveAccessContext();
-    const { actor } = await requireOpportunityAccess(dealId, {
-      context,
-      capability: 'deal:decide_ai_plan',
-    });
-    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
-    const res = await generateDealAiActionPlanForActor(actor, dealId, {
-      pastedChatText: options?.pastedChatText,
-      channelHint: options?.channelHint,
-      triggerSource: options?.pastedChatText?.trim() ? 'MANUAL_CHAT_PASTE' : 'AUTO_CONTEXT_ANALYZE',
-    });
-    return { success: res.success, data: res.plan, error: res.error };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Failed to generate AI Action Plan';
-    return { success: false, error: msg };
-  }
-}
 
 export async function getDealChannelBindings(
   dealId: string
@@ -161,89 +97,6 @@ export async function unbindChannelFromDeal(dealId: string, threadId: string) {
   }
 }
 
-export async function approveDealAiActionPlan(input: {
-  planId: string;
-  decisions: AgentStepDecisionInput[];
-}) {
-  const planMeta = await prisma.agentActionPlan.findUnique({
-    where: { id: input.planId },
-    select: { opportunityId: true },
-  });
-  if (!planMeta) {
-    return { success: false, error: 'ไม่พบแผนงาน AI นี้' };
-  }
-
-  const context = await resolveAccessContext();
-  const { actor } = await requireOpportunityAccess(planMeta.opportunityId, {
-    context,
-    capability: 'deal:decide_ai_plan',
-  });
-  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
-
-  return approveAiActionPlanForActor(actor, input);
-}
-
-export async function cancelDealAiActionPlan(input: {
-  planId: string;
-  cancelReasonTag?: AiCancelReasonTag;
-  feedbackNote?: string;
-}) {
-  const planMeta = await prisma.agentActionPlan.findUnique({
-    where: { id: input.planId },
-    select: { opportunityId: true },
-  });
-  if (!planMeta) {
-    return { success: false, error: 'ไม่พบแผนงาน AI นี้' };
-  }
-
-  const context = await resolveAccessContext();
-  const { actor } = await requireOpportunityAccess(planMeta.opportunityId, {
-    context,
-    capability: 'deal:decide_ai_plan',
-  });
-  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
-
-  return cancelAiActionPlanForActor(actor, input);
-}
-
-export async function saveAiAdviceAsTodo(planId: string) {
-  const planMeta = await prisma.agentActionPlan.findUnique({
-    where: { id: planId },
-    select: { opportunityId: true },
-  });
-  if (!planMeta) {
-    return { success: false, error: 'ไม่พบคำแนะนำ AI นี้' };
-  }
-
-  const context = await resolveAccessContext();
-  const { actor } = await requireOpportunityAccess(planMeta.opportunityId, {
-    context,
-    capability: 'deal:decide_ai_plan',
-  });
-  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
-
-  return saveAiAdviceAsTodoForActor(actor, planId);
-}
-
-export async function markAiAdviceHelpful(planId: string) {
-  const planMeta = await prisma.agentActionPlan.findUnique({
-    where: { id: planId },
-    select: { opportunityId: true },
-  });
-  if (!planMeta) {
-    return { success: false, error: 'ไม่พบคำแนะนำ AI นี้' };
-  }
-
-  const context = await resolveAccessContext();
-  const { actor } = await requireOpportunityAccess(planMeta.opportunityId, {
-    context,
-    capability: 'deal:decide_ai_plan',
-  });
-  await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
-
-  return markAiAdviceHelpfulForActor(actor, planId);
-}
-
 export async function getAgentLearningRules(params?: {
   companyId?: string | null;
   search?: string;
@@ -293,7 +146,7 @@ export async function runAgentMemoryConsolidation(options?: {
     if (actor.role !== 'ADMIN' && actor.role !== 'MANAGEMENT') {
       return {
         success: false,
-        error: 'เฉพาะ Admin หรือ Management เท่านั้นที่สั่งวิเคราะห์และจัดระเบียบความจำ AI ได้',
+        error: 'Only Admin or Management can run AI memory consolidation.',
       };
     }
     const result = await consolidateAgentLearningMemory({
@@ -306,7 +159,7 @@ export async function runAgentMemoryConsolidation(options?: {
   } catch (err) {
     return {
       success: false,
-      error: err instanceof Error ? err.message : 'ไม่สามารถจัดระเบียบความจำ AI ได้',
+      error: err instanceof Error ? err.message : 'Failed to consolidate AI memory',
     };
   }
 }
@@ -323,13 +176,13 @@ export async function reviewProposedAgentLearningRule(input: {
   } catch (err) {
     return {
       success: false,
-      error: err instanceof Error ? err.message : 'ไม่สามารถบันทึกผลการอนุมัติได้',
+      error: err instanceof Error ? err.message : 'Failed to save rule review',
     };
   }
 }
 
 // =============================================================================
-// Google-Style AI Overview + Ask Anything Sales Advisor + Shared Product Brain
+// On-Demand Google-Style AI Overview + Ask Anything AI Mode + Product Brain
 // =============================================================================
 
 export async function getDealAiOverview(
@@ -356,7 +209,8 @@ export async function getDealAiOverview(
 }
 
 export async function askDealAiAdvisor(input: {
-  dealId: string; scope?: AiOverviewScope;
+  dealId: string;
+  scope?: AiOverviewScope;
   question: string;
   history?: AiAdvisorChatMessage[];
   requestedActionType?: AiAdvisorActionType;
@@ -373,7 +227,7 @@ export async function askDealAiAdvisor(input: {
   } catch (err) {
     return {
       success: false,
-      error: err instanceof Error ? err.message : 'Failed to get AI Advisor response',
+      error: err instanceof Error ? err.message : 'Failed to get AI Mode response',
     };
   }
 }
@@ -384,10 +238,18 @@ export async function executeDealAiAdvisorAction(input: {
   draftText: string;
   originalDraftText?: string;
   channel?: 'LINE_GROUP' | 'WHATSAPP_COEX' | 'EMAIL' | null;
-  emailTo?: string | null; emailCc?: string | null; emailBcc?: string | null;
-  emailSubject?: string | null; emailMailboxSlot?: 'primary' | 'secondary' | null; emailSenderMode?: 'team' | 'personal' | null;
-  emailThreadId?: string | null; emailInReplyTo?: string | null; emailReferences?: string | null;
-  signatureHtml?: string | null; signatureText?: string | null; attachments?: GmailOutgoingAttachment[] | null;
+  emailTo?: string | null;
+  emailCc?: string | null;
+  emailBcc?: string | null;
+  emailSubject?: string | null;
+  emailMailboxSlot?: 'primary' | 'secondary' | null;
+  emailSenderMode?: 'team' | 'personal' | null;
+  emailThreadId?: string | null;
+  emailInReplyTo?: string | null;
+  emailReferences?: string | null;
+  signatureHtml?: string | null;
+  signatureText?: string | null;
+  attachments?: GmailOutgoingAttachment[] | null;
   saveAsGmailDraft?: boolean;
   grade?: 'PROGRESS_27H' | 'OUTREACH_27H';
   dueDateIso?: string | null;
@@ -447,129 +309,6 @@ export async function resolveDealUnknownProductTerm(input: {
     return {
       success: false,
       error: err instanceof Error ? err.message : 'Failed to save product mapping',
-    };
-  }
-}
-
-export async function markDealAiHandled(
-  dealId: string
-): Promise<{ success: boolean; error?: string }> {
-  try {
-    const context = await resolveAccessContext();
-    const { actor } = await requireOpportunityAccess(dealId, {
-      context,
-      capability: 'deal:decide_ai_plan',
-    });
-    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
-    return await markDealAiHandledForActor(actor, dealId);
-  } catch (err) {
-    return {
-      success: false,
-      error: err instanceof Error ? err.message : 'Failed to mark deal as handled',
-    };
-  }
-}
-
-export async function undoAiAutoActivityLog(
-  dealId: string,
-  activityLogId: string
-): Promise<{
-  success: boolean;
-  dealId?: string;
-  activityLogId?: string;
-  learningFeedbackRecorded?: boolean;
-  error?: string;
-}> {
-  try {
-    const context = await resolveAccessContext();
-    const { actor } = await requireOpportunityAccess(dealId, {
-      context,
-      capability: 'deal:decide_ai_plan',
-    });
-    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
-    return await undoAutoExecutedActivityForActor(actor, { dealId, activityLogId });
-  } catch (err) {
-    return {
-      success: false,
-      error: err instanceof Error ? err.message : 'Failed to undo AI auto-logged activity',
-    };
-  }
-}
-
-export interface BatchAiPlanItemResult {
-  dealId: string;
-  success: boolean;
-  plan?: AgentActionPlanDTO;
-  error?: string;
-}
-
-/**
- * Prepares isolated, full-context AI Action Plans for multiple deals from the AI Manager drawer.
- * Runs 1 card = 1 full context (never mixes cards in one prompt) with bounded concurrency (2)
- * and always returns PENDING plans for human review before any execution.
- */
-export async function prepareBatchDealAiPlans(
-  requests: Array<{ dealId: string; instruction: string }>
-): Promise<{
-  success: boolean;
-  results: BatchAiPlanItemResult[];
-  error?: string;
-}> {
-  const cleanRequests = requests
-    .map((r) => ({ dealId: (r.dealId || '').trim(), instruction: (r.instruction || '').trim() }))
-    .filter((r) => r.dealId && r.instruction)
-    .slice(0, 6);
-
-  if (cleanRequests.length === 0) {
-    return { success: false, results: [], error: 'Add at least one instruction first.' };
-  }
-
-  try {
-    const context = await resolveAccessContext();
-    const results: BatchAiPlanItemResult[] = new Array(cleanRequests.length);
-    let cursor = 0;
-
-    const runWorker = async () => {
-      while (cursor < cleanRequests.length) {
-        const idx = cursor++;
-        const item = cleanRequests[idx];
-        try {
-          const { actor } = await requireOpportunityAccess(item.dealId, {
-            context,
-            capability: 'deal:decide_ai_plan',
-          });
-          await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
-          const res = await generateDealAiActionPlanForActor(actor, item.dealId, {
-            userInstruction: item.instruction,
-            triggerSource: 'AI_MANAGER_BATCH',
-          });
-          results[idx] = {
-            dealId: item.dealId,
-            success: res.success,
-            plan: res.plan,
-            error: res.error,
-          };
-        } catch (err) {
-          results[idx] = {
-            dealId: item.dealId,
-            success: false,
-            error: err instanceof Error ? err.message : 'Failed to prepare plan',
-          };
-        }
-      }
-    };
-
-    const workerCount = Math.min(2, cleanRequests.length);
-    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
-    return {
-      success: results.some((r) => r.success),
-      results,
-    };
-  } catch (err) {
-    return {
-      success: false,
-      results: [],
-      error: err instanceof Error ? err.message : 'Failed to prepare batch plans',
     };
   }
 }

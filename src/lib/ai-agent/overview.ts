@@ -38,10 +38,7 @@ import {
   askDealAiAdvisorForActor,
   runOverviewBackgroundJob,
 } from './overview/advisor-ask';
-import {
-  executeDealAiAdvisorActionForActor,
-  markDealAiHandledForActor,
-} from './overview/advisor-executor';
+import { executeDealAiAdvisorActionForActor } from './overview/advisor-executor';
 
 aiGateway.registerAdapter('GOOGLE_GEMINI', new GoogleGeminiAdapter());
 
@@ -50,7 +47,6 @@ export {
   resolveDealUnknownProductForActor,
   askDealAiAdvisorForActor,
   executeDealAiAdvisorActionForActor,
-  markDealAiHandledForActor,
 };
 
 /**

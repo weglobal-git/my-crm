@@ -12,8 +12,6 @@ import {
 import { GeminiIcon } from '@/components/ui/GeminiIcon';
 import type { User } from '@prisma/client';
 import { editActivityLog, addActivityLog, deleteActivityLog } from '@/lib/actions/opportunity';
-import { AiAutoUndoBadge } from '@/components/pipeline/AiAutoUndoBadge';
-import { parseAiAutoActivityTag } from '@/lib/ai-agent/automation/automation-policy';
 import type { OpportunityWithRelations } from '@/components/pipeline/KanbanCard';
 import { AcceleratorQuestionCard } from '@/components/pipeline/AcceleratorQuestionCard';
 import type { DealAcceleratorsState } from '@/lib/actions/ai-accelerator';
@@ -211,9 +209,9 @@ function ActivityCommentImpl({
 }: ActivityCommentProps) {
   const { mutate } = useSWRConfig();
   const parsedTier = parseTierPrefix(log.content);
-  const autoTagInfo = parseAiAutoActivityTag(parsedTier.cleanContent);
+  const cleanCommentText = parsedTier.cleanContent.replace(/^\[AI_AUTO\]\s*/i, '');
   const [isEditing, setIsEditing] = useState(false);
-  const [editContent, setEditContent] = useState(autoTagInfo.displayText);
+  const [editContent, setEditContent] = useState(cleanCommentText);
   const [isReplying, setIsReplying] = useState(false);
   const [replyContent, setReplyContent] = useState('');
   const [replyingToUsername, setReplyingToUsername] = useState<string | null>(null);
@@ -576,28 +574,6 @@ function ActivityCommentImpl({
             >
               <div className="flex items-center gap-2 mb-1 flex-wrap">
                 <span className="text-xs font-bold text-slate-100">{log.user?.name || 'Unknown User'}</span>
-                {autoTagInfo.isAuto && !log.parentId && (
-                  <AiAutoUndoBadge
-                    dealId={dealId}
-                    activityLogId={log.id}
-                    onOptimisticRemove={() =>
-                      mutateLogs?.(
-                        (pages?: ActivityLogPage[]) =>
-                          pages?.map((p) => ({ ...p, data: p.data.filter((l) => l.id !== log.id) })),
-                        { revalidate: false }
-                      )
-                    }
-                    onRollback={() =>
-                      mutateLogs?.(
-                        (pages?: ActivityLogPage[]) => (pages ? rollbackDeletedPageItem(pages, log, 0) : pages),
-                        { revalidate: false }
-                      )
-                    }
-                    onSuccess={() =>
-                      void mutate((key) => Array.isArray(key) && key[0] === 'dashboard:leaderboard')
-                    }
-                  />
-                )}
                 {!isDueDateLog &&
                   !log.parentId &&
                   !log.content.startsWith('[URGENT_') &&
@@ -744,7 +720,7 @@ function ActivityCommentImpl({
                   {(() => {
                     const displayContent = dueDateMatch
                       ? dueDateMatch[2].replace(/^\[(?:STALLING_ONLY|OUTREACH_ONLY|PROGRESS_VERIFIED)\]\s*/i, '')
-                      : autoTagInfo.displayText;
+                      : cleanCommentText;
                     const images: { url: string; filename: string; type: string }[] = [];
                     const files: { url: string; filename: string; type: string }[] = [];
 

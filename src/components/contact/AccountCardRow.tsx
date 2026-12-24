@@ -3,6 +3,7 @@
 import React, { memo, useState } from "react";
 import { Star } from "lucide-react";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
+import { TargetPaceBar } from "@/components/ui/TargetPaceBar";
 import type { AccountCardDTO } from "@/lib/contact/account-card-dto";
 import type { AccountCardDensity } from "@/lib/contact/account-card-density-shared";
 import { normalizeCountryName } from "@/lib/data/countries";
@@ -86,27 +87,38 @@ export const AccountCardRow = memo(function AccountCardRow({
             </span>
           </div>
 
-          {/* Col 2: Display Name (single line, official name in tooltip) + AI Bot */}
-          <div className="min-w-0 pr-2 flex items-center gap-1.5">
-            <h4
-              className="font-medium text-[13px] leading-snug truncate text-slate-100 group-hover/row:text-white"
-              title={compactNameTooltip}
-            >
-              {displayName}
-            </h4>
-            {account.hasAiSummary && (
-              <button
-                type="button"
-                aria-label="View AI Summary & Web Research"
-                title="View AI Summary & Web Research"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenAISummary?.(account.id);
-                }}
-                className="w-5 h-5 rounded transition-colors shrink-0 cursor-pointer flex items-center justify-center text-[#C7F33C] hover:text-[#d4f85e] hover:bg-[#C7F33C]/15"
+          {/* Col 2: Display Name (single line, official name in tooltip) + AI Bot + Inline Target Pace */}
+          <div className="min-w-0 pr-2 flex items-center gap-2">
+            <div className="min-w-0 flex items-center gap-1.5 flex-1">
+              <h4
+                className="font-medium text-[13px] leading-snug truncate text-slate-100 group-hover/row:text-white"
+                title={compactNameTooltip}
               >
-                <GeminiIcon className="w-3.5 h-3.5" />
-              </button>
+                {displayName}
+              </h4>
+              {account.hasAiSummary && (
+                <button
+                  type="button"
+                  aria-label="View AI Summary & Web Research"
+                  title="View AI Summary & Web Research"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenAISummary?.(account.id);
+                  }}
+                  className="w-5 h-5 rounded transition-colors shrink-0 cursor-pointer flex items-center justify-center text-[#C7F33C] hover:text-[#d4f85e] hover:bg-[#C7F33C]/15"
+                >
+                  <GeminiIcon className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            {account.targetPace && (
+              <div className="hidden lg:block w-[210px] shrink-0">
+                <TargetPaceBar
+                  summary={account.targetPace}
+                  variant="micro"
+                  trackClassName="bg-[#1C1C1D]"
+                />
+              </div>
             )}
           </div>
 
@@ -204,48 +216,59 @@ export const AccountCardRow = memo(function AccountCardRow({
         </div>
 
         {/* Mobile Compact Single-Line Layout */}
-        <div className="flex sm:hidden items-center justify-between gap-2.5 w-full">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <span
-              className={`w-[40px] shrink-0 text-xs font-semibold tabular-nums ${
-                account.successRate > 0 ? "text-slate-100" : "text-slate-400"
-              }`}
-            >
-              {account.successRate}%
-            </span>
-            <h4
-              className="text-[13px] font-medium truncate text-slate-100"
-              title={compactNameTooltip}
-            >
-              {displayName}
-            </h4>
-            {account.hasAiSummary && (
-              <button
-                type="button"
-                aria-label="View AI Summary & Web Research"
-                title="View AI Summary & Web Research"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenAISummary?.(account.id);
-                }}
-                className="w-5 h-5 rounded shrink-0 cursor-pointer flex items-center justify-center text-[#C7F33C] hover:bg-[#C7F33C]/15"
+        <div className="flex sm:hidden flex-col gap-1 w-full">
+          <div className="flex items-center justify-between gap-2.5 w-full">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <span
+                className={`w-[40px] shrink-0 text-xs font-semibold tabular-nums ${
+                  account.successRate > 0 ? "text-slate-100" : "text-slate-400"
+                }`}
               >
-                <GeminiIcon className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {currentRating > 0 && (
-              <span className="flex items-center gap-0.5 text-[11px] font-semibold text-amber-400 tabular-nums">
-                <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
-                {currentRating}
+                {account.successRate}%
               </span>
-            )}
-            <span className="text-[11px] text-slate-400 max-w-[76px] truncate text-right">
-              {countryDisplay}
-            </span>
+              <h4
+                className="text-[13px] font-medium truncate text-slate-100"
+                title={compactNameTooltip}
+              >
+                {displayName}
+              </h4>
+              {account.hasAiSummary && (
+                <button
+                  type="button"
+                  aria-label="View AI Summary & Web Research"
+                  title="View AI Summary & Web Research"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenAISummary?.(account.id);
+                  }}
+                  className="w-5 h-5 rounded shrink-0 cursor-pointer flex items-center justify-center text-[#C7F33C] hover:bg-[#C7F33C]/15"
+                >
+                  <GeminiIcon className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {currentRating > 0 && (
+                <span className="flex items-center gap-0.5 text-[11px] font-semibold text-amber-400 tabular-nums">
+                  <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
+                  {currentRating}
+                </span>
+              )}
+              <span className="text-[11px] text-slate-400 max-w-[76px] truncate text-right">
+                {countryDisplay}
+              </span>
+            </div>
           </div>
+          {account.targetPace && (
+            <div className="pl-[50px]">
+              <TargetPaceBar
+                summary={account.targetPace}
+                variant="micro"
+                trackClassName="bg-[#1C1C1D]"
+              />
+            </div>
+          )}
         </div>
       </div>
     );
@@ -273,37 +296,48 @@ export const AccountCardRow = memo(function AccountCardRow({
           </span>
         </div>
 
-        {/* Col 2: Account Name & Legal/Company Subtitle */}
-        <div className="min-w-0 pr-2 flex flex-col justify-center">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <h4
-              className="font-semibold text-[13px] leading-tight truncate text-slate-100"
-              title={displayName}
-            >
-              {displayName}
-            </h4>
-            {account.hasAiSummary && (
-              <button
-                type="button"
-                aria-label="View AI Summary & Web Research"
-                title="View AI Summary & Web Research"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenAISummary?.(account.id);
-                }}
-                className="w-5 h-5 rounded transition-colors shrink-0 cursor-pointer flex items-center justify-center text-[#C7F33C] hover:text-[#d4f85e] hover:bg-[#C7F33C]/15"
+        {/* Col 2: Account Name & Legal/Company Subtitle + Inline Target Pace */}
+        <div className="min-w-0 pr-2 flex items-center gap-3">
+          <div className="min-w-0 flex-1 flex flex-col justify-center">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h4
+                className="font-semibold text-[13px] leading-tight truncate text-slate-100"
+                title={displayName}
               >
-                <GeminiIcon className="w-4 h-4" />
-              </button>
+                {displayName}
+              </h4>
+              {account.hasAiSummary && (
+                <button
+                  type="button"
+                  aria-label="View AI Summary & Web Research"
+                  title="View AI Summary & Web Research"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenAISummary?.(account.id);
+                  }}
+                  className="w-5 h-5 rounded transition-colors shrink-0 cursor-pointer flex items-center justify-center text-[#C7F33C] hover:text-[#d4f85e] hover:bg-[#C7F33C]/15"
+                >
+                  <GeminiIcon className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            {showOfficialSubtitle && (
+              <p
+                className="text-xs font-normal truncate mt-0.5 leading-tight text-slate-400"
+                title={officialName}
+              >
+                {officialName}
+              </p>
             )}
           </div>
-          {showOfficialSubtitle && (
-            <p
-              className="text-xs font-normal truncate mt-0.5 leading-tight text-slate-400"
-              title={officialName}
-            >
-              {officialName}
-            </p>
+          {account.targetPace && (
+            <div className="hidden lg:block w-[220px] shrink-0">
+              <TargetPaceBar
+                summary={account.targetPace}
+                variant="compact"
+                trackClassName="bg-[#252728]"
+              />
+            </div>
           )}
         </div>
 
@@ -395,6 +429,15 @@ export const AccountCardRow = memo(function AccountCardRow({
               <p className="text-xs font-normal truncate text-slate-400 mt-0.5">
                 {officialName}
               </p>
+            )}
+            {account.targetPace && (
+              <div className="mt-1.5">
+                <TargetPaceBar
+                  summary={account.targetPace}
+                  variant="micro"
+                  trackClassName="bg-[#252728]"
+                />
+              </div>
             )}
           </div>
         </div>

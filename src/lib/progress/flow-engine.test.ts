@@ -480,10 +480,15 @@ test('Stage 1 RESERVE_BOOKING supports Invoice Number and bidirectional sync wit
   assert.match(progressTabSrc, /Invoice Number/);
   assert.match(progressTabSrc, /invoiceId:\s*res\.flow\.opportunityInvoiceId/);
 
-  // Sale Deal -> Progress: updateOpportunity mirrors reserveId & invoiceId to active RESERVE_BOOKING step
-  assert.match(opportunityActionSrc, /actionType:\s*'SALE_DEAL_SYNC'/);
-  assert.match(opportunityActionSrc, /nextData\.reserveId\s*=\s*normalizedReserveId/);
-  assert.match(opportunityActionSrc, /nextData\.invoiceId\s*=\s*normalizedInvoiceId/);
+  // Sale Deal -> Progress: updateOpportunity delegates to syncDealProgressBookingInTx to mirror reserveId & invoiceId
+  const invoiceLinkServerSrc = readFileSync(
+    new URL('../pipeline/invoice-link-server.ts', import.meta.url),
+    'utf8'
+  );
+  assert.match(opportunityActionSrc, /syncDealProgressBookingInTx/);
+  assert.match(invoiceLinkServerSrc, /actionType:\s*['"]SALE_DEAL_SYNC['"]/);
+  assert.match(invoiceLinkServerSrc, /nextData\.reserveId\s*=\s*normalizedReserveId/);
+  assert.match(invoiceLinkServerSrc, /nextData\.invoiceId\s*=\s*normalizedInvoiceId/);
 
   const drawerFetchersSrc = readFileSync(
     new URL('../pipeline-drawer-fetchers.ts', import.meta.url),

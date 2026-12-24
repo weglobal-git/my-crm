@@ -63,6 +63,7 @@ export type AccountSaleProgress = {
   accountName: string;
   currency: string;
   actual: number;
+  openPipeline?: number;
   target: number;
   percentage: number | null;
   excludedCurrencyDealCount: number;
@@ -576,13 +577,20 @@ export function buildSalesOverviewSnapshot(params: {
     return true;
   });
 
-  // Pre-index wonInAnchorYear deals by companyId for O(1) target tracking lookup
+  // Pre-index won & open deals in anchor year by companyId for O(1) target tracking lookup
   const wonByCompanyMap = new Map<string, SalesOverviewDeal[]>();
   for (const deal of wonInAnchorYear) {
     if (!deal.companyId) continue;
     const list = wonByCompanyMap.get(deal.companyId) || [];
     list.push(deal);
     wonByCompanyMap.set(deal.companyId, list);
+  }
+  const openByCompanyMap = new Map<string, SalesOverviewDeal[]>();
+  for (const deal of yearlyWaiting) {
+    if (!deal.companyId) continue;
+    const list = openByCompanyMap.get(deal.companyId) || [];
+    list.push(deal);
+    openByCompanyMap.set(deal.companyId, list);
   }
 
   const tracking = filteredTargets
@@ -591,12 +599,17 @@ export function buildSalesOverviewSnapshot(params: {
       const matching = companyDeals.filter((deal) => currencyOf(deal) === target.currency);
       const excludedCurrencyDealCount = companyDeals.length - matching.length;
       const actual = totalsFor(matching)[0]?.amount || 0;
+      const openDeals = (openByCompanyMap.get(target.companyId) || []).filter(
+        (deal) => currencyOf(deal) === target.currency
+      );
+      const openPipeline = totalsFor(openDeals)[0]?.amount || 0;
       const targetAmount = Number(target.amount);
       return {
         companyId: target.companyId,
         accountName: target.accountName,
         currency: target.currency,
         actual,
+        openPipeline,
         target: targetAmount,
         percentage: targetAmount > 0 ? (actual / targetAmount) * 100 : null,
         excludedCurrencyDealCount,

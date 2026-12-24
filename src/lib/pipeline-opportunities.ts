@@ -15,6 +15,7 @@ import {
 import { isCourtesyOnlyMessage } from '@/lib/inbox/account-inbox-core';
 import { hasAnyMenuPermission } from '@/lib/access/menu-guard';
 import { recordPipelineActionMetric } from './pipeline-action-telemetry';
+import { getAccountTargetPaceMap } from '@/lib/target-pace-server';
 
 import { toBangkokDateParts, createBangkokDate, isDueDateFulfilled } from './business-days';
 import { buildPrismaTokenSearchWhere } from './smart-search';
@@ -128,7 +129,14 @@ export async function getPipelineOpportunitiesListForActor(
     if (dealIds.length > 0) threadWhereOr.push({ pinnedOpportunityId: { in: dealIds } });
     if (companyIds.length > 0) threadWhereOr.push({ companyId: { in: companyIds } });
 
-    const [activeThreads, unreadExportEntities] = await Promise.all([
+    const canSeeTargetPace =
+      actor.role === 'ADMIN' ||
+      (await hasAnyMenuPermission(actor.id, actor.role, [
+        'pipeline.information',
+        'contact.sale_target',
+      ]));
+
+    const [activeThreads, unreadExportEntities, targetPaceMap] = await Promise.all([
       threadWhereOr.length > 0
         ? prisma.channelThread.findMany({
             where: {
@@ -161,6 +169,9 @@ export async function getPipelineOpportunitiesListForActor(
             select: { crmCompanyId: true },
           })
         : Promise.resolve([]),
+      canSeeTargetPace && companyIds.length > 0
+        ? getAccountTargetPaceMap(companyIds)
+        : Promise.resolve(new Map()),
     ]);
 
     const waDealIds = new Set<string>();
@@ -210,6 +221,17 @@ export async function getPipelineOpportunitiesListForActor(
         if (lineDealIds.has(card.id) || (cid && lineCompanyIds.has(cid))) alerts.line = true;
         if (alerts.gmail || alerts.whatsapp || alerts.line) {
           card.channelAlerts = alerts;
+        }
+      }
+    }
+    if (targetPaceMap.size > 0) {
+      for (const card of cards) {
+        if (card.type !== 'SALES_DEAL') continue;
+        const cid = card.company?.id;
+        if (!cid) continue;
+        const pace = targetPaceMap.get(cid);
+        if (pace) {
+          card.companyTargetPace = pace;
         }
       }
     }

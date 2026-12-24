@@ -1,6 +1,7 @@
 import { ContactStatus, ContactType } from "@prisma/client";
 import { normalizeCountryName } from "@/lib/data/countries";
 import { matchesSmartSearch } from "@/lib/smart-search";
+import type { AccountTargetPaceSummary } from "@/lib/target-pace";
 
 export interface AccountCardDTO {
   id: string;
@@ -14,6 +15,7 @@ export interface AccountCardDTO {
   wonDealsCount: number;
   totalDealsCount: number;
   hasAiSummary?: boolean;
+  targetPace?: AccountTargetPaceSummary | null;
   revision: string; // server-issued ordering token, updatedAt ISO string
 }
 

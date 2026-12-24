@@ -65,18 +65,18 @@ export const PIPELINE_CARD_COLORS = {
   },
   ai: {
     hex: "#A78BFA",
-    standardSurfaceOnly: "bg-[#3A3B3C] border-[1.5px] border-[#A78BFA]/75",
-    standardAvatarBorder: "border-[#A78BFA]/80",
+    standardSurfaceOnly: "bg-[#3A3B3C] border border-[#4E4F50]/40",
+    standardAvatarBorder: "border-[#3A3B3C]",
     virtualAvatarStandard: "bg-[#A78BFA]/15 text-[#C4B5FD] border-[#A78BFA]/70",
     virtualAvatarCompact: "bg-[#A78BFA]/15 text-[#C4B5FD] ring-1 ring-[#A78BFA]/60",
     planBadgeStandard:
-      "px-2 py-1 rounded-full bg-[#A78BFA]/20 border border-[#A78BFA]/60 text-[#DDD6FE] font-semibold text-[11px] tracking-wide flex items-center gap-1 cursor-pointer hover:bg-[#A78BFA]/30 shrink-0 transition-colors duration-150",
+      "h-6 px-2 rounded-full bg-[#A78BFA]/20 border border-[#A78BFA]/55 text-[#DDD6FE] font-semibold text-[10.5px] leading-none tracking-wide flex items-center gap-1 cursor-pointer hover:bg-[#A78BFA]/30 shrink-0 transition-colors duration-150",
     planBadgeCompact:
       "text-[10px] font-semibold text-[#C4B5FD] hover:text-[#DDD6FE] flex items-center gap-1 cursor-pointer",
     planDot: "w-1.5 h-1.5 rounded-full bg-[#A78BFA] animate-pulse shrink-0",
-    compactBar: "bg-[#A78BFA]",
-    compactRow: "bg-[#A78BFA]/[0.07] hover:bg-[#A78BFA]/[0.13]",
-    compactRing: "ring-1 ring-inset ring-[#A78BFA]/45",
+    compactBar: "bg-transparent",
+    compactRow: "bg-transparent hover:bg-[#3A3B3C]/45",
+    compactRing: "",
     iconBadgeStandard: "bg-[#A78BFA]/20 text-[#C4B5FD] border border-[#A78BFA]/45",
     iconCompactDefault: "text-[#A78BFA]",
     queueTriggerCritical:
@@ -119,12 +119,6 @@ export function getCompactCardClasses(state: PipelineCardVisualState): {
       rowBgClass: PIPELINE_CARD_COLORS.yellow.compactRow,
     };
   }
-  if (state === "ai_plan") {
-    return {
-      statusBarClass: PIPELINE_CARD_COLORS.ai.compactBar,
-      rowBgClass: PIPELINE_CARD_COLORS.ai.compactRow,
-    };
-  }
   return {
     statusBarClass: PIPELINE_CARD_COLORS.normal.compactBar,
     rowBgClass: PIPELINE_CARD_COLORS.normal.compactRow,
@@ -134,6 +128,5 @@ export function getCompactCardClasses(state: PipelineCardVisualState): {
 export function getStandardCardSurfaceClass(state: PipelineCardVisualState): string {
   if (state === "red") return PIPELINE_CARD_COLORS.red.standardSurface;
   if (state === "yellow") return PIPELINE_CARD_COLORS.yellow.standardSurface;
-  if (state === "ai_plan") return PIPELINE_CARD_COLORS.ai.standardSurfaceOnly;
   return PIPELINE_CARD_COLORS.normal.standardSurface;
 }

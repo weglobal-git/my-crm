@@ -1,7 +1,6 @@
 import React from 'react';
 import SystemGeneralClient from '@/components/system/SystemGeneralClient';
 import { getUsers, getDepartments } from "@/lib/actions/user";
-import { getAiAutomationAdminOverview } from "@/lib/ai-agent/automation/automation-config-server";
 import { getCachedServerSession } from "@/lib/auth";
 import { redirect } from "next/navigation";
 
@@ -23,10 +22,9 @@ export default async function SystemGeneralPage() {
     );
   }
 
-  const [users, departments, aiAutomationOverview] = await Promise.all([
+  const [users, departments] = await Promise.all([
     getUsers(),
     getDepartments(),
-    getAiAutomationAdminOverview(),
   ]);
 
   return (
@@ -35,7 +33,6 @@ export default async function SystemGeneralPage() {
         <SystemGeneralClient 
           initialUsers={users}
           initialDepartments={departments}
-          initialAiAutomation={aiAutomationOverview}
           currentUserRole={session.user.role as string}
         />
       </div>

@@ -84,13 +84,13 @@ test('KanbanCardDTO: Red Card threshold detection works with card DTO', () => {
   };
   assert.equal(checkIsRedCard(futureDeal), false, 'Future due deal should not be a red card');
 
-  // Test owner leave exemption: deal 4 calendar days ago
-  const fourDaysAgo = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000);
+  // Test owner leave exemption: deal 5 calendar days ago (guarantees > 2 business days on every weekday including Tuesday)
+  const fiveDaysAgo = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000);
   const overdueNoDueDate: KanbanCardDTO = {
     ...expiredDeal,
     id: 'deal-overdue-nodd',
     dueDate: null,
-    createdAt: fourDaysAgo,
+    createdAt: fiveDaysAgo,
     activityLogs: [],
   };
   // Without leaves, it is red (elapsed > 2 business days)
@@ -98,19 +98,19 @@ test('KanbanCardDTO: Red Card threshold detection works with card DTO', () => {
   assert.equal(isRedDefault, true, 'Without leaves, deal should be a red card');
   
   // With owner leaves covering all intermediate days, it should NOT be red
-  const dateStr1 = fourDaysAgo.toISOString().split('T')[0];
-  const dateStr2 = new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-  const dateStr3 = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-  const dateStr4 = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+  const leaveDates = new Set<string>();
+  for (let i = 0; i <= 5; i++) {
+    leaveDates.add(new Date(Date.now() - i * 24 * 60 * 60 * 1000).toISOString().split('T')[0]);
+  }
   const ownerLeaves = new Map<string, Set<string>>([
-    ['user-1', new Set([dateStr1, dateStr2, dateStr3, dateStr4])],
+    ['user-1', leaveDates],
   ]);
   assert.equal(checkIsRedCard(overdueNoDueDate, new Set(), ownerLeaves), false, 'Deal with owner leaves should not be red card');
 });
 
-test('KanbanCardDTO: sortDeals correctly prioritizes Urgent, Red, and Normal DTO cards', () => {
+test('KanbanCardDTO: sortDeals strictly prioritizes Pinned -> Red -> Yellow -> Normal DTO cards', () => {
   const now = new Date();
-  const pastDueDate = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  const pastDueDate = new Date(now.getTime() - 48 * 60 * 60 * 1000);
 
   const normalDeal: KanbanCardDTO = {
     id: 'deal-normal',
@@ -146,10 +146,19 @@ test('KanbanCardDTO: sortDeals correctly prioritizes Urgent, Red, and Normal DTO
     dueDate: pastDueDate,
   };
 
-  const urgentDeal: KanbanCardDTO = {
+  const yellowDeal: KanbanCardDTO = {
     ...normalDeal,
-    id: 'deal-urgent',
-    topic: 'Urgent Deal',
+    id: 'deal-yellow',
+    topic: 'Yellow Deal',
+    dueDate: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0),
+  };
+
+  const legacyAcceleratorDeal: KanbanCardDTO = {
+    ...normalDeal,
+    id: 'deal-legacy-accel',
+    topic: 'Legacy Accelerator Deal',
+    createdAt: new Date(now.getTime() - 5000),
+    updatedAt: new Date(now.getTime() - 5000),
   };
 
   const pinnedDeal: KanbanCardDTO = {
@@ -160,15 +169,19 @@ test('KanbanCardDTO: sortDeals correctly prioritizes Urgent, Red, and Normal DTO
   };
 
   const pendingAcceleratorsMap = {
-    'deal-urgent': { count: 2, earliestPendingAt: now.toISOString() },
+    'deal-legacy-accel': { count: 2, earliestPendingAt: now.toISOString() },
   };
 
-  const sorted = sortDeals([normalDeal, redDeal, urgentDeal, pinnedDeal], pendingAcceleratorsMap);
+  const sorted = sortDeals(
+    [normalDeal, redDeal, yellowDeal, legacyAcceleratorDeal, pinnedDeal],
+    pendingAcceleratorsMap
+  );
 
   assert.equal(sorted[0].id, 'deal-pinned', 'Pinned deal must be sorted first above all cards (Rule 0)');
-  assert.equal(sorted[1].id, 'deal-urgent', 'Urgent/Manager call deal must be sorted second');
-  assert.equal(sorted[2].id, 'deal-red', 'Red card deal must be sorted third');
-  assert.equal(sorted[3].id, 'deal-normal', 'Normal card deal must be sorted fourth');
+  assert.equal(sorted[1].id, 'deal-red', 'Red card deal must be sorted second');
+  assert.equal(sorted[2].id, 'deal-yellow', 'Yellow card deal must be sorted third');
+  assert.equal(sorted[3].id, 'deal-normal', 'Normal cards follow strictly by newest update');
+  assert.equal(sorted[4].id, 'deal-legacy-accel', 'Legacy accelerator map must NOT boost above Red/Yellow/newer Normal');
 });
 
 test('3-Stage Due Date: Due Today stays Yellow all day (including 17:00) and becomes Red at 08:00 next working day', () => {

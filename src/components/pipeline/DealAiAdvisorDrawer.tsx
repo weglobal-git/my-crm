@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useSWRConfig } from 'swr';
 import { clearPipelineCardChannelAlert } from '@/lib/pipeline-board-alerts';
-import { Check, CornerDownRight, Loader2 } from 'lucide-react';
+import { CornerDownRight } from 'lucide-react';
 import {
   askDealAiAdvisor,
   executeDealAiAdvisorAction,
@@ -106,7 +106,6 @@ export interface DealAiAdvisorDrawerProps {
   companyName?: string | null;
   overview: DealAiOverviewDTO | null;
   canDecide: boolean;
-  hasPendingAiPlan?: boolean;
   isEmptyNewCard?: boolean;
   turns: AiAdvisorTurn[];
   setTurnsForScope: (
@@ -116,7 +115,6 @@ export interface DealAiAdvisorDrawerProps {
   launchRequest: AiAdvisorLaunchRequest | null;
   onLaunchHandled: () => void;
   onRefreshOverview?: () => Promise<void>;
-  onMarkHandled?: () => Promise<void>;
   onOverviewUpdated?: (next: DealAiOverviewDTO) => void;
   onActionExecuted?: (result: {
     actionType: AiAdvisorActionType;
@@ -192,21 +190,18 @@ export function DealAiAdvisorDrawer({
   companyName,
   overview,
   canDecide,
-  hasPendingAiPlan = false,
   isEmptyNewCard = false,
   turns,
   setTurnsForScope,
   launchRequest,
   onLaunchHandled,
   onRefreshOverview,
-  onMarkHandled,
   onOverviewUpdated,
   onActionExecuted,
   toast,
 }: DealAiAdvisorDrawerProps) {
   const [question, setQuestion] = useState('');
   const [askingScope, setAskingScope] = useState<AiOverviewScope | null>(null);
-  const [isMarkingHandled, setIsMarkingHandled] = useState(false);
   const isAsking = askingScope === scope;
   const [pendingAnnotations, setPendingAnnotations] = useState<AiHighlightAnnotation[]>([]);
   const highlightLayerRef = useRef<AiHighlightLayerHandle | null>(null);
@@ -600,32 +595,6 @@ export function DealAiAdvisorDrawer({
         setTurns([]);
         handleClearAnnotations();
       }}
-      headerActions={
-        hasPendingAiPlan && canDecide && onMarkHandled ? (
-          <button
-            type="button"
-            disabled={isMarkingHandled}
-            onClick={async () => {
-              if (isMarkingHandled) return;
-              setIsMarkingHandled(true);
-              try {
-                await onMarkHandled();
-              } finally {
-                setIsMarkingHandled(false);
-              }
-            }}
-            title="Mark unread alert as handled without posting an action"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#303134] hover:bg-[#3A3C40] border border-[#4A4D52] text-[11px] font-medium text-[#E8EAED] transition-colors cursor-pointer disabled:opacity-40"
-          >
-            {isMarkingHandled ? (
-              <Loader2 className="w-3 h-3 animate-spin text-[#C7F33C]" />
-            ) : (
-              <Check className="w-3 h-3 text-[#C7F33C]" />
-            )}
-            <span>Mark handled</span>
-          </button>
-        ) : undefined
-      }
       isEmpty={turns.length === 0}
       isThinking={isAsking || isLaunchingPrompt}
       scrollTrigger={turns.length}

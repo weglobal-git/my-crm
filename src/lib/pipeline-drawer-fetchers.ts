@@ -4,7 +4,6 @@ import type {
   AiOverviewScope,
   DealAiOverviewDTO,
 } from "@/lib/ai-agent/types";
-import type { PipelineAiQueueResponseDTO } from "@/lib/pipeline/ai-queue/ai-queue-core";
 import type {
   AccountGmailHistoryResponse,
   AccountGmailStatusResponse,
@@ -264,14 +263,6 @@ export async function fetchAgentLearningRulesGet(
   return fetchDrawerJson<AgentLearningRuleDTO[]>(
     qs ? `/api/pipeline/drawer/ai-memory?${qs}` : "/api/pipeline/drawer/ai-memory"
   );
-}
-
-export async function fetchPipelineAiQueueGet(): Promise<PipelineAiQueueResponseDTO> {
-  return fetchDrawerJson<PipelineAiQueueResponseDTO>("/api/pipeline/drawer/ai-queue");
-}
-
-export async function fetchPipelineAiQueueDetailGet(): Promise<PipelineAiQueueResponseDTO> {
-  return fetchDrawerJson<PipelineAiQueueResponseDTO>("/api/pipeline/drawer/ai-queue?detail=1");
 }
 
 export function patchProgressFlowFromOpportunityUpdate(

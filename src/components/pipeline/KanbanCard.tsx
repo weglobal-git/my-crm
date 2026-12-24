@@ -4,13 +4,13 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { BellRing, Clock, FileText, Loader2, Star } from "lucide-react";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
+import { TargetPaceBar } from "@/components/ui/TargetPaceBar";
 import { DealTypeIcon } from "./DealTypeBadge";
 import { usePermissions } from "@/providers/PermissionProvider";
 import { getOptimizedCloudinaryUrl } from "@/lib/utils";
 import { preload, useSWRConfig } from "swr";
 import { updateOpportunityHotNote } from "@/lib/actions/opportunity";
 import { fetchDealActivityLogs } from "@/lib/pipeline-drawer-fetchers";
-import { prefetchCachedDealOverview } from "@/lib/ai-agent/overview-client-cache";
 import { formatBangkokDueDateShort } from "@/lib/business-days";
 import {
   getCompactCardClasses,
@@ -231,6 +231,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
   
   const canView = useCallback((tabKey: string) => canSee(`pipeline.${tabKey}`), [canSee]);
   const canViewInformation = canView('information');
+  const targetPace = canViewInformation && deal.type === 'SALES_DEAL' ? deal.companyTargetPace : null;
 
   // Compute display values
   const isInternal = deal.type === 'INTERNAL_TASK';
@@ -243,8 +244,6 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
     ? "AI Agent"
     : (deal.owner.name || deal.owner.email || "Unknown Contact");
   const targetOwnerId = deal.ownerId || deal.owner?.id;
-  const hasPendingAiPlan = Boolean(deal.hasPendingAiPlan);
-  const aiEnabled = Boolean(deal.aiEnabled);
   const boardGmailAlertCompanyIds = useContext(BoardGmailAlertsContext);
   const canShowChannelAlerts = canView('activity');
   const hasGmailAlert = Boolean(
@@ -300,13 +299,8 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
       ).catch((error: unknown) => {
         console.error('Failed to prefetch opportunity activity logs', error);
       });
-      if (aiEnabled || hasPendingAiPlan) {
-        prefetchCachedDealOverview(deal.id, 'activity', (res) => {
-          void globalMutate(['deal-ai-overview', deal.id, 'activity'], res, false);
-        });
-      }
     }, HOVER_PREFETCH_DELAY_MS);
-  }, [aiEnabled, canView, deal.id, globalMutate, hasPendingAiPlan, onPanelIntent]);
+  }, [canView, deal.id, onPanelIntent]);
 
   const handlePrefetchLeave = useCallback(() => {
     if (hoverPrefetchTimerRef.current) {
@@ -315,7 +309,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
     }
   }, []);
 
-  const visualState = resolvePipelineCardVisualState({ isRed: highlight, isYellow, hasPendingAiPlan });
+  const visualState = resolvePipelineCardVisualState({ isRed: highlight, isYellow, hasPendingAiPlan: false });
 
   if (isCompact) {
     const compactAccountLabel = isInternal
@@ -329,8 +323,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
         data-deal-id={deal.id}
         style={{ outline: 'none' }}
         className={`
-          flex items-center gap-2.5 pl-1.5 pr-2 py-2.5 border-b border-[#3A3B3C]/80 relative group/card transition-colors duration-150 outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 select-none
-          ${hasPendingAiPlan ? PIPELINE_CARD_COLORS.ai.compactRing : ""}
+          w-full max-w-full overflow-hidden flex items-center gap-2.5 pl-1.5 pr-2 py-2.5 border-b border-[#3A3B3C]/80 relative group/card transition-colors duration-150 outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 select-none
           ${rowBgClass}
           ${isDragging ? "opacity-30" : "cursor-pointer"}
         `}
@@ -395,8 +388,6 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               className={`text-[13px] leading-snug truncate flex-1 min-w-0 ${
                 highlight
                   ? 'text-slate-100 font-medium'
-                  : hasPendingAiPlan
-                  ? 'text-[#EDE9FE] font-semibold'
                   : 'text-slate-200 font-normal'
               }`}
               title={deal.topic}
@@ -460,31 +451,6 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                     className="w-3.5 h-3.5 object-contain animate-gmail-bounce"
                   />
                 </button>
-              )}
-
-              {hasPendingAiPlan && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenPanel?.('activity');
-                  }}
-                  title="มีแผนงาน AI รอตรวจอนุมัติ"
-                  className={PIPELINE_CARD_COLORS.ai.planBadgeCompact}
-                >
-                  <span className={PIPELINE_CARD_COLORS.ai.planDot} />
-                  <span>AI</span>
-                </button>
-              )}
-
-              {aiEnabled && (
-                <span
-                  aria-label="AI Overview active"
-                  title="AI Overview active (manage inside card header)"
-                  className={`w-5 h-5 rounded flex items-center justify-center shrink-0 pointer-events-none ${PIPELINE_CARD_COLORS.ai.iconCompactDefault}`}
-                >
-                  <GeminiIcon className="w-3 h-3" />
-                </span>
               )}
 
               <button
@@ -591,6 +557,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               )}
             </div>
           </div>
+          {targetPace && <TargetPaceBar summary={targetPace} variant="micro" onClick={() => onOpenPanel?.('cardInfo')} trackClassName="bg-black/30" className="pt-0.5" />}
         </div>
       </div>
     );
@@ -604,7 +571,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
       data-deal-id={deal.id}
       style={{ outline: 'none' }}
       className={`
-        flex flex-col gap-2 p-2.5 md:p-2 rounded-2xl md:rounded-[24px] relative overflow-visible group/card h-[220px] transition-all duration-150 outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 select-none hover:z-30
+        w-full max-w-full min-w-0 flex flex-col gap-2 p-2.5 md:p-2 rounded-2xl md:rounded-[24px] relative overflow-visible group/card h-[220px] transition-all duration-150 outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 select-none hover:z-30
         ${standardSurfaceClass}
         ${isDragging ? "opacity-30" : "cursor-pointer"}
       `}
@@ -659,9 +626,31 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
       </div>
 
 
+      {/* Top-right Star Pin Button (freed from bottom row to prevent overflow) */}
+      <button
+        type="button"
+        aria-label={isPinned ? "Unpin deal" : "Pin deal to top"}
+        title={isPinned ? "Unpin deal (currently pinned to top)" : "Pin deal to top of column"}
+        onClick={(e) => {
+          e.stopPropagation();
+          void handleTogglePin();
+        }}
+        className={`absolute top-2.5 right-2.5 z-20 w-6 h-6 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+          isPinned
+            ? 'opacity-100 bg-amber-400/20 text-amber-400 border border-amber-400/50'
+            : `opacity-0 group-hover/card:opacity-100 pointer-events-none group-hover/card:pointer-events-auto ${
+                highlight
+                  ? 'bg-[#252728]/80 text-rose-200/75 hover:bg-[#533035] hover:text-amber-300'
+                  : 'bg-[#252728] text-slate-400 hover:bg-[#4E4F50] hover:text-amber-400'
+              }`
+        }`}
+      >
+        <Star className={`w-3 h-3 ${isPinned ? 'fill-amber-400 text-amber-400' : ''}`} />
+      </button>
+
       {/* Top row: Avatar, Name, Company, Arrow/Bell */}
       <div className="flex justify-between items-start gap-2">
-        <div className="flex items-center pt-2 gap-2 flex-1 min-w-0">
+        <div className="flex items-center pt-2 gap-2 flex-1 min-w-0 pr-6">
           <div className="relative flex-shrink-0">
             <div 
               onClick={(e) => { 
@@ -690,8 +679,6 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                   ? PIPELINE_CARD_COLORS.red.standardAvatarBorder
                   : isYellow
                   ? PIPELINE_CARD_COLORS.yellow.standardAvatarBorder
-                  : hasPendingAiPlan
-                  ? PIPELINE_CARD_COLORS.ai.standardAvatarBorder
                   : PIPELINE_CARD_COLORS.normal.standardAvatarBorder
               }`}
             >
@@ -833,8 +820,9 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
         })()}
       </div>
 
+      {targetPace && <TargetPaceBar summary={targetPace} variant="compact" onClick={() => onOpenPanel?.('cardInfo')} trackClassName="bg-[#1C1C1D]" className="px-1" />}
       {/* Bottom row: Customer Name & Quick Go */}
-      <div className="flex justify-between items-end mt-auto gap-2">
+      <div className="flex justify-between items-center mt-auto gap-1.5 min-w-0">
         {customerName ? (
           <div 
             onClick={(e) => { 
@@ -851,7 +839,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                 onOpenPanel?.('activity');
               }
             }}
-            className={`px-3 py-1.5 rounded-full text-xs font-medium flex items-center justify-center cursor-pointer transition-colors max-w-[130px] shrink-0
+            className={`px-2.5 h-6 rounded-full text-xs font-medium inline-flex items-center cursor-pointer transition-colors min-w-0 max-w-[130px]
               ${isCompanyFiltered ? "ring-2 ring-white ring-offset-2 ring-offset-[#1C1C1D] border-white font-bold" : ""}
               ${highlight ? PIPELINE_CARD_COLORS.red.standardCompanyChip : PIPELINE_CARD_COLORS.normal.standardCompanyChip}
             `}
@@ -871,7 +859,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
 
         {/* Quick Go Shortcut Buttons */}
         <div 
-          className="flex items-center gap-0.5 ml-auto shrink-0 min-h-[28px]" 
+          className="flex items-center gap-1 ml-auto shrink-0 min-h-[24px]" 
           onClick={(e) => e.stopPropagation()}
         >
           {hasGmailAlert && (
@@ -883,14 +871,14 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               }}
               title="Customer replied on Gmail — click to respond"
               aria-label="Unread Gmail reply"
-              className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+              className={`w-6 h-6 rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
                 highlight ? PIPELINE_CARD_COLORS.red.standardIconButton : PIPELINE_CARD_COLORS.normal.standardIconButton
               }`}
             >
               <img
                 src="/gmail-icon.svg"
                 alt="Gmail reply needed"
-                className="w-4 h-4 object-contain animate-gmail-bounce"
+                className="w-3.5 h-3.5 object-contain animate-gmail-bounce"
               />
             </button>
           )}
@@ -904,14 +892,14 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               }}
               title="Unanswered WhatsApp message — click to reply"
               aria-label="Unread WhatsApp message"
-              className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+              className={`w-6 h-6 rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
                 highlight ? PIPELINE_CARD_COLORS.red.standardIconButton : PIPELINE_CARD_COLORS.normal.standardIconButton
               }`}
             >
               <img
                 src="/whatsapp-icon.svg"
                 alt="WhatsApp reply needed"
-                className="w-4 h-4 object-contain animate-gmail-bounce"
+                className="w-3.5 h-3.5 object-contain animate-gmail-bounce"
               />
             </button>
           )}
@@ -925,66 +913,17 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               }}
               title="New LINE group message — click to view"
               aria-label="Unread LINE message"
-              className={`w-7 h-7 rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
+              className={`w-6 h-6 rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
                 highlight ? PIPELINE_CARD_COLORS.red.standardIconButton : PIPELINE_CARD_COLORS.normal.standardIconButton
               }`}
             >
               <img
                 src="/line-icon.svg"
                 alt="LINE update"
-                className="w-4 h-4 object-contain animate-gmail-bounce"
+                className="w-3.5 h-3.5 object-contain animate-gmail-bounce"
               />
             </button>
           )}
-
-          {hasPendingAiPlan && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenPanel?.('activity');
-              }}
-              className={PIPELINE_CARD_COLORS.ai.planBadgeStandard}
-              title="มีแผนงาน AI รอตรวจอนุมัติในแท็บ Activity"
-            >
-              <span className={PIPELINE_CARD_COLORS.ai.planDot} />
-              <span>AI Plan</span>
-            </button>
-          )}
-
-          {aiEnabled && (
-            <span
-              aria-label="AI Overview active"
-              title="AI Overview active (manage inside card header)"
-              className={`w-7 h-7 rounded-full flex items-center justify-center pointer-events-none ${PIPELINE_CARD_COLORS.ai.iconBadgeStandard}`}
-            >
-              <GeminiIcon className="w-3.5 h-3.5" />
-            </span>
-          )}
-
-          {/* Star Pin Button (visible on hover, or always when pinned) */}
-          <button
-            type="button"
-            aria-label={isPinned ? "Unpin deal" : "Pin deal to top"}
-            title={isPinned ? "Unpin deal (currently pinned to top)" : "Pin deal to top of column"}
-            onClick={(e) => {
-              e.stopPropagation();
-              void handleTogglePin();
-            }}
-            className={`w-7 h-7 rounded-full flex items-center justify-center transition-all ${
-              isPinned
-                ? 'opacity-100'
-                : 'opacity-0 group-hover/card:opacity-100 pointer-events-none group-hover/card:pointer-events-auto'
-            } ${
-              isPinned
-                ? 'bg-amber-400/20 text-amber-400 border border-amber-400/50'
-                : highlight
-                ? 'bg-[#252728]/80 text-rose-200/75 hover:bg-[#533035] hover:text-amber-300'
-                : 'bg-[#252728] text-slate-400 hover:bg-[#4E4F50] hover:text-amber-400'
-            }`}
-          >
-            <Star className={`w-3.5 h-3.5 ${isPinned ? 'fill-amber-400 text-amber-400' : ''}`} />
-          </button>
 
           {/* Yellow / Due Date / Next Check-In Transparency Pill */}
           {deal.dueDate ? (
@@ -999,7 +938,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                   ? `Yellow Card (Due Today): Clear before 08:00 next working day (${new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(deal.dueDate))})`
                   : `Due: ${new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(deal.dueDate))}`
               }
-              className={`h-7 px-2.5 rounded-full flex items-center gap-1 text-xs font-medium tracking-wide transition-colors cursor-pointer ${
+              className={`h-6 px-2 rounded-full flex items-center gap-1 text-[11px] font-medium tracking-wide transition-colors cursor-pointer shrink-0 ${
                 highlight
                   ? PIPELINE_CARD_COLORS.red.standardDuePill
                   : isDueToday
@@ -1007,7 +946,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                   : PIPELINE_CARD_COLORS.normal.standardDuePill
               }`}
             >
-              <BellRing className="w-3.5 h-3.5 shrink-0" />
+              <BellRing className="w-3 h-3 shrink-0" />
               <span className="font-mono">{isDueToday && !highlight ? 'Due Today' : formatShortDueDate(deal.dueDate)}</span>
             </button>
           ) : isYellow && !highlight ? (
@@ -1022,12 +961,12 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                   ? 'Post-Holiday Yellow Card: Update today (turns Red at 08:00 next working day)'
                   : 'Yellow Card: Clear today — turns Red at 08:00 next working day'
               }
-              className={`h-7 px-2.5 rounded-full flex items-center gap-1 text-xs tracking-wide transition-colors cursor-pointer ${PIPELINE_CARD_COLORS.yellow.standardDuePill}`}
+              className={`h-6 px-2 rounded-full flex items-center gap-1 text-[11px] tracking-wide transition-colors cursor-pointer shrink-0 ${PIPELINE_CARD_COLORS.yellow.standardDuePill}`}
             >
               {isPostHolidayCheckIn ? (
-                <BellRing className="w-3.5 h-3.5 shrink-0" />
+                <BellRing className="w-3 h-3 shrink-0" />
               ) : (
-                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <Clock className="w-3 h-3 shrink-0" />
               )}
               <span>{isPostHolidayCheckIn ? 'Check-in' : 'Clear Today'}</span>
             </button>
@@ -1039,7 +978,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
                 if (canView('activity')) onOpenPanel?.('activity');
               }}
               title={`Next check-in (Yellow Card): ${new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(yellowStart))} — turns Red at 08:00 the working day after`}
-              className="h-7 px-2 rounded-full flex items-center gap-1 text-[11px] font-medium tracking-wide transition-colors bg-[#252728] text-slate-400 border border-[#4E4F50]/60 hover:bg-[#4E4F50]/60 hover:text-slate-200 cursor-pointer"
+              className="h-6 px-2 rounded-full flex items-center gap-1 text-[11px] font-medium tracking-wide transition-colors bg-[#252728] text-slate-400 border border-[#4E4F50]/60 hover:bg-[#4E4F50]/60 hover:text-slate-200 cursor-pointer shrink-0"
             >
               <Clock className="w-3 h-3 shrink-0" />
               <span className="font-mono">{formatShortDueDate(yellowStart)}</span>

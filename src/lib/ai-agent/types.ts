@@ -328,27 +328,6 @@ export function buildAiVerifiedActivityContent(params: {
 }
 
 /**
- * On-demand SWR key factory for a deal's pending AI Action Plan.
- * Fetches ONLY when the panel is open on the Activity tab AND the deal has a pending plan
- * (zero wasted queries on normal cards without pending AI plans).
- */
-export function dealAiActionPlanKey(
-  dealId?: string,
-  activeTab?: string,
-  isOpen?: boolean,
-  hasPendingAiPlan?: boolean
-): ['deal-ai-action-plan', string] | null {
-  if (!isOpen || activeTab !== 'activity' || !dealId || !hasPendingAiPlan) {
-    return null;
-  }
-  return ['deal-ai-action-plan', dealId];
-}
-
-export function isAiActionPlanKey(key: unknown): boolean {
-  return Array.isArray(key) && key[0] === 'deal-ai-action-plan';
-}
-
-/**
  * On-demand SWR key factory for a deal's bound channels (LINE/WhatsApp/Email/Phone).
  * Fetches ONLY when the Card Actions drawer ('actions') or legacy summary surface is open.
  */

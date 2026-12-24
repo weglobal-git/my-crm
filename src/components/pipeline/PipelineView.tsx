@@ -11,7 +11,6 @@ import { CreateDealButton } from "@/components/pipeline/CreateDealButton";
 import { CardTypeFilterValue } from "@/components/pipeline/CardTypeFilter";
 import { PipelineFiltersDrawer, PipelineFilterContent } from "@/components/pipeline/PipelineFiltersDrawer";
 import { LtcPillButton, LtcDrawer } from "@/components/pipeline/ltc";
-import { PipelineAiQueueTrigger } from "@/components/pipeline/ai-queue/PipelineAiQueueTrigger";
 import { PIPELINE_CARD_COLORS } from "@/lib/pipeline/card-status-tokens";
 import { useSearchParams } from "next/navigation";
 import { PipelineStage } from "@prisma/client";
@@ -688,10 +687,6 @@ export function PipelineView({
                   {boardStats.total}
                 </button>
               </div>
-
-              {(isAdmin || canSee("pipeline.activity")) && (
-                <PipelineAiQueueTrigger className="hidden sm:inline-flex" />
-              )}
 
               {/* LTC (Long-Time Contact) Pill Button (Desktop - Sales Deal permission only) */}
               {canShowRevenuePill && (

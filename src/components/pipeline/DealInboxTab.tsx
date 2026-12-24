@@ -1,9 +1,8 @@
 "use client";
 
-import React, { useCallback, useRef, useState } from "react";
-import { Check } from "lucide-react";
+import React, { useCallback, useRef } from "react";
 import type { OpportunityWithRelations } from "./KanbanCard";
-import type { SubBarActionItem, SubBarTab } from "./EditDealSubBar";
+import type { SubBarTab } from "./EditDealSubBar";
 import type { AiAdvisorLaunchRequest } from "./DealAiAdvisorDrawer";
 import { AiOverviewTriggerButton } from "@/components/ui/AiOverviewTriggerButton";
 import {
@@ -34,7 +33,6 @@ function renderNumericBadge(count: number) {
  */
 export function buildActivityWorkspaceSubTabs(params: {
   canShowInboxSubTabs: boolean;
-  hasPendingAiPlan: boolean;
   channelSummary?: DealChannelSummaryDTO | null;
   activeTab?: string;
 }): SubBarTab[] {
@@ -53,9 +51,6 @@ export function buildActivityWorkspaceSubTabs(params: {
     {
       id: "activity",
       label: "Activity",
-      badge: params.hasPendingAiPlan ? (
-        <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse inline-block" />
-      ) : undefined,
     },
     ...(showGmail
       ? [
@@ -99,13 +94,11 @@ export interface DealInboxTabProps {
   isLoadingAiOverview?: boolean;
   channelSummary?: DealChannelSummaryDTO | null;
   onOpenChannelSettings?: () => void;
-  canDecideAiPlan?: boolean;
   isAdvisorOpen?: boolean;
   advisorTurnCount?: number;
   onOpenAdvisor?: (req: Omit<AiAdvisorLaunchRequest, "id">) => void;
   onCloseAdvisor?: () => void;
   onRefreshAiOverview?: () => Promise<void>;
-  onMarkAiHandled?: () => Promise<void>;
   onOverviewUpdated?: (next: DealAiOverviewDTO) => void;
   onSelectSource?: (source: AiOverviewSourceKind) => void;
   toast: (options: {
@@ -127,13 +120,11 @@ export const DealInboxTab = React.memo(function DealInboxTab({
   isLoadingAiOverview = false,
   channelSummary = null,
   onOpenChannelSettings,
-  canDecideAiPlan = false,
   isAdvisorOpen = false,
   advisorTurnCount = 0,
   onOpenAdvisor,
   onCloseAdvisor,
   onRefreshAiOverview,
-  onMarkAiHandled,
   onOverviewUpdated,
   onSelectSource,
   toast,
@@ -142,7 +133,6 @@ export const DealInboxTab = React.memo(function DealInboxTab({
   const accountName =
     deal.company?.displayName || deal.company?.name || deal.topic;
   const activeGmailCtxRef = useRef<ActiveGmailReplyContext | null>(null);
-  const [isMarkingHandled, setIsMarkingHandled] = useState(false);
   const handleActiveGmailContextChange = useCallback(
     (ctx: ActiveGmailReplyContext | null) => {
       activeGmailCtxRef.current = ctx;
@@ -167,7 +157,6 @@ export const DealInboxTab = React.memo(function DealInboxTab({
       isLoading={isLoadingAiOverview}
       isActive={isAdvisorOpen}
       turnCount={advisorTurnCount}
-      hasPendingAlert={Boolean(deal.hasPendingAiPlan)}
       summaryTooltip={activeScopedOverview?.highlightedPhrase ?? null}
       onClick={() => {
         if (isAdvisorOpen && onCloseAdvisor) {
@@ -184,24 +173,6 @@ export const DealInboxTab = React.memo(function DealInboxTab({
     />
   ) : undefined;
 
-  const extraSubBarActions: SubBarActionItem[] =
-    deal.hasPendingAiPlan && canDecideAiPlan && onMarkAiHandled
-      ? [
-          {
-            id: "mark-handled",
-            label: isMarkingHandled ? "Marking handled..." : "Mark handled",
-            icon: Check,
-            variant: "success",
-            loading: isMarkingHandled,
-            onClick: () => {
-              if (isMarkingHandled) return;
-              setIsMarkingHandled(true);
-              void onMarkAiHandled().finally(() => setIsMarkingHandled(false));
-            },
-          },
-        ]
-      : [];
-
   if (channel === "gmail") {
     return (
       <AccountGmailInboxView
@@ -215,7 +186,6 @@ export const DealInboxTab = React.memo(function DealInboxTab({
         activeSubBarTab={activeSubBarTab}
         onSubBarTabChange={onSubBarTabChange}
         subBarCustomActionSlot={subBarAiTrigger}
-        extraSubBarActions={extraSubBarActions}
         onActiveEmailContextChange={handleActiveGmailContextChange}
         onRequestCollapseOverview={handleCollapseGmailOverview}
         dockPortalId="deal-panel-activity-dock"
@@ -236,7 +206,6 @@ export const DealInboxTab = React.memo(function DealInboxTab({
       activeSubBarTab={activeSubBarTab}
       onSubBarTabChange={onSubBarTabChange}
       subBarCustomActionSlot={subBarAiTrigger}
-      extraSubBarActions={extraSubBarActions}
       hideConnectAction={true}
       dockPortalId="deal-panel-activity-dock"
       toast={toast}

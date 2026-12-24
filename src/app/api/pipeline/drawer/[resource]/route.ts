@@ -17,7 +17,6 @@ import { getCompanySaleTargets } from "@/lib/actions/sales-target";
 import { getDealProgressFlow } from "@/lib/actions/progress-flow";
 import { getAllUsers } from "@/lib/actions/users";
 import { getOrGenerateDealAiOverviewForActor } from "@/lib/ai-agent/overview";
-import { getPipelineAiQueueForActor } from "@/lib/pipeline/ai-queue/ai-queue-server";
 import { listAgentLearningRulesForActor } from "@/lib/ai-agent/service";
 import {
   fetchAccountGmailHistory,
@@ -384,14 +383,6 @@ export async function GET(
         await requireAnyMenuPermission(actor.id, actor.role, ["pipeline.activity"]);
         const rules = await listAgentLearningRulesForActor({ companyId });
         return NextResponse.json(rules, { headers: NO_STORE_HEADERS });
-      }
-
-      case "ai-queue": {
-        const actor = await requirePipelineActor();
-        await requireAnyMenuPermission(actor.id, actor.role, ["pipeline.activity"]);
-        const includeDetail = sp.get("detail") === "1";
-        const queue = await getPipelineAiQueueForActor(actor, { includeDetail });
-        return NextResponse.json(queue, { headers: NO_STORE_HEADERS });
       }
 
       default:

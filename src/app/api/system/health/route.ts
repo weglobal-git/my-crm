@@ -24,7 +24,6 @@ export interface SystemHealthPayload {
       activityLogs: number;
       externalMessages: number;
       pendingMessages: number;
-      pendingAiPlans: number;
     };
   };
   gmail: {
@@ -80,7 +79,6 @@ export async function GET(request: NextRequest) {
       activityLogs,
       externalMessages,
       pendingMessages,
-      pendingAiPlans,
       whatsappThreads,
       lineThreads,
       latestWaThread,
@@ -96,7 +94,6 @@ export async function GET(request: NextRequest) {
       prisma.activityLog.count(),
       prisma.externalMessage.count(),
       prisma.externalMessage.count({ where: { batchStatus: "PENDING" } }),
-      prisma.agentActionPlan.count({ where: { status: "PENDING" } }),
       prisma.channelThread.count({
         where: { platform: "WHATSAPP_COEX", status: "ACTIVE" },
       }),
@@ -156,7 +153,6 @@ export async function GET(request: NextRequest) {
           activityLogs,
           externalMessages,
           pendingMessages,
-          pendingAiPlans,
         },
       },
       gmail: {

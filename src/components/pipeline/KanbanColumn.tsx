@@ -217,7 +217,7 @@ export const KanbanColumn = memo(function KanbanColumn({
         </div>
       )}
 
-      <div className={`flex flex-col ${isCompact ? 'gap-0 pt-1 border-t border-[#3A3B3C]/60' : 'gap-6 pt-5'} flex-1 px-1 md:px-2 pb-16 hide-scrollbar ${isScrollable ? 'overflow-y-auto min-h-0' : 'min-h-[500px]'}`}>
+      <div className={`flex flex-col ${isCompact ? 'gap-0 pt-1 border-t border-[#3A3B3C]/60' : 'gap-6 pt-5'} flex-1 px-1 md:px-2 pb-16 hide-scrollbar overflow-x-hidden ${isScrollable ? 'overflow-y-auto min-h-0' : 'min-h-[500px]'}`}>
         <SortableContext items={dealIds} strategy={verticalListSortingStrategy}>
           {deals.map((deal) => {
             const timing = cardTimingMap?.get(deal.id);

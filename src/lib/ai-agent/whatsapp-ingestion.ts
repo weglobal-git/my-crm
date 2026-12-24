@@ -12,7 +12,7 @@ import { ensureAiAgentSystemUser } from './service';
 import { resolveWhatsAppBoundRouting } from './whatsapp-routing';
 import { notifyPrivatePipelineUpdate } from '@/lib/pipeline-security';
 import { pipelineCardSelect } from '@/lib/pipeline-card-dto';
-import { encodeWhatsAppMediaRef, isCourtesyOnlyMessage } from '@/lib/inbox/account-inbox-core';
+import { encodeWhatsAppMediaRef } from '@/lib/inbox/account-inbox-core';
 
 aiGateway.registerAdapter('GOOGLE_GEMINI', new GoogleGeminiAdapter());
 
@@ -491,8 +491,6 @@ export async function processWhatsAppWebhookEvents(
   }
 
   const { boundOnlyMode } = getWhatsAppConfig();
-  const threadsToFlag = new Set<string>();
-  const threadsToClear = new Set<string>();
   const chatUpdatedDeals = new Set<string>();
   let ingestedCount = 0;
 
@@ -623,9 +621,6 @@ export async function processWhatsAppWebhookEvents(
 
       // 4. Auto-intake Export lead if inbound customer message & unpinned thread
       let opportunityId = thread.pinnedOpportunityId;
-      let aiEnabled = Boolean(
-        thread.pinnedOpportunity?.aiEnabled && thread.pinnedOpportunity?.status === 'OPEN'
-      );
 
       if (!boundOnlyMode && !opportunityId && ev.direction === 'INBOUND' && hasUsefulContent) {
         opportunityId = await resolveOrCreateExportDealForWhatsAppThread({
@@ -634,7 +629,6 @@ export async function processWhatsAppWebhookEvents(
           customerDisplayName: ev.customerDisplayName,
           firstMessageText: ev.textContent || transcriptOrOcr,
         });
-        aiEnabled = Boolean(opportunityId);
       }
 
       await prisma.externalMessage.create({
@@ -674,57 +668,8 @@ export async function processWhatsAppWebhookEvents(
       if (opportunityId) {
         chatUpdatedDeals.add(opportunityId);
       }
-
-      // Flag card on actionable inbound customer message (skip pure courtesy/thank-you closings at 0 tokens);
-      // clear pending red border when staff replies from mobile (OUTBOUND_ECHO)
-      const needsHumanReply = !isCourtesyOnlyMessage(ev.textContent, ev.messageType);
-      if (ev.direction === 'INBOUND' && hasUsefulContent && needsHumanReply && opportunityId && aiEnabled) {
-        threadsToFlag.add(opportunityId);
-        threadsToClear.delete(opportunityId);
-      } else if (ev.direction === 'OUTBOUND_ECHO' && opportunityId) {
-        if (!threadsToFlag.has(opportunityId)) {
-          threadsToClear.add(opportunityId);
-        }
-      }
     } catch (err) {
       console.error('[WHATSAPP-INGEST-EVENT-ERROR]', ev.externalMessageId, err);
-    }
-  }
-
-  let flaggedDeals = 0;
-  for (const dealId of threadsToFlag) {
-    try {
-      await prisma.opportunity.updateMany({
-        where: { id: dealId, hasPendingAiPlan: false },
-        data: { hasPendingAiPlan: true },
-      });
-      await notifyPrivatePipelineUpdate(dealId, {
-        action: 'AI_ACTION_PLAN_UPDATED',
-        dealId,
-        hasPendingAiPlan: true,
-        aiEnabled: true,
-      }).catch(() => {});
-      flaggedDeals += 1;
-    } catch (err) {
-      console.warn('[WHATSAPP-FLAG-DEAL-WARN]', dealId, err);
-    }
-  }
-
-  for (const dealId of threadsToClear) {
-    try {
-      const res = await prisma.opportunity.updateMany({
-        where: { id: dealId, hasPendingAiPlan: true },
-        data: { hasPendingAiPlan: false },
-      });
-      if (res.count > 0) {
-        await notifyPrivatePipelineUpdate(dealId, {
-          action: 'AI_ACTION_PLAN_UPDATED',
-          dealId,
-          hasPendingAiPlan: false,
-        }).catch(() => {});
-      }
-    } catch (err) {
-      console.warn('[WHATSAPP-CLEAR-DEAL-WARN]', dealId, err);
     }
   }
 
@@ -736,5 +681,5 @@ export async function processWhatsAppWebhookEvents(
     }).catch(() => {});
   }
 
-  return { ingestedCount, batchedThreads: flaggedDeals };
+  return { ingestedCount, batchedThreads: 0 };
 }

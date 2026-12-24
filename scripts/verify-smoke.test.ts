@@ -37,12 +37,12 @@ test("verify-smoke: validates JSON payloads for authenticated health endpoints",
     path: "/api/system/cron-health",
     allowedStatuses: [200],
     validateJson: (json: { jobs?: unknown[] }) =>
-      json?.jobs?.length === 8 ? null : "wrong count",
+      json?.jobs?.length === 6 ? null : "wrong count",
   };
   assert.equal(
     evaluateSmokeResponse(authCheck, {
       status: 200,
-      body: JSON.stringify({ success: true, jobs: new Array(8).fill({}) }),
+      body: JSON.stringify({ success: true, jobs: new Array(6).fill({}) }),
     }).ok,
     true
   );

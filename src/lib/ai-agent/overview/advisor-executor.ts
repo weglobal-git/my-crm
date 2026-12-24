@@ -315,14 +315,6 @@ export async function executeDealAiAdvisorActionForActor(
     })
     .catch((err) => console.warn('[AI-ADVISOR-TRACE-WARN]', err));
 
-  const aiCleared = await prisma.opportunity
-    .updateMany({
-      where: { id: deal.id, hasPendingAiPlan: true },
-      data: { hasPendingAiPlan: false },
-    })
-    .then((r) => r.count > 0)
-    .catch(() => false);
-
   const updatedDeal = boardDealChanged
     ? await prisma.opportunity.findUnique({
         where: { id: deal.id },
@@ -332,14 +324,6 @@ export async function executeDealAiAdvisorActionForActor(
 
   runOverviewBackgroundJob(async () => {
     try {
-      if (aiCleared) {
-        await notifyPrivatePipelineUpdate(deal.id, {
-          action: 'AI_ACTION_PLAN_UPDATED',
-          dealId: deal.id,
-          hasPendingAiPlan: false,
-          actorId: actor.id,
-        }).catch(() => {});
-      }
       if (createdActivityLog) {
         await notifyPrivatePipelineUpdate(deal.id, {
           action: 'ACTIVITY_ADDED',
@@ -377,49 +361,4 @@ export async function executeDealAiAdvisorActionForActor(
     createdNote,
     updatedDeal,
   };
-}
-
-export async function markDealAiHandledForActor(
-  actor: PipelineActor,
-  dealId: string
-): Promise<{ success: boolean; error?: string }> {
-  const deal = await prisma.opportunity.findUnique({
-    where: { id: dealId },
-    select: { id: true },
-  });
-  if (!deal) return { success: false, error: 'Deal not found.' };
-
-  const boundThreads = await prisma.channelThread.findMany({
-    where: { pinnedOpportunityId: dealId, status: 'ACTIVE' },
-    select: { id: true },
-  });
-  const boundThreadIds = boundThreads.map((t) => t.id);
-
-  await prisma.$transaction(async (tx) => {
-    await tx.opportunity.updateMany({
-      where: { id: dealId, hasPendingAiPlan: true },
-      data: { hasPendingAiPlan: false },
-    });
-
-    await tx.externalMessage.updateMany({
-      where: {
-        batchStatus: 'PENDING',
-        ...(boundThreadIds.length > 0
-          ? { OR: [{ opportunityId: dealId }, { threadId: { in: boundThreadIds } }] }
-          : { opportunityId: dealId }),
-      },
-      data: { batchStatus: 'PROCESSED', opportunityId: dealId },
-    });
-  });
-
-  runOverviewBackgroundJob(async () => {
-    await notifyPrivatePipelineUpdate(dealId, {
-      action: 'AI_ACTION_PLAN_UPDATED',
-      dealId,
-      hasPendingAiPlan: false,
-      actorId: actor.id,
-    }).catch(() => {});
-  });
-
-  return { success: true };
 }

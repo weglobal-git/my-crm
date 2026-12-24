@@ -18,6 +18,7 @@ import {
 import { useDialog } from "@/providers/DialogProvider";
 import { FlatSelect } from "@/components/ui/FormControls";
 import { CurrencyNumberInput } from "@/components/ui/CurrencyNumberInput";
+import { TargetPaceBar } from "@/components/ui/TargetPaceBar";
 
 const TONAL_INPUT_CLASS =
   "w-full rounded-lg bg-[#2C2E30] border border-[#3A3B3C]/80 px-2.5 py-1.5 text-[13px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#C7F33C] transition-colors tabular-nums";
@@ -135,8 +136,9 @@ export function SaleTargetTab({
           (t) => !(t.year === saved.year && t.currency === saved.currency)
         ),
       ].sort((a, b) => b.year - a.year || a.currency.localeCompare(b.currency));
-      void mutateTargets(next, false);
+      void mutateTargets(next, true);
       void globalMutate(getCompanySystemLogsKey(companyId));
+      void globalMutate((key) => Array.isArray(key) && key[0] === "pipeline-deals");
       closeAddForm();
       toast({ title: "Sale target saved", type: "success" });
     } catch (err) {
@@ -185,11 +187,14 @@ export function SaleTargetTab({
       );
       void mutateTargets(
         previous.map((t) =>
-          t.year === target.year && t.currency === target.currency ? saved : t
+          t.year === target.year && t.currency === target.currency
+            ? { ...t, ...saved, actual: t.actual, openPipeline: t.openPipeline }
+            : t
         ),
         false
       );
       void globalMutate(getCompanySystemLogsKey(companyId));
+      void globalMutate((key) => Array.isArray(key) && key[0] === "pipeline-deals");
       toast({ title: "Sale target updated", type: "success" });
     } catch (err) {
       void mutateTargets(previous, false);
@@ -236,6 +241,7 @@ export function SaleTargetTab({
         })
       );
       void globalMutate(getCompanySystemLogsKey(companyId));
+      void globalMutate((key) => Array.isArray(key) && key[0] === "pipeline-deals");
       toast({ title: "Sale target deleted", type: "success" });
     } catch (err) {
       void mutateTargets(previous, false);
@@ -372,73 +378,87 @@ export function SaleTargetTab({
             return (
               <div
                 key={target.id || key}
-                className="py-3 first:pt-1 flex items-center justify-between gap-3"
+                className="py-3.5 first:pt-1 space-y-2"
               >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="text-[12px] font-semibold px-2 py-0.5 rounded bg-[#3A3B3C]/80 text-slate-100 tabular-nums">
-                    {target.year}
-                  </span>
-                  <span className="text-[11px] font-medium text-slate-400">
-                    {target.currency}
-                  </span>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="text-[12px] font-semibold px-2 py-0.5 rounded bg-[#3A3B3C]/80 text-slate-100 tabular-nums">
+                      {target.year}
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-400">
+                      {target.currency}
+                    </span>
+                  </div>
+
+                  {isEditing ? (
+                    <div className="flex items-center gap-1.5">
+                      <CurrencyNumberInput
+                        value={editAmount}
+                        onValueChange={(rawValue) => setEditAmount(rawValue)}
+                        className="w-32 rounded-lg bg-[#2C2E30] border border-[#3A3B3C]/80 px-2.5 py-1 text-xs text-slate-100 focus:outline-none focus:border-[#C7F33C] tabular-nums"
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveEdit(target)}
+                        className="p-1.5 rounded-lg bg-[#C7F33C] text-black hover:bg-[#b5dc35] cursor-pointer"
+                        title="Save"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingKey(null);
+                          setEditAmount("");
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C] cursor-pointer"
+                        title="Cancel"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <span className="text-[13px] font-semibold text-slate-100 tabular-nums">
+                        {formatAmount(target.amount, target.currency)}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isPending}
+                        onClick={() => {
+                          setEditingKey(key);
+                          setEditAmount(target.amount);
+                        }}
+                        className="p-1 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C] transition-colors cursor-pointer disabled:opacity-40"
+                        title="Edit"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isPending}
+                        onClick={() => void handleDelete(target)}
+                        className="p-1 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-[#3A3B3C] transition-colors cursor-pointer disabled:opacity-40"
+                        title="Delete"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
 
-                {isEditing ? (
-                  <div className="flex items-center gap-1.5">
-                    <CurrencyNumberInput
-                      value={editAmount}
-                      onValueChange={(rawValue) => setEditAmount(rawValue)}
-                      className="w-32 rounded-lg bg-[#2C2E30] border border-[#3A3B3C]/80 px-2.5 py-1 text-xs text-slate-100 focus:outline-none focus:border-[#C7F33C] tabular-nums"
-                      autoFocus
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveEdit(target)}
-                      className="p-1.5 rounded-lg bg-[#C7F33C] text-black hover:bg-[#b5dc35] cursor-pointer"
-                      title="Save"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingKey(null);
-                        setEditAmount("");
-                      }}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C] cursor-pointer"
-                      title="Cancel"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <span className="text-[13px] font-semibold text-[#C7F33C] tabular-nums">
-                      {formatAmount(target.amount, target.currency)}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={isPending}
-                      onClick={() => {
-                        setEditingKey(key);
-                        setEditAmount(target.amount);
-                      }}
-                      className="p-1 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-[#3A3B3C] transition-colors cursor-pointer disabled:opacity-40"
-                      title="Edit"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isPending}
-                      onClick={() => void handleDelete(target)}
-                      className="p-1 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-[#3A3B3C] transition-colors cursor-pointer disabled:opacity-40"
-                      title="Delete"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
+                <TargetPaceBar
+                  summary={{
+                    year: target.year,
+                    currency: target.currency,
+                    target: Number(target.amount),
+                    actual: target.actual ?? 0,
+                    openPipeline: target.openPipeline ?? 0,
+                  }}
+                  variant="detailed"
+                  trackClassName="bg-[#1C1C1D]"
+                />
               </div>
             );
           })}

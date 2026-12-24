@@ -14,9 +14,14 @@ import { maskEmail, maskPhone } from "@/lib/contact-utils";
 import { safePusherTrigger } from "@/lib/pusher-server";
 import { normalizeCountryName } from "@/lib/data/countries";
 import { notifyPipelineAudience } from "@/lib/pipeline-security";
-import { requireAnyMenuPermission } from "@/lib/access/menu-guard";
+import { hasAnyMenuPermission, requireAnyMenuPermission } from "@/lib/access/menu-guard";
 import { dispatchDashboardInvalidation } from "@/lib/dashboard/dashboard-realtime-server";
 import { invalidateAccountGmailCaches } from "@/lib/gmail/account-gmail";
+import {
+  getAccountTargetPaceMap,
+  parseCompanyAiSummaryFlags,
+} from "@/lib/target-pace-server";
+import type { AccountTargetPaceSummary } from "@/lib/target-pace";
 import {
   actionFail,
   actionOk,
@@ -277,7 +282,7 @@ export async function getCompaniesWithContacts({
   pageSize = 20,
   actor: providedActor,
 }: GetCompaniesParams = {}) {
-  await requireContactPageActor(providedActor);
+  const actor = await requireContactPageActor(providedActor);
 
   const where: Prisma.CompanyWhereInput = {};
 
@@ -481,13 +486,18 @@ export async function getCompaniesWithContacts({
     ? rawCompaniesWithExtra.slice(0, pageSize)
     : rawCompaniesWithExtra;
 
-  // Bounded aggregation queries for deal metrics and AI summary status (No N+1)
+  // Bounded aggregation queries for deal metrics, AI summary, and current-year target pace (No N+1)
   const companyIds = rawCompanies.map((c) => c.id);
   const oppStatsMap = new Map<string, { won: number; total: number }>();
-  const aiSummaryMap = new Map<string, boolean>();
+  let aiSummaryMap = new Map<string, boolean>();
+  let targetPaceMap = new Map<string, AccountTargetPaceSummary>();
 
   if (companyIds.length > 0) {
-    const [oppGroups, aiConfigs] = await Promise.all([
+    const canSeeTargets =
+      actor.role === "ADMIN" ||
+      (await hasAnyMenuPermission(actor.id, actor.role, ["contact.sale_target"]));
+
+    const [oppGroups, aiConfigs, resolvedTargetPaceMap] = await Promise.all([
       prisma.opportunity.groupBy({
         by: ["companyId", "status"],
         where: {
@@ -502,6 +512,9 @@ export async function getCompaniesWithContacts({
         },
         select: { id: true, googleRefreshToken: true },
       }),
+      canSeeTargets
+        ? getAccountTargetPaceMap(companyIds)
+        : Promise.resolve(new Map<string, AccountTargetPaceSummary>()),
     ]);
 
     for (const row of oppGroups) {
@@ -514,24 +527,8 @@ export async function getCompaniesWithContacts({
       oppStatsMap.set(row.companyId, cur);
     }
 
-    for (const conf of aiConfigs) {
-      if (!conf.googleRefreshToken) continue;
-      try {
-        const parsed = JSON.parse(conf.googleRefreshToken);
-        const hasSummary = Boolean(
-          (typeof parsed.companyProfile?.businessSummary === "string" &&
-            parsed.companyProfile.businessSummary.trim().length > 0) ||
-          (typeof parsed.businessSummary === "string" &&
-            parsed.businessSummary.trim().length > 0)
-        );
-        if (hasSummary) {
-          const compId = conf.id.replace("account_ai_", "");
-          aiSummaryMap.set(compId, true);
-        }
-      } catch {
-        // ignore parse error
-      }
-    }
+    aiSummaryMap = parseCompanyAiSummaryFlags(aiConfigs);
+    targetPaceMap = resolvedTargetPaceMap;
   }
 
   const enrichedCompanies = rawCompanies.map((comp) => {
@@ -545,6 +542,7 @@ export async function getCompaniesWithContacts({
       totalDealsCount,
       successRate,
       hasAiSummary: aiSummaryMap.get(comp.id) ?? false,
+      targetPace: targetPaceMap.get(comp.id) ?? null,
       revision: comp.updatedAt.toISOString(),
     };
   });

@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Link2, MessageSquare, Save } from "lucide-react";
+import { Building2, Link2, MessageSquare, Save } from "lucide-react";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import { AiOverviewTriggerButton } from "@/components/ui/AiOverviewTriggerButton";
 import { OpportunityWithRelations } from "./KanbanCard";
@@ -8,10 +8,6 @@ import { OpportunityWithRelations } from "./KanbanCard";
 import { deleteActivityLog, updateOpportunity } from "@/lib/actions/opportunity";
 import { getAccountOverviewKey } from "@/lib/contact/account-cache-keys";
 import { useDealMembersMutation, type TeamMemberItem } from "@/hooks/useDealMembersMutation";
-import {
-  markDealAiHandled,
-  toggleOpportunityAiEnabled,
-} from "@/lib/actions/ai-agent";
 import {
   dealScopedAiOverviewKey,
   type AiAdvisorActionType,
@@ -462,64 +458,20 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
 
   const allLogs = rawLocalActivityPages ? rawLocalActivityPages.flatMap(page => page.data) : [];
 
-  // Google-Style AI Overview State (on-demand ONLY when Activity tab is active AND AI is enabled/pending)
+  // Universal On-Demand AI Overview: zero Gemini tokens when opening a card; automatically loads
+  // for ANY card the instant the user clicks `✦ AI Overview` (opens AI Mode) or refreshes.
   const [forceShowOverviewDealId, setForceShowOverviewDealId] = useState<string | null>(null);
-  const [localAiEnabled, setLocalAiEnabled] = useState<boolean>(Boolean(deal.aiEnabled));
-  const [isTogglingAi, setIsTogglingAi] = useState(false);
-
-  const [prevAiKey, setPrevAiKey] = useState(`${deal.id}:${Boolean(deal.aiEnabled)}`);
-  const nextAiKey = `${deal.id}:${Boolean(deal.aiEnabled)}`;
-  if (nextAiKey !== prevAiKey) {
-    setPrevAiKey(nextAiKey);
-    setLocalAiEnabled(Boolean(deal.aiEnabled));
-  }
-
-  const handleToggleAiEnabled = async () => {
-    if (isTogglingAi || !canManageChannels) return;
-    const nextEnabled = !localAiEnabled;
-    const prevEnabled = localAiEnabled;
-    setIsTogglingAi(true);
-    setLocalAiEnabled(nextEnabled);
-    if (!nextEnabled && forceShowOverviewDealId === deal.id) {
-      setForceShowOverviewDealId(null);
-    }
-
-    void mutate(
-      (key) => Array.isArray(key) && key[0] === "pipeline-deals",
-      (currentDeals: OpportunityWithRelations[] | undefined) =>
-        currentDeals?.map((d) => (d.id === deal.id ? { ...d, aiEnabled: nextEnabled } : d)),
-      { revalidate: false }
-    );
-
-    try {
-      await toggleOpportunityAiEnabled(deal.id, nextEnabled);
-      toast({
-        title: nextEnabled ? "AI Overview enabled" : "AI Overview paused",
-        description: nextEnabled
-          ? "AI Overview will assist on this deal card."
-          : "AI Overview is paused for this deal card.",
-        type: "success",
-      });
-    } catch (e) {
-      setLocalAiEnabled(prevEnabled);
-      void mutate(
-        (key) => Array.isArray(key) && key[0] === "pipeline-deals",
-        (currentDeals: OpportunityWithRelations[] | undefined) =>
-          currentDeals?.map((d) => (d.id === deal.id ? { ...d, aiEnabled: prevEnabled } : d)),
-        { revalidate: false }
-      );
-      const msg = e instanceof Error ? e.message : "Failed to update AI setting";
-      toast({ title: "Error", description: msg, type: "error" });
-    } finally {
-      setIsTogglingAi(false);
-    }
-  };
-
   const activeOverviewScope: AiOverviewScope =
     activeTab === 'gmail' || activeTab === 'whatsapp' || activeTab === 'line' ? activeTab : 'activity';
-  const shouldLoadAiOverview = Boolean(
-    localAiEnabled || deal.hasPendingAiPlan || forceShowOverviewDealId === deal.id
-  );
+  const {
+    hasOpenedAdvisor, isAdvisorOpen, setIsAdvisorOpen,
+    activeDocumentId, setActiveDocumentId, selectDocument,
+    docBuilderAction, openDocumentBuilder, clearDocBuilderAction,
+    activeAdvisorTurns, setAdvisorTurnsForScope, advisorLaunch, setAdvisorLaunch,
+    openAiAdvisor, handleWorkspaceHighlightAsk,
+  } = useDealAdvisorSession(deal.id, activeOverviewScope, isOpen);
+
+  const shouldLoadAiOverview = Boolean(isAdvisorOpen || forceShowOverviewDealId === deal.id);
   const { data: channelSummary } = useSWR(
     dealChannelSummaryKey(deal.id, deal.company?.id ?? null, isOpen && canShowInboxSubTabs),
     ([, id, cid]) => fetchDealChannelSummaryGet({ dealId: id, companyId: cid || null }),
@@ -575,36 +527,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     }
   };
 
-  const handleMarkAiHandled = async () => {
-    const prevPending = Boolean(deal.hasPendingAiPlan);
-    void mutate(
-      (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
-      (current: OpportunityWithRelations[] | undefined) =>
-        current?.map((d) => (d.id === deal.id ? { ...d, hasPendingAiPlan: false } : d)),
-      { revalidate: false }
-    );
-    const res = await markDealAiHandled(deal.id);
-    if (!res.success) {
-      void mutate(
-        (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
-        (current: OpportunityWithRelations[] | undefined) =>
-          current?.map((d) => (d.id === deal.id ? { ...d, hasPendingAiPlan: prevPending } : d)),
-        { revalidate: false }
-      );
-      toast({
-        title: 'Could not mark handled',
-        description: res.error || 'Please try again.',
-        type: 'error',
-      });
-      return;
-    }
-    toast({
-      title: 'Marked as handled',
-      description: 'Red alert indicator cleared for this card.',
-      type: 'success',
-    });
-  };
-
   const handlePrepareAiPlanFromContext = async () => {
     if (isGeneratingAiPlan) return;
     setIsGeneratingAiPlan(true);
@@ -616,14 +538,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       setIsGeneratingAiPlan(false);
     }
   };
-
-  const {
-    hasOpenedAdvisor, isAdvisorOpen, setIsAdvisorOpen,
-    activeDocumentId, setActiveDocumentId, selectDocument,
-    docBuilderAction, openDocumentBuilder, clearDocBuilderAction,
-    activeAdvisorTurns, setAdvisorTurnsForScope, advisorLaunch, setAdvisorLaunch,
-    openAiAdvisor, handleWorkspaceHighlightAsk,
-  } = useDealAdvisorSession(deal.id, activeOverviewScope, isOpen);
 
   const handleAdvisorActionExecuted = (result: {
     actionType: AiAdvisorActionType;
@@ -758,10 +672,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                 deals?.map((d) => (d.id === deal.id ? patchDealFromProgressUpdateEvent(d, data) : d)),
               { revalidate: false }
             );
-          }
-        } else if (data?.action === 'AI_ACTION_PLAN_UPDATED') {
-          if (data?.hasPendingAiPlan === true) {
-            void mutateAiOverview();
           }
         } else if (data?.action === 'EXTERNAL_CHAT_UPDATED') {
           void mutate((key) => Array.isArray(key) && (key[0] === 'account-chat-inbox' || key[0] === 'deal-channel-summary'));
@@ -964,10 +874,9 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           return;
         }
 
-        // Sub-tabs for Activity workspace (only connected channels + Activity & System)
+        // Sub-tabs for Activity workspace (only connected channels + Activity)
         const activitySubTabs = buildActivityWorkspaceSubTabs({
           canShowInboxSubTabs,
-          hasPendingAiPlan: Boolean(deal.hasPendingAiPlan),
           channelSummary,
           activeTab,
         }).map((t) => t.id as TabType);
@@ -1038,13 +947,38 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     preloadDealTab,
     canShowInboxSubTabs,
     channelSummary,
-    deal.hasPendingAiPlan,
   ]);
+
+  const floatingAccountLabel = deal.company?.displayName || deal.company?.name || null;
+  const floatingAccountTitle =
+    deal.company?.displayName && deal.company?.name && deal.company.displayName !== deal.company.name
+      ? `${deal.company.displayName} (${deal.company.name})`
+      : floatingAccountLabel || undefined;
 
   return (
     <>
       <SlideOverPanel
         isOpen={isOpen} onClose={onClose} size="default" layer="drawer" hideHeader noBodyPadding
+        topBadge={
+          floatingAccountLabel ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (canUseAccountTab) {
+                  setAccountScrollTarget(null);
+                  setActiveTab('cardInfo');
+                }
+              }}
+              title={canUseAccountTab ? `${floatingAccountTitle} — Open Account` : floatingAccountTitle}
+              className={`h-7 px-3.5 rounded-full bg-[#242B16] border border-[#C7F33C]/70 text-[#E6FA9C] text-[12.5px] font-semibold inline-flex items-center gap-1.5 max-w-[320px] transition-colors ${
+                canUseAccountTab ? "hover:bg-[#2F3A1A] hover:border-[#C7F33C] cursor-pointer" : "cursor-default"
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5 text-[#C7F33C] shrink-0" />
+              <span className="truncate">{floatingAccountLabel}</span>
+            </button>
+          ) : undefined
+        }
         leftCompanionOpen={isAdvisorOpen || Boolean(activeDocumentId)}
         leftCompanionHostId="deal-panel-ai-companion-host"
         leftCompanionWidth={activeDocumentId ? "document" : "ai"}
@@ -1098,11 +1032,15 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
             canEditTopic={canEditTopic}
             companyName={deal.company?.name}
             companyDisplayName={deal.company?.displayName}
+            onAccountClick={
+              canUseAccountTab
+                ? () => {
+                    setAccountScrollTarget(null);
+                    setActiveTab('cardInfo');
+                  }
+                : undefined
+            }
             hasActions={hasCardActions}
-            canToggleAi={canManageChannels}
-            aiEnabled={localAiEnabled}
-            isTogglingAi={isTogglingAi}
-            onToggleAi={() => void handleToggleAiEnabled()}
             showProductionFlowButton={canManageProductionFlow || (dealType === 'SALES_DEAL' && isProductionFlowActive)}
             isProductionFlowActive={isProductionFlowActive}
             onProductionFlowClick={() => {
@@ -1138,20 +1076,10 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
             if (activeTab === 'activity') {
               const activityWorkspaceSubTabs = buildActivityWorkspaceSubTabs({
                 canShowInboxSubTabs,
-                hasPendingAiPlan: Boolean(deal.hasPendingAiPlan),
                 channelSummary,
                 activeTab,
               });
               const actions: SubBarActionItem[] = [];
-              if (deal.hasPendingAiPlan && canDecideAiPlan) {
-                actions.push({
-                  id: 'mark-handled',
-                  label: 'Mark handled',
-                  icon: Check,
-                  variant: 'success',
-                  onClick: () => void handleMarkAiHandled(),
-                });
-              }
               if (canDecideAiPlan) {
                 actions.push({
                   id: 'ai-agent-plan',
@@ -1189,7 +1117,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                       isLoading={shouldLoadAiOverview && isLoadingAiOverview}
                       isActive={isAdvisorOpen && activeOverviewScope === 'activity'}
                       turnCount={activeAdvisorTurns.length}
-                      hasPendingAlert={Boolean(deal.hasPendingAiPlan)}
                       summaryTooltip={aiOverview?.highlightedPhrase ?? null}
                       onClick={() =>
                         isAdvisorOpen
@@ -1297,7 +1224,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               isLoadingAiOverview={shouldLoadAiOverview && isLoadingAiOverview}
               canDecideAiPlan={canDecideAiPlan}
               onRefreshAiOverview={handleRefreshAiOverview}
-              onMarkAiHandled={handleMarkAiHandled}
               onOverviewUpdated={(next) => {
                 void mutateAiOverview({ success: true, data: next }, false);
               }}
@@ -1322,7 +1248,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               channel={activeTab}
               isOpen={isOpen}
               canManageMailboxes={isAdmin || userRole === "MANAGEMENT"}
-              subBarTabs={buildActivityWorkspaceSubTabs({ canShowInboxSubTabs, hasPendingAiPlan: Boolean(deal.hasPendingAiPlan), channelSummary, activeTab })}
+              subBarTabs={buildActivityWorkspaceSubTabs({ canShowInboxSubTabs, channelSummary, activeTab })}
               activeSubBarTab={activeTab}
               onSubBarTabChange={(tabId) => setActiveTab(tabId as TabType)}
               aiOverview={isActiveChannelReadyForAi ? aiOverview : null}
@@ -1333,13 +1259,11 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                   ? () => { setAccountScrollTarget('channels'); setActiveTab('cardInfo'); }
                   : undefined
               }
-              canDecideAiPlan={canDecideAiPlan}
               isAdvisorOpen={isAdvisorOpen}
               advisorTurnCount={activeAdvisorTurns.length}
               onOpenAdvisor={openAiAdvisor}
               onCloseAdvisor={() => setIsAdvisorOpen(false)}
               onRefreshAiOverview={handleRefreshAiOverview}
-              onMarkAiHandled={handleMarkAiHandled}
               onOverviewUpdated={(next) => void mutateAiOverview({ success: true, data: next }, false)}
               onSelectSource={(src) => {
                 if (src === 'EMAIL') setActiveTab('gmail');
@@ -1450,12 +1374,10 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           companyName={deal.company?.displayName || deal.company?.name || null}
           overview={isActiveChannelReadyForAi ? aiOverview : null}
           canDecide={canDecideAiPlan}
-          hasPendingAiPlan={Boolean(deal.hasPendingAiPlan)}
-          isEmptyNewCard={localActivityLogs.length === 0 && (aiOverview?.sourcePreviews.length ?? 0) === 0 && !deal.hasPendingAiPlan}
+          isEmptyNewCard={localActivityLogs.length === 0 && (aiOverview?.sourcePreviews.length ?? 0) === 0}
           turns={activeAdvisorTurns} setTurnsForScope={setAdvisorTurnsForScope}
           launchRequest={advisorLaunch} onLaunchHandled={() => setAdvisorLaunch(null)}
           onRefreshOverview={handleRefreshAiOverview}
-          onMarkHandled={handleMarkAiHandled}
           onOverviewUpdated={(next) => void mutateAiOverview({ success: true, data: next }, false)}
           onActionExecuted={handleAdvisorActionExecuted}
           toast={(opts) => toast({ title: opts.title, description: opts.description || '', type: opts.type || 'info' })}
