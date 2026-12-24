@@ -151,6 +151,8 @@ export interface PipelineCardChannelAlerts {
   gmail?: boolean;
   whatsapp?: boolean;
   line?: boolean;
+  activitySync?: boolean;
+  activitySyncChannels?: string;
 }
 
 type KanbanCardOwnerDTO = Omit<RawKanbanCardDTO['owner'], 'isAiSystemUser'> & {

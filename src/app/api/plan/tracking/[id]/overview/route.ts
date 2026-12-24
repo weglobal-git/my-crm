@@ -23,6 +23,11 @@ import {
 } from "@/lib/plan/core/tracking-ai-overview";
 import { fetchEntityGmailHistory } from "@/lib/plan/gmail-client";
 import { doesCardNeedEmailReply } from "@/lib/plan/core/tracking-types";
+import { buildCompactOverviewSignalLine } from "@/lib/plan/core/outreach-ai-instinct";
+import {
+  getEntityOutreachTrackingSummary,
+  resolvePublicTrackingOrigin,
+} from "@/lib/plan/outreach-tracking-server";
 
 export const dynamic = "force-dynamic";
 
@@ -88,14 +93,17 @@ export async function GET(
       scope === "gmail" ? { entityId: id, scope } : { entityId: id }
     );
 
-    // Parallel: minimal entity read + cache entry check + human activity count
-    const [entity, cachedRow, totalHumanActivitiesCount] = await Promise.all([
+    // Parallel: minimal entity read + cache entry check + human activity count + outreach signals
+    const origin = resolvePublicTrackingOrigin(new URL(request.url).origin);
+    const [entity, cachedRow, totalHumanActivitiesCount, trackingSummary] = await Promise.all([
       prisma.exportEntity.findUnique({
         where: { id },
         select: {
           id: true,
           canonicalName: true,
           countryCode: true,
+          generalEmail: true,
+          whatsappDigits: true,
           trackingStage: true,
           trackingGoal: true,
           hasUnreadReply: true,
@@ -116,8 +124,16 @@ export async function GET(
           contacts: {
             where: { employmentStatus: "ACTIVE" },
             orderBy: [{ contactType: "asc" }, { confidence: "desc" }],
-            take: 3,
-            select: { fullName: true, jobTitle: true, email: true },
+            take: 5,
+            select: {
+              fullName: true,
+              jobTitle: true,
+              contactType: true,
+              email: true,
+              emailStatus: true,
+              whatsappDigits: true,
+              linkedinUrl: true,
+            },
           },
           trackingActivities: {
             where: {
@@ -161,9 +177,10 @@ export async function GET(
         where: {
           entityId: id,
           isDeleted: false,
-          activityType: { notIn: ["STAGE_CHANGE", "SYSTEM"] },
+          activityType: { notIn: ["STAGE_CHANGE", "SYSTEM", "CATALOG_LINK"] },
         },
       }),
+      getEntityOutreachTrackingSummary(id, origin).catch(() => null),
     ]);
 
     if (!entity) {
@@ -218,7 +235,11 @@ export async function GET(
 
     if (scope === "gmail") {
       const emailOnlyActivities = scopedActivities.filter(
-        (a) => a.activityType === "EMAIL_SENT" || a.activityType === "EMAIL_REPLY"
+        (a) =>
+          a.activityType === "EMAIL_SENT" ||
+          a.activityType === "EMAIL_REPLY" ||
+          a.activityType === "EMAIL_BOUNCED" ||
+          a.activityType === "CATALOG_VIEWED"
       );
       if (emailOnlyActivities.length > 0) {
         scopedActivities = emailOnlyActivities;
@@ -242,6 +263,20 @@ export async function GET(
         }
       }
     }
+
+    const outreachSignalLine = buildCompactOverviewSignalLine({
+      trackingGoal: entity.trackingGoal,
+      trackingStage: entity.trackingStage,
+      lastEmailSentAt: entity.lastEmailSentAt,
+      lastReplyAt: entity.lastReplyAt,
+      nextFollowUpAt: entity.nextFollowUpAt,
+      generalEmail: entity.generalEmail,
+      companyWhatsappDigits: entity.whatsappDigits,
+      contacts: entity.contacts,
+      bouncedEmails: trackingSummary?.bouncedEmails ?? [],
+      catalog: trackingSummary?.catalog ?? null,
+      emailOpens: trackingSummary?.emailOpens ?? null,
+    });
 
     const ctxInput: TrackingOverviewContextInput = {
       entityId: entity.id,
@@ -272,6 +307,7 @@ export async function GET(
       latestResearchId: scope === "gmail" ? null : latestResearch?.id ?? null,
       financialUpdatedIso:
         scope === "gmail" ? null : entity.financialUpdatedAt?.toISOString() ?? null,
+      outreachSignalLine,
     };
 
     const fingerprint = computeTrackingOverviewFingerprint(ctxInput);

@@ -8,6 +8,25 @@ export const ALLOWED_COMPANY_GMAIL_DOMAIN = "carebeau-enjoy.com";
 export const TEAM_EXPORT_GMAIL_EMAIL = "export@carebeau-enjoy.com";
 export const MY_GMAIL_NOT_CONNECTED_CODE = "MY_GMAIL_NOT_CONNECTED";
 
+/**
+ * Supports optional secondary outbound domains via `ALLOWED_COMPANY_GMAIL_DOMAINS`
+ * (comma-separated, e.g. `carebeautrade.com`) while always preserving primary `carebeau-enjoy.com`.
+ */
+export function getAllowedCompanyGmailDomains(): string[] {
+  const extraRaw =
+    typeof process !== "undefined"
+      ? process.env.ALLOWED_COMPANY_GMAIL_DOMAINS || ""
+      : "";
+  const set = new Set<string>([ALLOWED_COMPANY_GMAIL_DOMAIN]);
+  for (const token of extraRaw.split(",")) {
+    const clean = token.trim().toLowerCase();
+    if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(clean)) {
+      set.add(clean);
+    }
+  }
+  return Array.from(set);
+}
+
 export type GmailSenderMode = "team" | "personal";
 
 export interface GmailSenderOptionDTO {
@@ -59,7 +78,7 @@ export function isAllowedCompanyGmailEmail(
   if (parts.length !== 2) return false;
   const [local, domain] = parts;
   if (!local || /\s/.test(local)) return false;
-  return domain === ALLOWED_COMPANY_GMAIL_DOMAIN;
+  return getAllowedCompanyGmailDomains().includes(domain);
 }
 
 export function canUserUseCompanyGmail(params: {
@@ -85,10 +104,14 @@ export function resolveHybridReplySafetyHeaders(params: {
   teamInboxEmail?: string | null;
   existingTo?: readonly string[];
   existingCc?: readonly string[];
-}): { replyTo: string | null; cc: string[] } {
+  existingBcc?: readonly string[];
+  /** For cold 1-to-1 outreach, route team copy via silent Bcc instead of visible Cc */
+  suppressTeamCc?: boolean;
+}): { replyTo: string | null; cc: string[]; bcc: string[] } {
   const sender = params.senderEmail.trim().toLowerCase();
   const team = (params.teamInboxEmail || TEAM_EXPORT_GMAIL_EMAIL).trim().toLowerCase();
   const cleanCc = [...(params.existingCc ?? [])];
+  const cleanBcc = [...(params.existingBcc ?? [])];
 
   if (
     params.senderMode !== "personal" ||
@@ -96,16 +119,22 @@ export function resolveHybridReplySafetyHeaders(params: {
     !isAllowedCompanyGmailEmail(team) ||
     sender === team
   ) {
-    return { replyTo: null, cc: cleanCc };
+    return { replyTo: null, cc: cleanCc, bcc: cleanBcc };
   }
 
   const alreadyTargeted = new Set(
-    [...(params.existingTo ?? []), ...cleanCc].map((a) => a.trim().toLowerCase())
+    [...(params.existingTo ?? []), ...cleanCc, ...cleanBcc].map((a) =>
+      a.trim().toLowerCase()
+    )
   );
   if (!alreadyTargeted.has(team)) {
-    cleanCc.push(team);
+    if (params.suppressTeamCc) {
+      cleanBcc.push(team);
+    } else {
+      cleanCc.push(team);
+    }
   }
-  return { replyTo: team, cc: cleanCc };
+  return { replyTo: team, cc: cleanCc, bcc: cleanBcc };
 }
 
 export function buildMyGmailAuthHref(returnTo?: string | null): string {

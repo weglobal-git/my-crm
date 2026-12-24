@@ -39,6 +39,7 @@ import {
   runOverviewBackgroundJob,
 } from './overview/advisor-ask';
 import { executeDealAiAdvisorActionForActor } from './overview/advisor-executor';
+import { loadVerifiedCrossChannelDeltaForDeal } from './cross-channel-server';
 
 aiGateway.registerAdapter('GOOGLE_GEMINI', new GoogleGeminiAdapter());
 
@@ -124,7 +125,7 @@ export async function getOrGenerateDealAiOverviewForActor(
       : Promise.resolve(null),
     checkActivity
       ? prisma.activityLog.findFirst({
-          where: { opportunityId: dealId, parentId: null, type: 'COMMENT' },
+          where: { opportunityId: dealId, type: 'COMMENT' },
           orderBy: { createdAt: 'desc' },
           select: { createdAt: true },
         })
@@ -226,12 +227,48 @@ export async function getOrGenerateDealAiOverviewForActor(
     return { success: false, error: 'GOOGLE_GEMINI_API_KEY is not configured.' };
   }
 
-  const ctx = await buildDealIntelligenceContext(dealId, { scope });
+  const isUnifiedAll = scope === 'all';
+  const ctx = await buildDealIntelligenceContext(
+    dealId,
+    isUnifiedAll
+      ? { scope: 'activity', includeSiblingDeals: true, includeBoundChannels: true }
+      : { scope }
+  );
   if (!ctx) {
     return { success: false, error: 'Deal not found.' };
   }
 
   const humanActivities = ctx.activities.filter((a) => a.type === 'COMMENT');
+  const activeBoundPlatforms = ctx.boundChannels
+    .filter((ch) => ch.lastMessageAt !== null)
+    .map((ch) => ch.platform);
+  const hasEmailHint = Boolean(
+    ctx.deal.company?.emails?.[0] ||
+      ctx.deal.company?.email ||
+      ctx.deal.company?.contacts?.find((c) => c.email)?.email
+  );
+  const connectedLabels = Array.from(
+    new Set([
+      ...(activeBoundPlatforms.includes('LINE_GROUP') ? ['LINE (Read-only · Copy to send)'] : []),
+      ...(activeBoundPlatforms.includes('WHATSAPP_COEX') ? ['WhatsApp'] : []),
+      ...(hasEmailHint ? ['Gmail / Email'] : []),
+    ])
+  );
+
+  const verifiedDelta = isUnifiedAll
+    ? await loadVerifiedCrossChannelDeltaForDeal({
+        dealId: ctx.deal.id,
+        companyId: ctx.deal.companyId,
+        dealTopic: ctx.deal.topic,
+        dealType: ctx.deal.type,
+        siblingOpenDeals: ctx.siblingOpenDeals.map(
+          (s) => `${s.topic}${s.stageName ? ` (${s.stageName})` : ''}`
+        ),
+        connectedChannelLabels: connectedLabels,
+        latestActivityAtIso: humanActivities[0]?.createdAt?.toISOString() ?? null,
+      })
+    : null;
+
   const scopedMessages =
     scope === 'all'
       ? ctx.externalMessages
@@ -246,6 +283,7 @@ export async function getOrGenerateDealAiOverviewForActor(
       humanActivities.length === 0 &&
       ctx.quotations.length === 0 &&
       scopedMessages.length === 0 &&
+      (!verifiedDelta || verifiedDelta.includedChannels.length === 0) &&
       (!ctx.recentGmailThreads || ctx.recentGmailThreads.length === 0)) ||
     (scope === 'activity' && humanActivities.length === 0 && ctx.quotations.length === 0) ||
     (scope === 'gmail' && (!ctx.recentGmailThreads || ctx.recentGmailThreads.length === 0)) ||
@@ -264,6 +302,7 @@ export async function getOrGenerateDealAiOverviewForActor(
 
   const searchBlob = [
     ctx.deal.topic,
+    verifiedDelta?.promptBlock.slice(0, 1200) || '',
     ...scopedCtx.externalMessages
       .slice(0, 15)
       .map((m) => `${m.textContent || ''} ${m.transcriptOrOcr || ''}`),
@@ -295,6 +334,7 @@ export async function getOrGenerateDealAiOverviewForActor(
     scopedCtx,
     productBrainPromptBlock: productBrain.promptBlock,
     playbookText,
+    verifiedDeltaBlock: verifiedDelta?.promptBlock ?? null,
   });
 
   const adapter = aiGateway.getAdapter('GOOGLE_GEMINI');
@@ -358,7 +398,32 @@ export async function getOrGenerateDealAiOverviewForActor(
     .slice(0, 500);
   const nextRiskLevel = overview.riskLevel === 'NONE' ? null : overview.riskLevel;
 
+  // Anti-poisoning write authority: allow Core Memory goal updates from authoritative Activity/Quotation
+  // evidence, single-deal accounts, or explicit human Refresh; block silent overwrites when a deal
+  // has zero Activity logs and shares chats across multiple sibling deals.
+  const canUpdateCoreGoal = Boolean(
+    options?.forceRefresh ||
+      humanActivities.length > 0 ||
+      ctx.quotations.length > 0 ||
+      ctx.siblingOpenDeals.length === 0
+  );
+  const goalSourceParts = Array.from(
+    new Set([
+      ...(humanActivities.length > 0 ? ['Activity'] : []),
+      ...(ctx.quotations.length > 0 ? ['Quotation'] : []),
+      ...(verifiedDelta?.includedChannels ?? []),
+    ])
+  );
+  const goalSourceTag =
+    goalSourceParts.length > 0
+      ? `${goalSourceParts.join(' + ')} · ${ctx.timing.todayThaiDisplay.split(' (')[0]}`
+      : ctx.timing.todayThaiDisplay.split(' (')[0];
+
   const nextWorkingMemory = mergeDealWorkingMemory(ctx.dealWorkingMemory, {
+    dealGoal: parsed.dealGoal ?? null,
+    currentSpecs: parsed.currentSpecs ?? null,
+    goalSource: goalSourceTag,
+    allowGoalOverwrite: canUpdateCoreGoal,
     replaceOpenQuestions: Array.isArray(parsed.openCustomerQuestions)
       ? parsed.openCustomerQuestions
       : [],
@@ -392,6 +457,7 @@ export async function getOrGenerateDealAiOverviewForActor(
           scopedOverviewVersions: nextScopedOverviewVersions,
           scopedFingerprints: nextScopedFingerprints,
           dismissedUnknownPhrases: cached.dismissedUnknownPhrases,
+          activitySyncState: cached.activitySyncState,
         } as unknown as Prisma.InputJsonValue,
         ...(shouldUpdateSummary
           ? { openCommitmentsJson: nextWorkingMemory as unknown as Prisma.InputJsonValue }
@@ -410,6 +476,7 @@ export async function getOrGenerateDealAiOverviewForActor(
           scopedOverviewVersions: nextScopedOverviewVersions,
           scopedFingerprints: nextScopedFingerprints,
           dismissedUnknownPhrases: cached.dismissedUnknownPhrases,
+          activitySyncState: cached.activitySyncState,
         } as unknown as Prisma.InputJsonValue,
         openCommitmentsJson: (shouldUpdateSummary
           ? nextWorkingMemory

@@ -39,6 +39,7 @@ import {
   formatShortDueDate,
   MIN_DUE_DATE_REASON_LENGTH,
 } from './ActivityCommentItem';
+import { ActivityAiSyncDraftCard } from './ActivityAiSyncDraftCard';
 import {
   ActivityUpdateQualityBar,
   type PostSendCoachingFeedback,
@@ -46,6 +47,7 @@ import {
 import { ChatAttachmentButton } from './ChatAttachmentButton';
 import { useDealDraft } from '@/lib/deal-draft-store';
 import { rollbackDueDate } from '@/lib/pipeline-delete-rollback';
+import { clearPipelineCardActivitySync } from '@/lib/pipeline-board-alerts';
 import {
   createBangkokDate,
   formatBangkokDueDateDisplay,
@@ -506,6 +508,9 @@ export function ActivityFeedTab({
       if (persistedLog) {
         const persistedParsed = !currentDueDate ? parseTierPrefix(persistedLog.content) : null;
         const persistedTier = persistedParsed?.tier ?? null;
+        if (!currentDueDate && persistedTier !== '0H') {
+          clearPipelineCardActivitySync(mutate, deal.id);
+        }
         if (persistedParsed && persistedParsed.grade !== optimisticEval.grade) {
           showCoachingFeedback({
             tier: persistedParsed.tier,
@@ -823,6 +828,19 @@ export function ActivityFeedTab({
               ))}
             </div>
           ))
+        )}
+        {!activitySearchQuery.trim() && (
+          <ActivityAiSyncDraftCard
+            dealId={deal.id}
+            companyId={deal.company?.id ?? null}
+            latestActivityId={latestCommentId ?? null}
+            authorName={session?.user?.name ?? null}
+            onPosted={() => {
+              void loadActivityLogs();
+              setScrollBottomTick((t) => t + 1);
+            }}
+            toast={toast}
+          />
         )}
       </div>
       </ScrollableOverviewViewport>

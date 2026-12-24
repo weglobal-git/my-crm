@@ -4,7 +4,6 @@ import React, { useCallback, useRef } from "react";
 import type { OpportunityWithRelations } from "./KanbanCard";
 import type { SubBarTab } from "./EditDealSubBar";
 import type { AiAdvisorLaunchRequest } from "./DealAiAdvisorDrawer";
-import { AiOverviewTriggerButton } from "@/components/ui/AiOverviewTriggerButton";
 import {
   AccountGmailInboxView,
   type ActiveGmailReplyContext,
@@ -145,33 +144,15 @@ export const DealInboxTab = React.memo(function DealInboxTab({
 
   void channelSummary;
   void onOpenChannelSettings;
+  void aiOverview;
+  void isLoadingAiOverview;
+  void isAdvisorOpen;
+  void advisorTurnCount;
+  void onOpenAdvisor;
+  void onCloseAdvisor;
   void onRefreshAiOverview;
   void onOverviewUpdated;
   void onSelectSource;
-
-  const activeScopedOverview =
-    aiOverview && (!aiOverview.scope || aiOverview.scope === channel) ? aiOverview : null;
-
-  const subBarAiTrigger = onOpenAdvisor ? (
-    <AiOverviewTriggerButton
-      isLoading={isLoadingAiOverview}
-      isActive={isAdvisorOpen}
-      turnCount={advisorTurnCount}
-      summaryTooltip={activeScopedOverview?.highlightedPhrase ?? null}
-      onClick={() => {
-        if (isAdvisorOpen && onCloseAdvisor) {
-          onCloseAdvisor();
-          return;
-        }
-        onOpenAdvisor({
-          mode: "resume",
-          ...(channel === "gmail" && activeGmailCtxRef.current
-            ? { emailContext: activeGmailCtxRef.current }
-            : {}),
-        });
-      }}
-    />
-  ) : undefined;
 
   if (channel === "gmail") {
     return (
@@ -185,7 +166,6 @@ export const DealInboxTab = React.memo(function DealInboxTab({
         subBarTabs={subBarTabs}
         activeSubBarTab={activeSubBarTab}
         onSubBarTabChange={onSubBarTabChange}
-        subBarCustomActionSlot={subBarAiTrigger}
         onActiveEmailContextChange={handleActiveGmailContextChange}
         onRequestCollapseOverview={handleCollapseGmailOverview}
         dockPortalId="deal-panel-activity-dock"
@@ -205,7 +185,6 @@ export const DealInboxTab = React.memo(function DealInboxTab({
       subBarTabs={subBarTabs}
       activeSubBarTab={activeSubBarTab}
       onSubBarTabChange={onSubBarTabChange}
-      subBarCustomActionSlot={subBarAiTrigger}
       hideConnectAction={true}
       dockPortalId="deal-panel-activity-dock"
       toast={toast}

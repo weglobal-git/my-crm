@@ -27,6 +27,17 @@ import {
   syncBilingualExternalDraftWithGemini,
   type SyncBilingualDraftInput,
 } from '@/lib/ai-agent/bilingual-draft-service';
+import {
+  clearDealActivitySyncAfterPostForDeal,
+  dismissDealActivitySyncDraftForDeal,
+  generateDealActivitySyncDraftForDeal,
+  getDealActivitySyncStatusForDeal,
+} from '@/lib/ai-agent/activity-sync-server';
+import type {
+  ActivitySyncDraftCache,
+  ActivitySyncSourceChannel,
+  ActivitySyncStatusDTO,
+} from '@/lib/ai-agent/activity-sync-core';
 import type { BilingualSyncResult } from '@/lib/ai-agent/bilingual-draft-core';
 import type { GmailOutgoingAttachment } from '@/lib/gmail/gmail-mime-core';
 import type {
@@ -332,5 +343,87 @@ export async function syncBilingualExternalDraft(
       success: false,
       error: err instanceof Error ? err.message : 'Failed to translate draft',
     };
+  }
+}
+
+export async function getDealActivitySyncStatus(
+  dealId: string
+): Promise<{ success: boolean; data?: ActivitySyncStatusDTO; error?: string }> {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(dealId, {
+      context,
+      capability: 'deal:view',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    const data = await getDealActivitySyncStatusForDeal(dealId);
+    return { success: true, data };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to load Activity sync status',
+    };
+  }
+}
+
+export async function generateDealActivitySyncDraft(
+  dealId: string
+): Promise<{ success: boolean; data?: ActivitySyncDraftCache; error?: string }> {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(dealId, {
+      context,
+      capability: 'deal:view',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    return await generateDealActivitySyncDraftForDeal(dealId);
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to draft Activity update',
+    };
+  }
+}
+
+export async function dismissDealActivitySyncDraft(
+  dealId: string,
+  dismissThroughIso?: string | null
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(dealId, {
+      context,
+      capability: 'deal:view',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    await dismissDealActivitySyncDraftForDeal(dealId, dismissThroughIso);
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to dismiss Activity sync draft',
+    };
+  }
+}
+
+export async function clearDealActivitySyncAfterPost(
+  dealId: string,
+  options?: {
+    syncedChannels?: ActivitySyncSourceChannel[];
+    syncedThroughIso?: string | null;
+    alsoClearSiblingDeals?: boolean;
+  }
+): Promise<{ success: boolean }> {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(dealId, {
+      context,
+      capability: 'deal:view',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    await clearDealActivitySyncAfterPostForDeal(dealId, options);
+    return { success: true };
+  } catch {
+    return { success: false };
   }
 }

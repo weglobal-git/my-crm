@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
-import { RefreshCw, SquarePen } from "lucide-react";
+import { AlertTriangle, Eye, RefreshCw, SquarePen } from "lucide-react";
 import {
   fetchGmailHistoryClient,
   gmailHistoryKey,
@@ -76,6 +76,8 @@ interface TrackingGmailHistoryTabProps {
     inReplyTo?: string | null;
     references?: string | null;
     quotedText?: string | null;
+    enableOpenTracking?: boolean;
+    isColdOutreach?: boolean;
   }) => Promise<void>;
 }
 
@@ -277,14 +279,14 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
     const isNew = requestedMode === "new" || !primaryReplyTarget;
     const isForward = requestedMode === "forward" && !isNew;
     const refMsg = isNew ? null : opts?.targetMsg ?? primaryReplyTarget;
-    const resolved = resolveReplyDraftContext({
+      const resolved = resolveReplyDraftContext({
       targetMsg: isForward ? null : refMsg,
       myEmail,
       fallbackEmail: isForward ? "" : knownEmails[0] || "",
       fallbackSubject:
         isForward && refMsg
           ? buildForwardSubject(refMsg.subject)
-          : aiPitchDraft?.subject || `Carebeau from Thailand for ${card.companyName}`,
+          : aiPitchDraft?.subject || `Carebeau x ${card.companyName}`,
       replyAll: requestedMode === "replyAll",
     });
 
@@ -413,6 +415,7 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
         inReplyTo: composerMode === "forward" ? null : replyInReplyTo,
         references: composerMode === "forward" ? null : replyReferences,
         quotedText: includeQuotedContext ? replyQuotedText || null : null,
+        isColdOutreach: composerMode === "new" || !replyThreadId,
       });
       setReplyBody("");
       setIsComposerOpen(false);
@@ -511,6 +514,52 @@ export const TrackingGmailHistoryTab = React.memo(function TrackingGmailHistoryT
         warpBottomLabel="Jump to latest email"
         resetKey={`${card.id}:gmail:${activeThread?.threadKey || ""}:${showInboxList ? "list" : "thread"}`}
       >
+        {card.hasBouncedEmail && (
+          <button
+            type="button"
+            onClick={() =>
+              launchAiModeWithContext({
+                mode: "ask",
+                prompt:
+                  "Our last email bounced. Analyze which alternate verified contact we should email instead and draft the best outreach email.",
+                requestedActionType: "SEND_EMAIL_REPLY",
+                displayLabel: "Fix bounced recipient in AI Mode",
+              })
+            }
+            className="w-full flex items-center justify-between gap-2 rounded-lg bg-rose-500/10 border border-rose-500/30 px-2.5 py-1.5 text-[11px] text-rose-300 hover:bg-rose-500/15 transition-colors cursor-pointer text-left"
+          >
+            <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+              <span className="truncate">
+                Last email bounced — ask AI Mode to switch contact
+              </span>
+            </span>
+          </button>
+        )}
+
+        {(card.catalogViewCount ?? 0) > 0 && (
+          <button
+            type="button"
+            onClick={() =>
+              launchAiModeWithContext({
+                mode: "ask",
+                prompt:
+                  "The prospect just viewed our tracked 1-Page Carebeau Catalog Sheet. Recommend the best timing/angle and draft a short follow-up email.",
+                requestedActionType: "SEND_EMAIL_REPLY",
+                displayLabel: "Follow up on Catalog view in AI Mode",
+              })
+            }
+            className="w-full flex items-center justify-between gap-2 rounded-lg bg-[#C7F33C]/10 border border-[#C7F33C]/30 px-2.5 py-1.5 text-[11px] text-[#C7F33C] hover:bg-[#C7F33C]/15 transition-colors cursor-pointer text-left"
+          >
+            <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                Prospect viewed your 1-Page Carebeau Catalog ({card.catalogViewCount}x) — ask AI Mode to follow up
+              </span>
+            </span>
+          </button>
+        )}
+
         {isLoading && messages.length === 0 ? (
           <div className="space-y-4 pt-2">
             {[1, 2].map((i) => (

@@ -417,7 +417,10 @@ export function formatDealContextSections(
           .map((ch) => {
             const label = platformThaiLabel(ch.platform);
             const detail = ch.displayName || ch.phoneE164 || ch.externalThreadId;
-            return `- ${label}: ${detail}`;
+            const activityNote = ch.lastMessageAt
+              ? ` (คุยล่าสุด ${formatThaiTimestamp(ch.lastMessageAt)})`
+              : ' (ผูกไว้แต่ไม่เคยมีประวัติแชทเลย — ห้ามเลือกร่างส่งช่องทางนี้เว้นแต่ทีมขายระบุชื่อช่องทางนี้ชัดเจน)';
+            return `- ${label}: ${detail}${activityNote}`;
           })
           .join('\n');
 

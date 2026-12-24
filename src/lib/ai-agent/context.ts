@@ -184,6 +184,8 @@ export async function buildDealIntelligenceContext(
   dealId: string,
   options?: {
     scope?: AiOverviewScope;
+    includeSiblingDeals?: boolean;
+    includeBoundChannels?: boolean;
     gmailTimeoutMs?: number;
     gmailBodyLimit?: number;
   }
@@ -193,9 +195,11 @@ export async function buildDealIntelligenceContext(
   const loadNotes = !scope;
   const loadTeamChat = !scope;
   const loadQuotations = !scope || scope === 'activity';
-  const loadChannels = !scope || scope === 'whatsapp' || scope === 'line';
+  const loadExternalMessages = !scope || scope === 'whatsapp' || scope === 'line';
+  const loadBoundChannels = options?.includeBoundChannels ?? loadExternalMessages;
   const loadGmail = !scope || scope === 'gmail';
-  const loadSiblingDeals = !scope || scope !== 'activity';
+  const loadSiblingDeals =
+    options?.includeSiblingDeals ?? (!scope || scope !== 'activity');
   const loadAccountHistory = !scope;
 
   const channelPlatformFilter: AiChannelPlatform[] | null =
@@ -376,7 +380,7 @@ export async function buildDealIntelligenceContext(
           },
         })
       : Promise.resolve([]),
-    loadChannels
+    loadBoundChannels
       ? prisma.channelThread.findMany({
           where: {
             status: 'ACTIVE',
@@ -446,7 +450,7 @@ export async function buildDealIntelligenceContext(
     rawAccountCustomPrices,
     recentGmailThreads,
   ] = await Promise.all([
-    loadChannels
+    loadExternalMessages
       ? prisma.externalMessage.findMany({
           where:
             boundThreadIds.length > 0

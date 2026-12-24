@@ -13,6 +13,11 @@ import {
   type OperationsCardDTO,
 } from './pipeline-card-dto';
 import { isCourtesyOnlyMessage } from '@/lib/inbox/account-inbox-core';
+import {
+  evaluateBoardCardActivitySync,
+  type BoardThreadSyncCandidate,
+} from '@/lib/ai-agent/activity-sync-core';
+import { parseCachedSnapshot } from '@/lib/ai-agent/overview/snapshot-codec';
 import { hasAnyMenuPermission } from '@/lib/access/menu-guard';
 import { recordPipelineActionMetric } from './pipeline-action-telemetry';
 import { getAccountTargetPaceMap } from '@/lib/target-pace-server';
@@ -136,26 +141,38 @@ export async function getPipelineOpportunitiesListForActor(
         'contact.sale_target',
       ]));
 
-    const [activeThreads, unreadExportEntities, targetPaceMap] = await Promise.all([
+    const [
+      activeThreads,
+      unreadExportEntities,
+      targetPaceMap,
+      latestActivityRows,
+      dealIntelRows,
+    ] = await Promise.all([
       threadWhereOr.length > 0
         ? prisma.channelThread.findMany({
             where: {
               status: 'ACTIVE',
               platform: { in: ['WHATSAPP_COEX', 'LINE_GROUP'] },
-              lastCustomerMessageAt: { not: null },
+              lastMessageAt: { not: null },
               OR: threadWhereOr,
             },
             select: {
               platform: true,
               companyId: true,
               pinnedOpportunityId: true,
+              lastMessageAt: true,
               lastCustomerMessageAt: true,
               lastStaffMessageAt: true,
               messages: {
-                where: { direction: 'INBOUND', senderType: 'CUSTOMER' },
                 orderBy: { occurredAt: 'desc' },
-                take: 5,
-                select: { occurredAt: true, textContent: true, messageType: true },
+                take: 12,
+                select: {
+                  occurredAt: true,
+                  direction: true,
+                  senderType: true,
+                  textContent: true,
+                  messageType: true,
+                },
               },
             },
           })
@@ -172,20 +189,61 @@ export async function getPipelineOpportunitiesListForActor(
       canSeeTargetPace && companyIds.length > 0
         ? getAccountTargetPaceMap(companyIds)
         : Promise.resolve(new Map()),
+      dealIds.length > 0
+        ? prisma.activityLog.groupBy({
+            by: ['opportunityId'],
+            where: {
+              opportunityId: { in: dealIds },
+              type: 'COMMENT',
+              NOT: [
+                { content: { startsWith: '[DUE DATE:' } },
+                { content: { startsWith: '[TIER:0H]' } },
+              ],
+            },
+            _max: { createdAt: true },
+          })
+        : Promise.resolve([]),
+      dealIds.length > 0
+        ? prisma.dealIntelligenceState.findMany({
+            where: { opportunityId: { in: dealIds } },
+            select: { opportunityId: true, commercialSnapshotJson: true },
+          })
+        : Promise.resolve([]),
     ]);
 
     const waDealIds = new Set<string>();
     const waCompanyIds = new Set<string>();
     const lineDealIds = new Set<string>();
     const lineCompanyIds = new Set<string>();
+    const threadsByDealId = new Map<string, BoardThreadSyncCandidate[]>();
+    const threadsByCompanyId = new Map<string, BoardThreadSyncCandidate[]>();
 
     for (const t of activeThreads) {
+      if (t.platform === 'WHATSAPP_COEX' || t.platform === 'LINE_GROUP') {
+        const candidate: BoardThreadSyncCandidate = {
+          platform: t.platform,
+          messages: t.messages,
+        };
+        if (t.pinnedOpportunityId) {
+          const list = threadsByDealId.get(t.pinnedOpportunityId) ?? [];
+          list.push(candidate);
+          threadsByDealId.set(t.pinnedOpportunityId, list);
+        }
+        if (t.companyId) {
+          const list = threadsByCompanyId.get(t.companyId) ?? [];
+          list.push(candidate);
+          threadsByCompanyId.set(t.companyId, list);
+        }
+      }
+
       const custMs = t.lastCustomerMessageAt ? t.lastCustomerMessageAt.getTime() : 0;
       const staffMs = t.lastStaffMessageAt ? t.lastStaffMessageAt.getTime() : 0;
       if (custMs <= staffMs) continue;
 
       const hasActionable = t.messages.some(
         (m) =>
+          m.direction === 'INBOUND' &&
+          m.senderType === 'CUSTOMER' &&
           m.occurredAt.getTime() > staffMs &&
           !isCourtesyOnlyMessage(m.textContent, m.messageType)
       );
@@ -200,28 +258,54 @@ export async function getPipelineOpportunitiesListForActor(
       }
     }
 
+    const latestActIsoByDealId = new Map<string, string>();
+    for (const row of latestActivityRows) {
+      if (row._max.createdAt) {
+        latestActIsoByDealId.set(row.opportunityId, row._max.createdAt.toISOString());
+      }
+    }
+    const syncStateByDealId = new Map(
+      dealIntelRows.map((row) => [
+        row.opportunityId,
+        parseCachedSnapshot(row.commercialSnapshotJson).activitySyncState,
+      ])
+    );
+
     const gmailCompanyIds = new Set(
       unreadExportEntities
         .map((e) => e.crmCompanyId)
         .filter((id): id is string => Boolean(id))
     );
 
-    if (
-      waDealIds.size > 0 ||
-      waCompanyIds.size > 0 ||
-      lineDealIds.size > 0 ||
-      lineCompanyIds.size > 0 ||
-      gmailCompanyIds.size > 0
-    ) {
-      for (const card of cards) {
-        const cid = card.company?.id || '';
-        const alerts: PipelineCardChannelAlerts = {};
-        if (cid && gmailCompanyIds.has(cid)) alerts.gmail = true;
-        if (waDealIds.has(card.id) || (cid && waCompanyIds.has(cid))) alerts.whatsapp = true;
-        if (lineDealIds.has(card.id) || (cid && lineCompanyIds.has(cid))) alerts.line = true;
-        if (alerts.gmail || alerts.whatsapp || alerts.line) {
-          card.channelAlerts = alerts;
+    for (const card of cards) {
+      const cid = card.company?.id || '';
+      const alerts: PipelineCardChannelAlerts = {};
+      if (cid && gmailCompanyIds.has(cid)) alerts.gmail = true;
+      if (waDealIds.has(card.id) || (cid && waCompanyIds.has(cid))) alerts.whatsapp = true;
+      if (lineDealIds.has(card.id) || (cid && lineCompanyIds.has(cid))) alerts.line = true;
+
+      const dealThreads = [
+        ...(threadsByDealId.get(card.id) ?? []),
+        ...(cid ? threadsByCompanyId.get(cid) ?? [] : []),
+      ];
+      if (dealThreads.length > 0) {
+        const syncEval = evaluateBoardCardActivitySync({
+          latestActivityAtIso: latestActIsoByDealId.get(card.id) ?? null,
+          storedState: syncStateByDealId.get(card.id) ?? {
+            dismissedUntilIso: null,
+            syncedThroughByChannel: {},
+            cachedDraft: null,
+          },
+          threads: dealThreads,
+        });
+        if (syncEval.hasSyncUpdate) {
+          alerts.activitySync = true;
+          alerts.activitySyncChannels = syncEval.channelsLabel;
         }
+      }
+
+      if (alerts.gmail || alerts.whatsapp || alerts.line || alerts.activitySync) {
+        card.channelAlerts = alerts;
       }
     }
     if (targetPaceMap.size > 0) {

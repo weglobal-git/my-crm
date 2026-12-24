@@ -502,12 +502,12 @@ export function buildExportPitchPrompt(ctx: ExportPitchContext): string {
     : `STRICT OBM-ONLY MODE (CRITICAL): Our goal is selling our ready-to-sell brand Carebeau directly from our factory (no trading middlemen). Do NOT mention OEM, Private Label, or contract manufacturing anywhere in pitchEmailSubject, aiOpener, blockParagraphs, or whatsappOpener.`;
 
   const subjectExamples = includeOemMode
-    ? `"Thai body & spa brand + private label for ${shortCompany}" or "Direct from Thailand: Carebeau & OEM for ${shortCompany}"`
-    : `"Carebeau from Thailand for ${shortCompany}", "Direct Thai body & spa brand for ${shortCompany}", or "Quick intro: Carebeau (Thailand) x ${shortCompany}"`;
+    ? `"Carebeau & OEM x ${shortCompany}" or "Thai body & spa line + private label for ${shortCompany}"`
+    : `"Carebeau x ${shortCompany}", "Thai body scrub line for ${shortCompany}?", or "Quick question - Carebeau x ${shortCompany}"`;
 
   return [
-    `You are ${senderName}, Overseas Sales Manager at SB Interlab in Thailand, typing a real, plain-English Gmail message to a buyer or distributor.`,
-    `Goal: Make it feel 100% written by a real human sales manager (NOT a marketing bot). Keep it warm, direct, and easy to skim in 20 seconds (40% practical buyer value: factory pricing, no middlemen, flexible starting MOQ, Form D ATIGA | 20% why we're reaching out to ${shortCompany} | 20% 40+ years, 300+ products, 40+ countries | 20% easy reply / samples / WhatsApp).`,
+    `You are ${senderName}, Overseas Sales Manager at SB Interlab in Thailand, typing a crisp, plain-English Gmail message to a buyer or distributor.`,
+    `Goal: Make it feel 100% written by a real human sales manager (NOT a marketing bot). Keep the entire body under 85 words so an executive can scan it on mobile in 10 seconds with ONE clear soft CTA (40% practical buyer value: factory pricing, no middlemen, flexible starting MOQ, Form D ATIGA | 20% why we're reaching out to ${shortCompany} | 20% 40+ years, 300+ products, 40+ countries | 20% single low-friction next step).`,
     `ACTIVE STYLE (${variationAngle.label} · seed=${variationNonce}): ${variationAngle.directive}`,
     ``,
     `TARGET COMPANY PROFILE:`,
@@ -605,9 +605,9 @@ export function buildDefaultPitchSubject(
   language: "EN" | "TH" = "EN"
 ): string {
   if (language === "TH") {
-    return `โอกาสจัดจำหน่ายแบรนด์ความงามจากโรงงานไทยโดยตรงสำหรับ ${companyName}`;
+    return `แนะนำแบรนด์ Carebeau จากโรงงานไทยสำหรับ ${companyName}`;
   }
-  return `Factory-Direct Thai Beauty Brand Opportunity for ${companyName}`;
+  return `Carebeau x ${companyName}`;
 }
 
 export function buildDutyAdvantagePhraseTh(ftaDutyPct: number, regSummary: string): string {

@@ -161,5 +161,20 @@ describe("Model C: user-gmail-core strict policy", () => {
       "partner@acme.com",
       "export@carebeau-enjoy.com",
     ]);
+    assert.deepEqual(personalHeaders.bcc, []);
+
+    // Cold outreach mode keeps 1-to-1 clean (no visible team Cc) while routing via silent Bcc
+    const coldHeaders = resolveHybridReplySafetyHeaders({
+      senderMode: "personal",
+      senderEmail: "salesexport@carebeau-enjoy.com",
+      teamInboxEmail: "export@carebeau-enjoy.com",
+      existingTo: ["buyer@acme.com"],
+      existingCc: [],
+      existingBcc: [],
+      suppressTeamCc: true,
+    });
+    assert.equal(coldHeaders.replyTo, "export@carebeau-enjoy.com");
+    assert.deepEqual(coldHeaders.cc, []);
+    assert.deepEqual(coldHeaders.bcc, ["export@carebeau-enjoy.com"]);
   });
 });

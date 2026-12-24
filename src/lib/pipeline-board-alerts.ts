@@ -98,3 +98,40 @@ export function clearPipelineCardChannelAlert(
     );
   }
 }
+
+/**
+ * Optimistically clears a card's purple AI Activity Sync star icon immediately after
+ * posting an Activity update or dismissing the sync suggestion. When `siblingCompanyId`
+ * is provided, clears sibling open deals of the same company as well (anti multi-deal spam).
+ */
+export function clearPipelineCardActivitySync(
+  globalMutate: ScopedMutator,
+  dealId: string,
+  siblingCompanyId?: string | null
+) {
+  if (!dealId) return;
+  void globalMutate(
+    (key) => Array.isArray(key) && key[0] === "pipeline-deals",
+    (deals: KanbanCardDTO[] | undefined) => {
+      if (!Array.isArray(deals)) return deals;
+      let changed = false;
+      const next = deals.map((d) => {
+        const matches =
+          d.id === dealId ||
+          Boolean(siblingCompanyId && d.company?.id === siblingCompanyId);
+        if (!matches || !d.channelAlerts?.activitySync) return d;
+        changed = true;
+        return {
+          ...d,
+          channelAlerts: {
+            ...d.channelAlerts,
+            activitySync: false,
+            activitySyncChannels: undefined,
+          },
+        };
+      });
+      return changed ? next : deals;
+    },
+    { revalidate: false }
+  );
+}

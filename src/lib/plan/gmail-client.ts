@@ -1,7 +1,11 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
 import { google } from "googleapis";
 import prisma from "@/lib/prisma";
+import { Prisma } from "@prisma/client";
+import { buildOpenTrackingPixelHtml, isDeliveryBounceEmail } from "./core/outreach-playbook";
+import { recordExportEmailBouncesBatch, type PendingBounceInput } from "./outreach-bounce-server";
 import { invalidateCrmExportPlanTags } from "@/lib/cache/crm-cache";
 import { upsertEntityContact } from "./core/entity-resolver";
 import {
@@ -209,6 +213,9 @@ export async function sendTrackedPitchEmail(params: {
   inReplyTo?: string | null;
   references?: string | null;
   quotedText?: string | null;
+  enableOpenTracking?: boolean;
+  isColdOutreach?: boolean;
+  trackingOrigin?: string | null;
 }): Promise<{
   activityId: string;
   gmailMessageId: string | null;
@@ -220,31 +227,20 @@ export async function sendTrackedPitchEmail(params: {
   const myAccount = await requireUserGmailClientForSend(params.userId, params.senderMode);
   const myEmail = myAccount.emailAddress;
   const parsedTo = parseEmailAddressList(params.to);
-  if (parsedTo.length === 0) {
-    throw new Error("Please provide a valid recipient email address.");
-  }
+  if (parsedTo.length === 0) throw new Error("Please provide a valid recipient email address.");
   const externalTo = parsedTo.filter((addr) => addr !== myEmail);
-  if (externalTo.length === 0) {
-    throw new Error(
-      `Cannot send email to your own connected Gmail address (${myEmail}).`
-    );
-  }
+  if (externalTo.length === 0) throw new Error(`Cannot send email to your own connected Gmail address (${myEmail}).`);
   const toSet = new Set(externalTo);
-  const baseCc = parseEmailAddressList(params.cc).filter(
-    (addr) => addr !== myEmail && !toSet.has(addr)
-  );
+  const baseCc = parseEmailAddressList(params.cc).filter((addr) => addr !== myEmail && !toSet.has(addr));
+  const baseBcc = parseEmailAddressList(params.bcc).filter((addr) => addr !== myEmail && !toSet.has(addr));
   const hybridHeaders = resolveHybridReplySafetyHeaders({
-    senderMode: myAccount.senderMode,
-    senderEmail: myEmail,
-    teamInboxEmail: myAccount.teamInboxEmail,
-    existingTo: externalTo,
-    existingCc: baseCc,
+    senderMode: myAccount.senderMode, senderEmail: myEmail, teamInboxEmail: myAccount.teamInboxEmail,
+    existingTo: externalTo, existingCc: baseCc, existingBcc: baseBcc, suppressTeamCc: Boolean(params.isColdOutreach),
   });
   const externalCc = hybridHeaders.cc;
   const ccSet = new Set(externalCc);
-  const externalBcc = parseEmailAddressList(params.bcc).filter(
-    (addr) => addr !== myEmail && !toSet.has(addr) && !ccSet.has(addr)
-  );
+  const externalBcc = hybridHeaders.bcc.filter((addr) => !ccSet.has(addr));
+  const openTrackId = params.enableOpenTracking ? `trk_${randomUUID().replace(/-/g, "").slice(0, 20)}` : null;
 
   const raw = buildRichRawMimeMessage({
     from: myEmail,
@@ -260,6 +256,7 @@ export async function sendTrackedPitchEmail(params: {
     attachments: params.attachments ?? null,
     inReplyTo: params.inReplyTo?.trim() || null,
     references: params.references?.trim() || null,
+    trackingPixelHtml: openTrackId && params.trackingOrigin ? buildOpenTrackingPixelHtml(params.trackingOrigin, openTrackId) : null,
   });
 
   const safeThreadId = resolveSafeGmailThreadId({
@@ -292,12 +289,14 @@ export async function sendTrackedPitchEmail(params: {
   }
 
   const nextStage = resolveStageAfterOutboundEmail(entity.trackingStage);
-  const nextFollowUpDate = entity.nextFollowUpAt || autoFollowUp;
+  const nextFollowUpDate = autoFollowUp ?? entity.nextFollowUpAt;
   const snippet = `Email sent: ${params.subject.trim()}`.slice(0, 140);
+  const openTrackMeta = openTrackId ? ({ kind: "EMAIL_OPEN_TRACKING", enabled: true, sentAt: now.toISOString(), openCount: 0, firstOpenedAt: null, lastOpenedAt: null } as Prisma.InputJsonValue) : undefined;
 
   const activity = await prisma.$transaction(async (tx) => {
     const created = await tx.exportEntityActivity.create({
       data: {
+        ...(openTrackId ? { id: openTrackId } : {}),
         entityId: params.entityId,
         userId: params.userId,
         activityType: "EMAIL_SENT",
@@ -307,6 +306,7 @@ export async function sendTrackedPitchEmail(params: {
         emailTo: externalTo.join(", "),
         gmailThreadId,
         gmailMessageId,
+        ...(openTrackMeta ? { attachmentsJson: openTrackMeta } : {}),
       },
       select: { id: true },
     });
@@ -622,6 +622,7 @@ export async function syncGmailRepliesForTrackedEntities(
     occurredAt: Date;
   }> = [];
 
+  const pendingBounces: PendingBounceInput[] = [];
   let skippedNoiseCount = 0;
 
   const enqueueIfNew = (
@@ -645,15 +646,16 @@ export async function syncGmailRepliesForTrackedEntities(
     if (!fromEmail || isInternalTeamEmail(fromEmail, myEmail)) return;
 
     const subject = getHeader(headers, "Subject");
-    if (
-      isAutomatedNoiseEmail({
-        from: fromRaw,
-        subject,
-        autoSubmitted: getHeader(headers, "Auto-Submitted"),
-        precedence: getHeader(headers, "Precedence"),
-        listUnsubscribe: getHeader(headers, "List-Unsubscribe"),
-      })
-    ) {
+    if (isDeliveryBounceEmail({ from: fromRaw, subject, snippet: msg.snippet })) {
+      const entity = entityById.get(entityId);
+      knownMessageKeys.add(key);
+      if (entity) {
+        const occurredAt = msg.internalDate ? new Date(Number(msg.internalDate)) : new Date();
+        pendingBounces.push({ entityId, companyName: entity.canonicalName, trackingOwnerId: entity.trackingOwnerId, gmailMessageId: msgId, gmailThreadId: msg.threadId || null, emailFrom: fromEmail, emailSubject: subject, snippet: (msg.snippet || subject || "Delivery failed").trim(), occurredAt: Number.isNaN(occurredAt.getTime()) ? new Date() : occurredAt, myEmail, connectedByUserId: stored.connectedByUserId });
+      }
+      return;
+    }
+    if (isAutomatedNoiseEmail({ from: fromRaw, subject, autoSubmitted: getHeader(headers, "Auto-Submitted"), precedence: getHeader(headers, "Precedence"), listUnsubscribe: getHeader(headers, "List-Unsubscribe") })) {
       knownMessageKeys.add(key);
       skippedNoiseCount++;
       return;
@@ -974,6 +976,8 @@ export async function syncGmailRepliesForTrackedEntities(
   let autoMovedToRepliedCount = 0;
   let notificationsSentCount = 0;
   const matchedSet = new Set<string>();
+
+  if (pendingBounces.length > 0) await recordExportEmailBouncesBatch(pendingBounces);
 
   // Run AI triage concurrently across any newly received replies (up to 5 in parallel)
   const triagedReplies = await mapWithConcurrency(pendingReplies, 5, async (reply) => {

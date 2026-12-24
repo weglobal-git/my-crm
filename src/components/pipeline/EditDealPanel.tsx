@@ -458,11 +458,10 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
 
   const allLogs = rawLocalActivityPages ? rawLocalActivityPages.flatMap(page => page.data) : [];
 
-  // Universal On-Demand AI Overview: zero Gemini tokens when opening a card; automatically loads
-  // for ANY card the instant the user clicks `✦ AI Overview` (opens AI Mode) or refreshes.
+  // Unified Deal-Level AI Overview & AI Mode (`scope = 'all'`): zero Gemini tokens on card open;
+  // loads immediately when clicking `✦ AI Overview` in EditDealMainBar or highlighting text to Ask AI.
   const [forceShowOverviewDealId, setForceShowOverviewDealId] = useState<string | null>(null);
-  const activeOverviewScope: AiOverviewScope =
-    activeTab === 'gmail' || activeTab === 'whatsapp' || activeTab === 'line' ? activeTab : 'activity';
+  const activeOverviewScope: AiOverviewScope = 'all';
   const {
     hasOpenedAdvisor, isAdvisorOpen, setIsAdvisorOpen,
     activeDocumentId, setActiveDocumentId, selectDocument,
@@ -477,20 +476,12 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
     ([, id, cid]) => fetchDealChannelSummaryGet({ dealId: id, companyId: cid || null }),
     { revalidateOnFocus: false, dedupingInterval: 15_000 }
   );
-  const isActiveChannelReadyForAi =
-    activeTab === 'gmail'
-      ? Boolean(channelSummary?.gmail.connected && channelSummary?.gmail.hasMessages)
-      : activeTab === 'whatsapp'
-      ? Boolean(channelSummary?.whatsapp.connected && channelSummary?.whatsapp.hasMessages)
-      : activeTab === 'line'
-      ? Boolean(channelSummary?.line.connected && channelSummary?.line.hasMessages)
-      : true;
   const cachedLocalOverview =
-    isOpen && shouldLoadAiOverview && isActiveChannelReadyForAi
+    isOpen && shouldLoadAiOverview
       ? readCachedDealOverview(deal.id, activeOverviewScope)
       : null;
   const { data: aiOverviewResponse, isLoading: isLoadingAiOverview, mutate: mutateAiOverview } = useSWR(
-    dealScopedAiOverviewKey(deal.id, activeTab, isOpen, shouldLoadAiOverview && isActiveChannelReadyForAi),
+    dealScopedAiOverviewKey(deal.id, activeOverviewScope, isOpen, shouldLoadAiOverview),
     async ([, id, scope]) => {
       const res = await fetchDealAiOverview(id, { scope });
       if (res.success && res.data) writeCachedDealOverview(id, scope, res.data);
@@ -514,7 +505,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       void mutate(['deal-ai-overview', deal.id, activeOverviewScope], res, false);
       void mutateAiOverview(res, false);
       const nextRisk = res.data.riskLevel === 'NONE' ? null : res.data.riskLevel ?? null;
-      if (nextRisk && activeOverviewScope === 'activity') {
+      if (nextRisk) {
         void mutate(
           (key) => Array.isArray(key) && key[0] === 'pipeline-deals',
           (current: OpportunityWithRelations[] | undefined) =>
@@ -1041,6 +1032,19 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                 : undefined
             }
             hasActions={hasCardActions}
+            aiOverviewSlot={
+              <AiOverviewTriggerButton
+                isLoading={shouldLoadAiOverview && isLoadingAiOverview}
+                isActive={isAdvisorOpen}
+                turnCount={activeAdvisorTurns.length}
+                summaryTooltip={aiOverview?.highlightedPhrase ?? null}
+                onClick={() =>
+                  isAdvisorOpen
+                    ? setIsAdvisorOpen(false)
+                    : openAiAdvisor({ mode: 'resume' })
+                }
+              />
+            }
             showProductionFlowButton={canManageProductionFlow || (dealType === 'SALES_DEAL' && isProductionFlowActive)}
             isProductionFlowActive={isProductionFlowActive}
             onProductionFlowClick={() => {
@@ -1112,19 +1116,6 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                   tabs={activityWorkspaceSubTabs}
                   activeTab={activeTab}
                   onTabChange={(tabId) => setActiveTab(tabId as TabType)}
-                  customActionSlot={
-                    <AiOverviewTriggerButton
-                      isLoading={shouldLoadAiOverview && isLoadingAiOverview}
-                      isActive={isAdvisorOpen && activeOverviewScope === 'activity'}
-                      turnCount={activeAdvisorTurns.length}
-                      summaryTooltip={aiOverview?.highlightedPhrase ?? null}
-                      onClick={() =>
-                        isAdvisorOpen
-                          ? setIsAdvisorOpen(false)
-                          : openAiAdvisor({ mode: 'resume' })
-                      }
-                    />
-                  }
                   actions={actions.length > 0 ? actions : undefined}
                   search={{
                     isActive: isSearching,
@@ -1251,8 +1242,8 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
               subBarTabs={buildActivityWorkspaceSubTabs({ canShowInboxSubTabs, channelSummary, activeTab })}
               activeSubBarTab={activeTab}
               onSubBarTabChange={(tabId) => setActiveTab(tabId as TabType)}
-              aiOverview={isActiveChannelReadyForAi ? aiOverview : null}
-              isLoadingAiOverview={shouldLoadAiOverview && isActiveChannelReadyForAi && isLoadingAiOverview}
+              aiOverview={aiOverview}
+              isLoadingAiOverview={shouldLoadAiOverview && isLoadingAiOverview}
               channelSummary={channelSummary}
               onOpenChannelSettings={
                 canManageChannels && canUseAccountTab
@@ -1372,7 +1363,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
           dealId={deal.id} dealTopic={topic} scope={activeOverviewScope}
           companyId={deal.company?.id ?? null}
           companyName={deal.company?.displayName || deal.company?.name || null}
-          overview={isActiveChannelReadyForAi ? aiOverview : null}
+          overview={aiOverview}
           canDecide={canDecideAiPlan}
           isEmptyNewCard={localActivityLogs.length === 0 && (aiOverview?.sourcePreviews.length ?? 0) === 0}
           turns={activeAdvisorTurns} setTurnsForScope={setAdvisorTurnsForScope}

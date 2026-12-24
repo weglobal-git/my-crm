@@ -54,15 +54,11 @@ const MAX_REDIRECTS = 3;
 const WEBSITE_PROBE_PATHS = ["/", "/contact", "/contact-us", "/about", "/team"] as const;
 
 export const APOLLO_TARGET_PERSON_TITLES = [
-  "Import Manager",
-  "Purchasing Manager",
-  "Procurement",
-  "Category Manager",
-  "Buyer",
-  "Managing Director",
-  "CEO",
-  "Founder",
-  "General Manager",
+  "Import Manager", "Purchasing Manager", "Procurement",
+  "Category Manager", "Buyer", "Brand Manager",
+  "Merchandising Manager", "Business Development", "Head of Sourcing",
+  "Product Manager", "Managing Director", "CEO",
+  "Founder", "General Manager",
 ] as const;
 
 const HARD_CAPTCHA_HTML_REGEX =

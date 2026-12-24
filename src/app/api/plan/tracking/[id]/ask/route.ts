@@ -26,6 +26,17 @@ import {
 import type { GmailHistoryMessageDto } from "@/lib/plan/core/tracking-types";
 import { fetchExportLearningPromptBlock } from "@/lib/plan/export-ai-learning";
 import { fetchEntityGmailHistory } from "@/lib/plan/gmail-client";
+import {
+  buildLiveOutreachSignalsBlock,
+  ENTERPRISE_B2B_OUTREACH_INSTINCT_RULES,
+  resolveExplicitlyRequestedDraftAction,
+  shouldAutoProvisionCatalogLink,
+} from "@/lib/plan/core/outreach-ai-instinct";
+import {
+  createOrReuseTrackedCatalogLink,
+  getEntityOutreachTrackingSummary,
+  resolvePublicTrackingOrigin,
+} from "@/lib/plan/outreach-tracking-server";
 import type { AiHighlightAnnotation } from "@/lib/ai-agent/types";
 import {
   buildHighlightAnnotationsPromptBlock,
@@ -134,7 +145,7 @@ export async function POST(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    await requirePlanAdmin();
+    const actor = await requirePlanAdmin();
     const { id: entityId } = await context.params;
     const body = (await request.json().catch(() => ({}))) as {
       question?: string;
@@ -158,53 +169,67 @@ export async function POST(
       question ||
       cleanAnnotations.map((a) => `${a.exact} ${a.comment}`).join(" ").trim();
 
-    const [entity, latestArtifact, pitchBlocksState, secrets] = await Promise.all([
-      prisma.exportEntity.findUnique({
-        where: { id: entityId },
-        select: {
-          id: true,
-          canonicalName: true,
-          countryCode: true,
-          trackingStage: true,
-          trackingGoal: true,
-          trackingNotes: true,
-          lastEmailSentAt: true,
-          lastReplyAt: true,
-          lastActivityAt: true,
-          nextFollowUpAt: true,
-          carriedBrandsJson: true,
-          qualificationSummaryTh: true,
-          contacts: {
-            where: { employmentStatus: { not: "DEPARTED" } },
-            orderBy: [{ contactType: "asc" }, { confidence: "desc" }],
-            select: { fullName: true, jobTitle: true, email: true },
-            take: 8,
-          },
-          trackingActivities: {
-            where: {
-              isDeleted: false,
-              activityType: { notIn: ["STAGE_CHANGE", "SYSTEM"] },
+    const trackingOrigin = resolvePublicTrackingOrigin(request.nextUrl.origin);
+    const [entity, latestArtifact, pitchBlocksState, secrets, initialTrackingSummary] =
+      await Promise.all([
+        prisma.exportEntity.findUnique({
+          where: { id: entityId },
+          select: {
+            id: true,
+            canonicalName: true,
+            countryCode: true,
+            generalEmail: true,
+            whatsappDigits: true,
+            trackingStage: true,
+            trackingGoal: true,
+            trackingNotes: true,
+            lastEmailSentAt: true,
+            lastReplyAt: true,
+            lastActivityAt: true,
+            nextFollowUpAt: true,
+            carriedBrandsJson: true,
+            qualificationSummaryTh: true,
+            contacts: {
+              where: { employmentStatus: { not: "DEPARTED" } },
+              orderBy: [{ contactType: "asc" }, { confidence: "desc" }],
+              select: {
+                fullName: true,
+                jobTitle: true,
+                contactType: true,
+                email: true,
+                emailStatus: true,
+                whatsappDigits: true,
+                linkedinUrl: true,
+              },
+              take: 8,
             },
-            orderBy: { createdAt: "desc" },
-            take: 10,
-            select: {
-              activityType: true,
-              createdAt: true,
-              emailSubject: true,
-              emailFrom: true,
-              content: true,
+            trackingActivities: {
+              where: {
+                isDeleted: false,
+                activityType: { notIn: ["STAGE_CHANGE", "SYSTEM", "CATALOG_LINK"] },
+              },
+              orderBy: { createdAt: "desc" },
+              take: 10,
+              select: {
+                activityType: true,
+                createdAt: true,
+                emailSubject: true,
+                emailFrom: true,
+                emailTo: true,
+                content: true,
+              },
             },
           },
-        },
-      }),
-      prisma.exportResearchArtifact.findFirst({
-        where: { entityId, reviewStatus: "APPROVED" },
-        orderBy: { createdAt: "desc" },
-        select: { summaryTh: true, structuredFindingsJson: true },
-      }),
-      getPitchBlocks(prisma),
-      getResolvedExportApiSecrets(),
-    ]);
+        }),
+        prisma.exportResearchArtifact.findFirst({
+          where: { entityId, reviewStatus: "APPROVED" },
+          orderBy: { createdAt: "desc" },
+          select: { summaryTh: true, structuredFindingsJson: true },
+        }),
+        getPitchBlocks(prisma),
+        getResolvedExportApiSecrets(),
+        getEntityOutreachTrackingSummary(entityId, trackingOrigin).catch(() => null),
+      ]);
 
     if (!entity) {
       return NextResponse.json({ error: "Company not found" }, { status: 404 });
@@ -308,14 +333,56 @@ export async function POST(
       `- Next follow-up scheduled: ${entity.nextFollowUpAt ? entity.nextFollowUpAt.toISOString().slice(0, 10) : "none"}`,
     ].join("\n");
 
+    let catalogSummary = initialTrackingSummary?.catalog ?? null;
+    if (
+      !catalogSummary &&
+      shouldAutoProvisionCatalogLink(effectiveQuestion, entity.trackingGoal)
+    ) {
+      try {
+        const created = await createOrReuseTrackedCatalogLink({
+          entityId,
+          userId: actor.userId,
+          origin: trackingOrigin,
+        });
+        catalogSummary = {
+          catalogId: created.catalogId,
+          url: created.url,
+          viewCount: created.payload.viewCount,
+          uniqueSessions: created.payload.uniqueSessions,
+          lastViewedAt: created.payload.lastViewedAt,
+          totalDurationSec: 0,
+          clickedItems: [],
+        };
+      } catch {
+        // Non-fatal if catalog link generation fails
+      }
+    }
+
+    const outreachSignalsBlock = buildLiveOutreachSignalsBlock({
+      trackingGoal: entity.trackingGoal,
+      trackingStage: entity.trackingStage,
+      messages: recentThread,
+      lastEmailSentAt: entity.lastEmailSentAt,
+      lastReplyAt: entity.lastReplyAt,
+      nextFollowUpAt: entity.nextFollowUpAt,
+      generalEmail: entity.generalEmail,
+      companyWhatsappDigits: entity.whatsappDigits,
+      contacts: entity.contacts,
+      bouncedEmails: initialTrackingSummary?.bouncedEmails ?? [],
+      catalog: catalogSummary,
+      emailOpens: initialTrackingSummary?.emailOpens ?? null,
+      nowMs: now.getTime(),
+    });
+
     const fallbackRecipient =
       body.emailContext?.to?.trim() ||
-      entity.contacts.find((c) => c.email?.trim())?.email?.trim() ||
+      entity.contacts.find((c) => c.email?.trim() && c.emailStatus !== "BOUNCED")?.email?.trim() ||
+      entity.generalEmail?.trim() ||
       "";
     const lastSubject =
       body.emailContext?.subject?.trim() ||
       lastMsg?.subject ||
-      `Carebeau from Thailand for ${shortCompany}`;
+      `Carebeau x ${shortCompany}`;
     const defaultReSubject = /^re:/i.test(lastSubject)
       ? lastSubject
       : lastMsg
@@ -341,10 +408,13 @@ export async function POST(
       entity.trackingActivities.length > 0
         ? entity.trackingActivities
             .slice(0, 8)
-            .map(
-              (a) =>
-                `- ${a.createdAt.toISOString().slice(0, 10)} [${a.activityType}]${a.emailSubject ? ` "${a.emailSubject}"` : ""}: ${a.content.slice(0, 260)}`
-            )
+            .map((a) => {
+              const route =
+                a.emailFrom || a.emailTo
+                  ? ` (${a.emailFrom || "?"} -> ${a.emailTo || "?"})`
+                  : "";
+              return `- ${a.createdAt.toISOString().slice(0, 10)} [${a.activityType}]${route}${a.emailSubject ? ` "${a.emailSubject}"` : ""}: ${a.content.slice(0, 260)}`;
+            })
             .join("\n")
         : "No recorded activities yet.";
 
@@ -358,20 +428,32 @@ export async function POST(
           .join("\n\n")
       : "";
 
+    const allowedDraftActionType = resolveExplicitlyRequestedDraftAction({
+      question: effectiveQuestion,
+      requestedActionType: body.requestedActionType ?? null,
+    });
+
     const systemInstruction = [
       `You are "SB Interlab Export AI Mode" advising ${senderName} (Overseas Sales Manager at SB Interlab Co., Ltd., Thailand — direct manufacturer of Carebeau skincare/hair care, 40+ years, 300+ SKUs, 40+ countries, ASEAN ATIGA Form D, ISO 22716 GMP, CICOT Halal).`,
       `1. Respond to the sales user in crisp, practical Thai (replyText) using short paragraphs, headings (###), bullet points, or Markdown tables (| ... |) with **bold** highlights, grounded 100% in the real Gmail / Activity / Intel facts below. Never invent prices, certifications, or promises not supported by context.`,
-      `1b. STRICT TIME ACCURACY: Today is ${todayIso} (${todayThaiDisplay}). ALWAYS use the SERVER-VERIFIED CURRENT DATE & EXACT TIMELINE numbers below when answering how many days have elapsed. NEVER copy or repeat outdated day counts (like "3-4 วัน") from earlier overview/chat history!`,
+      `1b. STRICT TIME & IDENTITY ACCURACY: Today is ${todayIso} (${todayThaiDisplay}). ALWAYS use the SERVER-VERIFIED CURRENT DATE & EXACT TIMELINE numbers below. NEVER guess or swap who sent/received an email from the Contacts list — ONLY name a person (e.g. Mouad, Cindy) if that exact name or email appears in the message From/To/body; otherwise refer to the company name or exact email address.`,
       `2. Respect the team's trackingGoal (e.g. OBM_DISTRIBUTOR, OEM_ODM, SERVICE_PARTNER, RETAIL_MARKETPLACE) — never tell the team to abandon a live conversation.`,
-      `3. Return a draftAction ONLY when the user explicitly asks to draft/reply/follow up/rewrite an email (or requestedActionType="SEND_EMAIL_REPLY") OR asks to log/summarize to Activity (or requestedActionType="LOG_ACTIVITY").`,
+      `3. ${
+        allowedDraftActionType === "SEND_EMAIL_REPLY"
+          ? `DRAFT REQUESTED: The user asked for an email draft. Return draftAction.actionType = "SEND_EMAIL_REPLY".`
+          : allowedDraftActionType === "LOG_ACTIVITY"
+            ? `LOG REQUESTED: The user asked to log an activity update. Return draftAction.actionType = "LOG_ACTIVITY".`
+            : `NO DRAFT REQUESTED (ADVISORY ONLY): The user is asking for advice/analysis, NOT asking to post a log or draft yet. You MUST set draftAction=null and MUST NOT tell the user to click "บันทึกกิจกรรม" or "Approve & Post". Instead, set suggestedNextAction="SEND_EMAIL_REPLY" when an email follow-up is the best next move, and invite them to click the draft button or reply "ร่างเมลเลย".`
+      }`,
       `4. When returning draftAction.actionType = "SEND_EMAIL_REPLY":`,
-      `   - Put the exact English Gmail body in draftText (70-150 words, plain warm human B2B email, NO signature at the bottom because we append it verbatim).`,
+      `   - Put the exact English Gmail body in draftText (35-75 words for cold intro, 3-line referral, or follow-up bumps; 50-120 words for detailed active replies; plain warm human B2B email, ONE clear low-friction CTA, NO signature at the bottom because we append it verbatim).`,
       `   - ALWAYS format draftText and draftTextTh with clean blank-line paragraph breaks: greeting line (e.g. "Hi Name,"), blank line, 1-2 short readable body paragraphs separated by blank lines (never one unbroken wall of text).`,
       `   - Put a natural Thai translation of that email body in draftTextTh (NO signature).`,
       `   - Put recipient email in emailTo (default "${fallbackRecipient}") and subject in emailSubject (default "${defaultReSubject}").`,
       `5. When returning draftAction.actionType = "LOG_ACTIVITY":`,
       `   - Put a concise 1-3 sentence Thai CRM activity update summarizing real facts in draftText.`,
       `6. If the user is only asking a question without requesting a draft, set draftAction=null and optionally set suggestedNextAction to "SEND_EMAIL_REPLY" or "LOG_ACTIVITY" if helpful.`,
+      ENTERPRISE_B2B_OUTREACH_INSTINCT_RULES,
       B2B_HUMANIZER_PROMPT_RULES,
     ].join("\n");
 
@@ -383,12 +465,14 @@ export async function POST(
     const prompt = [
       timelineMetricsBlock,
       ``,
+      outreachSignalsBlock,
+      ``,
       scopeIsolationRule,
       ``,
       `COMPANY CONTEXT:`,
       `- Company: ${entity.canonicalName} (call them "${shortCompany}" in prose) | Market: ${cfg.name} (${entity.countryCode})`,
       `- Stage: ${entity.trackingStage || "PITCH_SENT"} | Goal: ${entity.trackingGoal || "OBM_DISTRIBUTOR"}`,
-      `- Contacts: ${entity.contacts.map((c) => `${c.fullName || ""} (${c.jobTitle || ""}, ${c.email || ""})`).join(" ; ") || "N/A"}`,
+      `- Contacts: ${entity.contacts.map((c) => `${c.fullName || ""} (${c.jobTitle || c.contactType || ""}, ${c.email || ""}${c.emailStatus === "BOUNCED" ? " [BOUNCED]" : ""}${c.whatsappDigits ? `, WA:+${c.whatsappDigits}` : ""}${c.linkedinUrl ? `, LI:${c.linkedinUrl}` : ""})`).join(" ; ") || "N/A"}`,
       `- Known Brands: ${Array.isArray(entity.carriedBrandsJson) ? (entity.carriedBrandsJson as string[]).join(", ") : "N/A"}`,
       `- Tracking Notes: ${entity.trackingNotes || "N/A"}`,
       `- Research Summary: ${latestArtifact?.summaryTh || entity.qualificationSummaryTh || "N/A"}`,
@@ -450,11 +534,8 @@ export async function POST(
     const raw = aiRes.data;
     let normalizedDraft: TrackingAdvisorDraftAction | null = null;
 
-    if (raw.draftAction && raw.draftAction.draftText?.trim()) {
-      const actionType: TrackingAdvisorActionType =
-        raw.draftAction.actionType === "LOG_ACTIVITY"
-          ? "LOG_ACTIVITY"
-          : "SEND_EMAIL_REPLY";
+    if (allowedDraftActionType && raw.draftAction && raw.draftAction.draftText?.trim()) {
+      const actionType: TrackingAdvisorActionType = allowedDraftActionType;
 
       if (actionType === "SEND_EMAIL_REPLY") {
         const cleanEn = formatEmailDraftParagraphs(

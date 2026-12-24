@@ -57,6 +57,7 @@ export interface TrackingOverviewContextInput {
   totalHumanActivitiesCount: number;
   latestResearchId: string | null;
   financialUpdatedIso: string | null;
+  outreachSignalLine?: string | null;
 }
 
 export const TRACKING_AI_OVERVIEW_SCHEMA = {
@@ -114,16 +115,22 @@ export const TRACKING_AI_OVERVIEW_SYSTEM_INSTRUCTION = `คุณคือ "SB I
 3. เวลาและวันที่: ยึดวันที่ตามปฏิทินจริงจากข้อมูล (เช่น "ส่งอีเมลล่าสุดวันที่ 7 ธ.ค. 2569") ห้ามเขียนจำนวนวันแบบเลื่อนลอยอย่าง "ผ่านมา 3-4 วันแล้ว" เพราะระบบแสดงจำนวนวันบนหน้าจอแบบเรียลไทม์อยู่แล้ว
 4. ประโยคเปิดต้องบอกสถานะล่าสุดจริง และใช้ highlightedPhrase 1 วลีสั้นๆ เน้นใจความสำคัญ (เช่น "ฝ่ายเราตอบกลับแล้ว รอลูกค้ายืนยัน", "ลูกค้าตอบกลับแล้ว รอทีมตอบ", "กำลังเจรจาแผนเปิดร้าน Shopee/Lazada PH")
 5. เขียน bullets แค่ 3 ข้อสั้นๆ (ข้อละ 1 ประโยค): "สถานะปัจจุบัน", "ความคืบหน้าล่าสุด", "ก้าวถัดไปที่แนะนำ"
-6. ระบุ sources เฉพาะแหล่งที่มีจริงจาก: EMAIL, ACTIVITY, INTEL, FINANCE
-7. closingNote 1 ประโยคสั้นๆ แนะนำสิ่งที่ควรตามต่อแบบสร้างสรรค์`;
+6. สัญชาตญาณกลยุทธ์ B2B Outbound (อ้างอิง SIGNALS หากมี):
+   - หากมี BOUNCED -> แจ้งเตือนทันทีว่าเมลตีกลับ ต้องสลับไปส่งหาผู้ติดต่อรายอื่น
+   - หากมี CATALOG_VIEWED -> ชี้ให้เห็นว่าเป็นสัญญาณความสนใจสูง (Hot Intent) ควรรีบทักต่อ
+   - หากเป็น Cold Lead ส่งเข้า ROLE_INBOX_ONLY (เช่น admin@/info@) และยังเงียบ -> แนะนำให้ลองส่งเมลสั้น 3 บรรทัดถามหาคนดูแลแบรนด์ใหม่ (Referral) หรือหา Contact บุคคล
+   - หากเป็น Cold Lead เงียบหลังส่งเมล -> แนะนำ Follow-up เปลี่ยนมุมใหม่ (เช่น ส่งตัวอย่างฟรี / Hero SKU / ปิดลูปอย่างสุภาพ) หรือทักคู่ขนานทาง LinkedIn/WhatsApp
+   - หากเป็น 3PL_SERVICE_PARTNER หรือ ACTIVE_2WAY ที่คุยโต้ตอบกันอยู่แล้ว -> ห้ามแนะนำขายสินค้า Carebeau/ส่ง Sample ให้โฟกัสประเด็นที่ค้างอยู่ในบทสนทนาจริงเท่านั้น
+7. ระบุ sources เฉพาะแหล่งที่มีจริงจาก: EMAIL, ACTIVITY, INTEL, FINANCE
+8. closingNote 1 ประโยคสั้นๆ แนะนำก้าวถัดไปที่คมและนำไปใช้ได้จริง`;
 
 export const TRACKING_GMAIL_OVERVIEW_SYSTEM_INSTRUCTION = `คุณคือ "SB Interlab Gmail AI Overview" ผู้ช่วยสรุปบทสนทนาอีเมล Gmail กับลูกค้ารายนี้ สไตล์ Google AI Overview:
 1. สรุปเฉพาะข้อเท็จจริงจากประวัติอีเมล Gmail ที่ให้ไว้เท่านั้น ห้ามแต่งเรื่องหรือเดาข้อมูลที่ไม่มีในอีเมล (ภาษาไทย กระชับ อ่านจบใน 3-5 วินาที)
 2. เวลาและวันที่: อ้างอิงวันที่จริงจากประวัติอีเมล (เช่น "ส่งเมื่อ 7 ธ.ค. 2569") ห้ามเขียนจำนวนวันที่ผ่านมาแบบคาดเดาเอง เพราะหน้าจอแสดงระยะเวลาอัปเดตสดอยู่แล้ว
 3. ประโยคเปิดต้องระบุสถานะอีเมลล่าสุดให้ชัดว่าฝ่ายเราส่งไปหรือลูกค้าตอบกลับมาแล้ว และใช้ highlightedPhrase 1 วลีสั้นๆ เน้นประเด็นสำคัญที่สุดในอีเมลล่าสุด
-4. เขียน bullets 2-3 ข้อสั้นๆ (ข้อละ 1 ประโยค) เช่น "ประเด็นล่าสุดในอีเมล", "คำถามหรือสิ่งที่ลูกค้ารอ", "แนวทางตอบกลับที่แนะนำ"
+4. เขียน bullets 2-3 ข้อสั้นๆ (ข้อละ 1 ประโยค) เช่น "ประเด็นล่าสุดในอีเมล", "คำถามหรือสิ่งที่ลูกค้ารอ", "กลยุทธ์ก้าวถัดไปที่แนะนำ" (ใช้ SIGNALS ด้านล่าง: ถ้า BOUNCED เตือนเปลี่ยนอีเมล, ถ้า CATALOG_VIEWED ย้ำเป็น Hot Intent, ถ้า Cold Lead ส่งเข้า ROLE_INBOX_ONLY แนะนำเมลถามทาง 3 บรรทัดหรือหา Contact บุคคล, ถ้า Cold เงียบแนะนำ Follow-up เปลี่ยนมุมใหม่แทนการทวงซ้ำเดิม, แต่ถ้าเป็น 3PL/คุยโต้ตอบกันแล้วให้โฟกัสประเด็นจริงในเมลเท่านั้น)
 5. ระบุ sources เป็น ["EMAIL"] เท่านั้น
-6. closingNote 1 ประโยคสั้นๆ แนะนำว่าควรกดตอบกลับหรือติดตามอีเมลนี้อย่างไร`;
+6. closingNote 1 ประโยคสั้นๆ แนะนำว่าควรกดตอบกลับหรือใช้กลยุทธ์ติดตามอีเมลนี้อย่างไร`;
 
 function bangkokIsoDate(d: Date): string {
   // en-CA formats as YYYY-MM-DD deterministically regardless of server timezone (UTC on Vercel)
@@ -233,7 +240,7 @@ export function computeTrackingOverviewFingerprint(
             ? 2
             : 3;
   const payload = JSON.stringify({
-    v: 5,
+    v: 6,
     scope: input.scope || "activity",
     stage: input.trackingStage || "PITCH_SENT",
     goal: input.trackingGoal || "OBM_DISTRIBUTOR",
@@ -246,6 +253,7 @@ export function computeTrackingOverviewFingerprint(
     researchId: input.latestResearchId || null,
     finAt: input.financialUpdatedIso || null,
     contactsCount: input.contacts.length,
+    signals: input.outreachSignalLine || null,
   });
   return createHash("sha256").update(payload).digest("hex").slice(0, 24);
 }
@@ -268,6 +276,10 @@ export function buildCompactTrackingOverviewPrompt(
   lines.push(
     `CO: ${input.companyName} (${input.countryName} ${input.countryCode}) | Stage: ${stageLabelTh(input.trackingStage)} | Goal: ${goalLabelTh(input.trackingGoal)} | WaitingForOurReply: ${input.hasUnreadReply ? "YES" : "NO"} | LastContact: ${daysStr} | FollowUp: ${input.nextFollowUpIso?.slice(0, 10) || "none"}`
   );
+
+  if (input.outreachSignalLine?.trim()) {
+    lines.push(`SIGNALS: ${clip(input.outreachSignalLine, 140)}`);
+  }
 
   if (input.financialOneLiner) {
     lines.push(`FINANCE: ${clip(input.financialOneLiner, 120)}`);

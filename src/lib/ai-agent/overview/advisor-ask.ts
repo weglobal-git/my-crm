@@ -50,6 +50,14 @@ import {
   isPredominantlyThaiText,
   normalizeMultilineDraftText,
 } from '../bilingual-draft-core';
+import {
+  buildPromptChannelFocusDirective,
+  detectExplicitChannelFocus,
+  PIPELINE_B2B_CONCISE_INSTINCT,
+  resolvePipelineAllowedDraftAction,
+  resolveVerifiedReplyChannel,
+} from '../cross-channel-core';
+import { loadVerifiedCrossChannelDeltaForDeal } from '../cross-channel-server';
 
 export function runOverviewBackgroundJob(task: () => Promise<void> | void) {
   try {
@@ -86,6 +94,8 @@ interface AdvisorAskLlmResponse {
   } | null;
   unknownProducts?: Array<{ rawPhrase: string; contextNote?: string | null }>;
   memoryUpdates?: {
+    dealGoal?: string | null;
+    currentSpecs?: string | null;
     resolvedQuestions?: string[];
     newDealFacts?: string[];
     accountProfilePatch?: AccountLivingProfilePatch | null;
@@ -115,23 +125,6 @@ const ADVISOR_STATIC_SYSTEM_INSTRUCTION = `คุณคือ "SB Interlab AI Se
      * **Gmail (\`EMAIL\`):** ใส่ \`emailTo\` + \`emailSubject\` จัดย่อหน้าเว้นบรรทัดว่างให้อ่านง่าย ใช้โทน B2B ที่เป็นธรรมชาติเหมือนคนเขียนจริง (ใช้ contractions ได้ เช่น \`I'm\`, \`we're\`, ห้ามใช้ em dash \`—\`, ห้ามใช้สำนวน AI แข็งๆ และห้ามลงชื่อกลางๆ ว่า \`Export Team\`)
      * **คำแปลไทยตรงตัว (\`draftTextTh\` / \`emailSubjectTh\`):** ทุกครั้งที่ \`draftText\` เป็นภาษาอังกฤษหรือภาษาต่างประเทศ **ต้องใส่คำแปลภาษาไทยแบบตรงตัว 100% ลงใน \`draftTextTh\`** โดยเว้นบรรทัดและแบ่งย่อหน้าให้ตรงกับ \`draftText\` ทุกย่อหน้า (ใช้การขึ้นบรรทัดจริง ห้ามพิมพ์ \`\\n\`) และแปลหัวข้อเมลใส่ \`emailSubjectTh\` เมื่อเป็น Gmail — ห้ามใส่คำเกริ่นอย่าง "ระบบได้ร่างข้อความให้แล้ว" เด็ดขาด (ถ้า \`draftText\` เป็นภาษาไทยอยู่แล้วไม่ต้องใส่)
    - เมื่อตรวจสอบข้อมูลครบถ้วนแล้ว ให้เรียกเครื่องมือ \`submit_advisor_response\` เป็นขั้นตอนสุดท้ายเสมอ`;
-
-function buildChannelScopeIsolationDirective(
-  scope: AiOverviewScope | undefined
-): string | null {
-  switch (scope) {
-    case 'activity':
-      return '=== ขอบเขตช่องทางที่ใช้งานอยู่: ACTIVITY & QUOTATION ===\n- ผู้ใช้กำลังถามอยู่ในแท็บ Activity ของการ์ดนี้ ให้สรุป วิเคราะห์ และตอบโดยยึดข้อมูลจาก Activity Logs และ Quotations ของดีลนี้เป็นหลักเท่านั้น\n- ห้ามนำข้อความจาก Gmail / WhatsApp / LINE มาปนในคำตอบ เว้นแต่ผู้ใช้ระบุชื่อช่องทางนั้นโดยตรง';
-    case 'gmail':
-      return '=== ขอบเขตช่องทางที่ใช้งานอยู่: GMAIL ===\n- ผู้ใช้กำลังถามอยู่ในแท็บ Gmail ของลูกค้ารายนี้ ให้สรุป วิเคราะห์ และตอบจากประวัติอีเมล (Gmail) เท่านั้น\n- หากยังไม่มีประวัติอีเมลหรือไม่มีข้อมูลในอีเมล ให้บอกตรงๆ ว่ายังไม่มีอีเมลที่เกี่ยวข้อง ห้ามเอาข้อมูลจาก Activity / WhatsApp / LINE มาตอบแทนเด็ดขาด';
-    case 'whatsapp':
-      return '=== ขอบเขตช่องทางที่ใช้งานอยู่: WHATSAPP ===\n- ผู้ใช้กำลังถามอยู่ในแท็บ WhatsApp ของลูกค้ารายนี้ ให้สรุป วิเคราะห์ และตอบจากประวัติแชท WhatsApp เท่านั้น\n- หากยังไม่มีข้อความใน WhatsApp ให้บอกตรงๆ ว่ายังไม่มีประวัติแชท WhatsApp กับลูกค้ารายนี้ ห้ามเอาข้อมูลจาก Activity / Gmail / LINE มาตอบแทนเด็ดขาด';
-    case 'line':
-      return '=== ขอบเขตช่องทางที่ใช้งานอยู่: LINE ===\n- ผู้ใช้กำลังถามอยู่ในแท็บ LINE ของลูกค้ารายนี้ ให้สรุป วิเคราะห์ และตอบจากประวัติแชทกลุ่ม LINE เท่านั้น\n- หากยังไม่มีข้อความใน LINE หรือไม่มีข้อมูลเรื่องที่ถามใน LINE ให้บอกตรงๆ ห้ามเอาข้อมูลจาก Activity / Gmail / WhatsApp มาตอบแทนเด็ดขาด';
-    default:
-      return null;
-  }
-}
 
 function selectScopedToolDeclarations(
   scope: AiOverviewScope | undefined,
@@ -192,11 +185,18 @@ export async function askDealAiAdvisorForActor(
     return { success: false, error: 'GOOGLE_GEMINI_API_KEY is not configured.' };
   }
 
+  const isVerifiedCrossChannel = !input.scope || input.scope === 'all';
   const effectiveScope: AiOverviewScope | undefined =
     input.scope && input.scope !== 'all' ? input.scope : undefined;
+  // In Verified Cross-Channel (`all`) mode, keep base context strictly on Activity + Quotations + Progress
+  // and inject ONLY freshness-gated newer external channel deltas (zero stale transcript bleed).
   const ctx = await buildDealIntelligenceContext(
     input.dealId,
-    effectiveScope ? { scope: effectiveScope } : undefined
+    isVerifiedCrossChannel
+      ? { scope: 'activity', includeSiblingDeals: true, includeBoundChannels: true }
+      : effectiveScope
+        ? { scope: effectiveScope, includeBoundChannels: true }
+        : undefined
   );
   if (!ctx) {
     return { success: false, error: 'Deal not found.' };
@@ -224,7 +224,29 @@ export async function askDealAiAdvisorForActor(
     cleanAnnotations
   );
 
-  const [productBrain, playbookText, intelligenceRow, initialMediaCatalog] = await Promise.all([
+  const activeBoundPlatforms = ctx.boundChannels
+    .filter((ch) => ch.lastMessageAt !== null)
+    .map((ch) => ch.platform);
+  const fallbackEmail =
+    ctx.deal.company?.emails?.[0] ||
+    ctx.deal.company?.email ||
+    ctx.deal.company?.contacts?.find((c) => c.email)?.email ||
+    null;
+  const connectedChannelLabels = Array.from(
+    new Set([
+      ...(activeBoundPlatforms.includes('LINE_GROUP') ? ['LINE (Read-only · Copy to send)'] : []),
+      ...(activeBoundPlatforms.includes('WHATSAPP_COEX') ? ['WhatsApp'] : []),
+      ...(fallbackEmail ? ['Gmail / Email'] : []),
+    ])
+  );
+
+  const [
+    productBrain,
+    playbookText,
+    intelligenceRow,
+    initialMediaCatalog,
+    verifiedDelta,
+  ] = await Promise.all([
     loadSharedProductBrain({
       companyId: ctx.deal.companyId,
       searchText: searchBlob,
@@ -239,6 +261,19 @@ export async function askDealAiAdvisorForActor(
     userAskedForImages
       ? loadVerifiedDealMediaCatalog(input.dealId)
       : Promise.resolve([] as DealMediaCatalogEntry[]),
+    isVerifiedCrossChannel
+      ? loadVerifiedCrossChannelDeltaForDeal({
+          dealId: ctx.deal.id,
+          companyId: ctx.deal.companyId,
+          dealTopic: ctx.deal.topic,
+          dealType: ctx.deal.type,
+          siblingOpenDeals: ctx.siblingOpenDeals.map(
+            (s) => `${s.topic}${s.stageName ? ` (${s.stageName})` : ''}`
+          ),
+          connectedChannelLabels,
+          latestActivityAtIso: ctx.activities[0]?.createdAt?.toISOString() ?? null,
+        })
+      : Promise.resolve(null),
   ]);
 
   const cached = parseCachedSnapshot(intelligenceRow?.commercialSnapshotJson);
@@ -246,10 +281,6 @@ export async function askDealAiAdvisorForActor(
     activityInlineLimit: 500,
     externalInlineLimit: 900,
   });
-  const activeInteractiveChannel =
-    ctx.boundChannels.find(
-      (ch) => ch.platform === 'LINE_GROUP' || ch.platform === 'WHATSAPP_COEX'
-    )?.platform ?? null;
 
   const parsedSlash = parseAdvisorSlashCommand(input.question);
   const effectiveActionType = input.requestedActionType ?? parsedSlash.actionType ?? undefined;
@@ -292,19 +323,41 @@ export async function askDealAiAdvisorForActor(
     initialMediaCatalog.length > 0
       ? formatDealMediaIndexForPrompt(initialMediaCatalog)
       : '';
-  const channelScopeDirective = buildChannelScopeIsolationDirective(effectiveScope);
+  const explicitPromptFocus = isVerifiedCrossChannel
+    ? detectExplicitChannelFocus(effectiveUserInstruction)
+    : null;
+  const channelScopeDirective = effectiveScope
+    ? buildPromptChannelFocusDirective(
+        effectiveScope as Exclude<AiOverviewScope, 'all'>,
+        false
+      )
+    : buildPromptChannelFocusDirective(explicitPromptFocus, true);
   const scopedToolDeclarations = selectScopedToolDeclarations(
     effectiveScope,
     `${effectiveUserInstruction} ${annotationSearchText}`
   );
 
+  const draftGate = resolvePipelineAllowedDraftAction({
+    question: effectiveUserInstruction,
+    requestedActionType: input.requestedActionType,
+    slashActionType: parsedSlash.actionType,
+  });
+
   const dynamicUserTurn = [
     dynamicTail,
+    ...(verifiedDelta ? ['', verifiedDelta.promptBlock] : []),
     ...(channelScopeDirective ? ['', channelScopeDirective] : []),
     ...(mediaIndexPromptBlock ? ['', mediaIndexPromptBlock] : []),
     '',
+    PIPELINE_B2B_CONCISE_INSTINCT,
+    '',
     '=== โหมดการทำงานในรอบนี้ ===',
     scopedDirective,
+    ...(!draftGate.allowDraft
+      ? [
+          'คำถามรอบนี้เป็นการวิเคราะห์/ขอคำแนะนำ (Advisory Only): ห้ามสร้าง draftAction (ต้องตั้ง draftAction = null) แต่ให้ใส่ suggestedNextCommand ("reply" | "activity" | "todo" | "due") ที่เหมาะที่สุด 1 ค่าแทน',
+        ]
+      : []),
     ...(recentHistoryText ? ['', '=== บทสนทนาก่อนหน้าในห้องนี้ ===', recentHistoryText] : []),
     '',
     ...(annotationsPromptBlock
@@ -318,7 +371,7 @@ export async function askDealAiAdvisorForActor(
           '"""',
         ]),
     '',
-    'ตรวจสอบก่อนตอบ: ตอบให้ตรงกับขอบเขตช่องทางที่ใช้งานอยู่ หากข้อมูลที่เกี่ยวข้องถูกตัดทอน ([TRUNCATED ...]) หรือต้องตรวจข้อมูลเพิ่มในช่องทางนี้ให้เรียกเครื่องมืออ่านข้อมูลจริงก่อน แล้วปิดท้ายด้วยการเรียก submit_advisor_response (พร้อมใส่ followUpSuggestions 2-3 ข้อเมื่อเป็นคำถามวิเคราะห์/อธิบาย)',
+    'ตรวจสอบก่อนตอบ: ตอบให้ตรงกับขอบเขตช่องทางที่ใช้งานอยู่ หากข้อมูลที่เกี่ยวข้องถูกตัดทอน ([TRUNCATED ...]) หรือต้องตรวจข้อมูลเพิ่มให้เรียกเครื่องมืออ่านข้อมูลจริงก่อน แล้วปิดท้ายด้วยการเรียก submit_advisor_response (พร้อมใส่ followUpSuggestions 2-3 ข้อเมื่อเป็นคำถามวิเคราะห์/อธิบาย)',
   ].join('\n');
 
   const toolScope = {
@@ -345,7 +398,7 @@ export async function askDealAiAdvisorForActor(
 
   const parsed = loopRes.data;
   let draftAction: AiAdvisorDraftAction | null = null;
-  if (parsed.draftAction && parsed.draftAction.draftText?.trim()) {
+  if (draftGate.allowDraft && parsed.draftAction && parsed.draftAction.draftText?.trim()) {
     const type = parsed.draftAction.actionType;
     const isValidDueDate =
       type !== 'SET_DUE_DATE' ||
@@ -356,29 +409,17 @@ export async function askDealAiAdvisorForActor(
       );
 
     if (isValidDueDate) {
-      const requestedChannel = parsed.draftAction.channel ?? null;
       const inferredChannel =
         type === 'SEND_EXTERNAL_REPLY'
-          ? requestedChannel === 'EMAIL' ||
-            requestedChannel === 'WHATSAPP_COEX' ||
-            requestedChannel === 'LINE_GROUP'
-            ? requestedChannel
-            : effectiveScope === 'gmail'
-              ? 'EMAIL'
-              : effectiveScope === 'whatsapp'
-                ? 'WHATSAPP_COEX'
-                : effectiveScope === 'line'
-                  ? 'LINE_GROUP'
-                  : activeInteractiveChannel === 'LINE_GROUP' ||
-                      activeInteractiveChannel === 'WHATSAPP_COEX'
-                    ? activeInteractiveChannel
-                    : null
+          ? resolveVerifiedReplyChannel({
+              requestedChannel: parsed.draftAction.channel ?? null,
+              userQuestion: effectiveUserInstruction,
+              effectiveScope,
+              boundChannels: ctx.boundChannels,
+              deltaChannels: verifiedDelta?.includedChannels,
+              hasEmailRecipient: Boolean(fallbackEmail),
+            })
           : null;
-      const fallbackEmail =
-        ctx.deal.company?.emails?.[0] ||
-        ctx.deal.company?.email ||
-        ctx.deal.company?.contacts?.find((c) => c.email)?.email ||
-        null;
 
       const normalizedDraftText =
         inferredChannel === 'EMAIL'
@@ -471,7 +512,9 @@ export async function askDealAiAdvisorForActor(
   const memUpdates = parsed.memoryUpdates;
   const hasDealMemUpdate = Boolean(
     memUpdates &&
-      ((Array.isArray(memUpdates.resolvedQuestions) && memUpdates.resolvedQuestions.length > 0) ||
+      (Boolean(memUpdates.dealGoal?.trim()) ||
+        Boolean(memUpdates.currentSpecs?.trim()) ||
+        (Array.isArray(memUpdates.resolvedQuestions) && memUpdates.resolvedQuestions.length > 0) ||
         (Array.isArray(memUpdates.newDealFacts) && memUpdates.newDealFacts.length > 0))
   );
   const accountPatch = memUpdates?.accountProfilePatch ?? null;
@@ -480,10 +523,15 @@ export async function askDealAiAdvisorForActor(
     const dealIdForMem = ctx.deal.id;
     const companyIdForMem = ctx.deal.companyId;
     const currentWorkingMem = ctx.dealWorkingMemory;
+    const memSourceDate = `AI Mode · ${ctx.timing.todayThaiDisplay.split(' (')[0]}`;
     runOverviewBackgroundJob(async () => {
       try {
         if (hasDealMemUpdate && memUpdates) {
           const nextWorkingMem = mergeDealWorkingMemory(currentWorkingMem, {
+            dealGoal: memUpdates.dealGoal,
+            currentSpecs: memUpdates.currentSpecs,
+            goalSource: memSourceDate,
+            allowGoalOverwrite: true,
             resolvedQuestions: memUpdates.resolvedQuestions,
             newDealFacts: memUpdates.newDealFacts,
           });

@@ -24,6 +24,10 @@ import {
   type TrackingCountrySummaryDto,
   type TrackingCountryTargetDto,
 } from "./core/tracking-types";
+import {
+  computeOutreachSequenceState,
+  isRoleInboxOnlyForContacts,
+} from "./core/outreach-playbook";
 import { getGmailConnectionStatus } from "./gmail-client";
 
 const VALID_ACTIVITY_TYPES = new Set<string>(TRACKING_ACTIVITY_TYPES);
@@ -172,21 +176,46 @@ export async function getExportTrackingSnapshot(options?: {
         .catch(() => 0),
     ]);
 
-  // Aggregate exact human interaction count & latest human contact timestamp per card (ignores STAGE_CHANGE / SYSTEM)
+  // Aggregate human interaction count, bounce/catalog/touch signals, and contact role-inbox status in one parallel batch
   const trackedIds = trackedEntities.map((e) => e.id);
-  const humanInteractionRows =
+  const [humanInteractionRows, outreachSignalRows, contactSignalRows] =
     trackedIds.length > 0
-      ? await prisma.exportEntityActivity.groupBy({
-          by: ["entityId"],
-          where: {
-            entityId: { in: trackedIds },
-            isDeleted: false,
-            activityType: { notIn: ["STAGE_CHANGE", "SYSTEM"] },
-          },
-          _count: { _all: true },
-          _max: { createdAt: true },
-        })
-      : [];
+      ? await Promise.all([
+          prisma.exportEntityActivity.groupBy({
+            by: ["entityId"],
+            where: {
+              entityId: { in: trackedIds },
+              isDeleted: false,
+              activityType: { notIn: ["STAGE_CHANGE", "SYSTEM", "CATALOG_LINK"] },
+            },
+            _count: { _all: true },
+            _max: { createdAt: true },
+          }),
+          prisma.exportEntityActivity.groupBy({
+            by: ["entityId", "activityType"],
+            where: {
+              entityId: { in: trackedIds },
+              isDeleted: false,
+              activityType: { in: ["EMAIL_SENT", "EMAIL_BOUNCED", "CATALOG_VIEWED"] },
+            },
+            _count: { _all: true },
+            _max: { createdAt: true },
+          }),
+          prisma.exportEntityContact.findMany({
+            where: {
+              entityId: { in: trackedIds },
+              employmentStatus: { not: "DEPARTED" },
+            },
+            select: {
+              entityId: true,
+              contactType: true,
+              email: true,
+              emailStatus: true,
+            },
+          }),
+        ])
+      : [[], [], []];
+
   const humanStatMap = new Map(
     humanInteractionRows.map((row) => [
       row.entityId,
@@ -197,8 +226,41 @@ export async function getExportTrackingSnapshot(options?: {
     ])
   );
 
+  const outreachStatMap = new Map<
+    string,
+    { sentCount: number; bounceCount: number; lastBounceAt: number; catalogViews: number }
+  >();
+  for (const row of outreachSignalRows) {
+    const cur = outreachStatMap.get(row.entityId) ?? {
+      sentCount: 0,
+      bounceCount: 0,
+      lastBounceAt: 0,
+      catalogViews: 0,
+    };
+    if (row.activityType === "EMAIL_SENT") cur.sentCount = row._count._all;
+    else if (row.activityType === "EMAIL_BOUNCED") {
+      cur.bounceCount = row._count._all;
+      cur.lastBounceAt = row._max.createdAt ? row._max.createdAt.getTime() : 0;
+    } else if (row.activityType === "CATALOG_VIEWED") {
+      cur.catalogViews = row._count._all;
+    }
+    outreachStatMap.set(row.entityId, cur);
+  }
+
+  const contactsByEntity = new Map<
+    string,
+    Array<{ contactType: string; email: string | null; emailStatus: string }>
+  >();
+  for (const c of contactSignalRows) {
+    const arr = contactsByEntity.get(c.entityId) ?? [];
+    arr.push(c);
+    contactsByEntity.set(c.entityId, arr);
+  }
+
   const cards: TrackingCardDto[] = trackedEntities.map((e) => {
     const humanStat = humanStatMap.get(e.id);
+    const outreachStat = outreachStatMap.get(e.id);
+    const entityContacts = contactsByEntity.get(e.id) ?? [];
     const contactDates = [
       e.lastEmailSentAt,
       e.lastReplyAt,
@@ -208,6 +270,25 @@ export async function getExportTrackingSnapshot(options?: {
       contactDates.length > 0
         ? new Date(Math.max(...contactDates.map((d) => d.getTime()))).toISOString()
         : null;
+
+    const seq = computeOutreachSequenceState({
+      lastEmailSentAt: e.lastEmailSentAt,
+      lastReplyAt: e.lastReplyAt,
+      nextFollowUpAt: e.nextFollowUpAt,
+      trackingStage: e.trackingStage,
+    });
+    const lastSentMs = e.lastEmailSentAt ? e.lastEmailSentAt.getTime() : 0;
+    const lastReplyMs = e.lastReplyAt ? e.lastReplyAt.getTime() : 0;
+    const hasActiveBounce = Boolean(
+      outreachStat &&
+        outreachStat.bounceCount > 0 &&
+        outreachStat.lastBounceAt >= lastReplyMs &&
+        outreachStat.lastBounceAt >= lastSentMs - 60_000
+    );
+    const outboundTouchCount =
+      seq.isAwaitingReply && outreachStat && outreachStat.sentCount > 0
+        ? Math.min(5, outreachStat.sentCount)
+        : seq.outboundTouchCount;
 
     return {
     id: e.id,
@@ -241,6 +322,14 @@ export async function getExportTrackingSnapshot(options?: {
     activityCount: e._count.trackingActivities,
     interactionCount: humanStat?.count ?? 0,
     lastContactedAt: latestContact,
+    outboundTouchCount,
+    hasBouncedEmail: hasActiveBounce,
+    catalogViewCount: outreachStat?.catalogViews ?? 0,
+    isFollowUpDue: seq.isFollowUpDue,
+    isRoleInboxOnly: isRoleInboxOnlyForContacts({
+      generalEmail: e.generalEmail,
+      contacts: entityContacts,
+    }),
     recentActivities: e.trackingActivities.map(
       (a): TrackingActivityDto => ({
         id: a.id,

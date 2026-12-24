@@ -27,7 +27,7 @@ export default withAuth(
     callbacks: {
       authorized: ({ req, token }) => {
         const path = req.nextUrl.pathname;
-        if (path === "/" || path.startsWith("/auth")) {
+        if (path === "/" || path.startsWith("/auth") || path.startsWith("/c/")) {
           return true;
         }
         return !!token;

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePlanAdmin } from "@/lib/plan/auth";
 import { sendTrackedPitchEmail } from "@/lib/plan/gmail-client";
+import { resolvePublicTrackingOrigin } from "@/lib/plan/outreach-tracking-server";
 import type { GmailOutgoingAttachment } from "@/lib/gmail/gmail-mime-core";
 import { normalizeGmailSenderMode } from "@/lib/gmail/user-gmail-core";
 
@@ -26,6 +27,8 @@ export async function POST(request: NextRequest) {
       inReplyTo?: string | null;
       references?: string | null;
       quotedText?: string | null;
+      enableOpenTracking?: boolean;
+      isColdOutreach?: boolean;
     };
 
     const entityId = typeof body.entityId === "string" ? body.entityId.trim() : "";
@@ -61,6 +64,9 @@ export async function POST(request: NextRequest) {
       inReplyTo: typeof body.inReplyTo === "string" ? body.inReplyTo : null,
       references: typeof body.references === "string" ? body.references : null,
       quotedText: typeof body.quotedText === "string" ? body.quotedText : null,
+      enableOpenTracking: Boolean(body.enableOpenTracking),
+      isColdOutreach: Boolean(body.isColdOutreach),
+      trackingOrigin: resolvePublicTrackingOrigin(request.nextUrl.origin),
     });
 
     return NextResponse.json({ success: true, ...result });

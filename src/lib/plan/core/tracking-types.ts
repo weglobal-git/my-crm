@@ -236,6 +236,10 @@ export const TRACKING_ACTIVITY_TYPES = [
   "COMMENT",
   "EMAIL_SENT",
   "EMAIL_REPLY",
+  "EMAIL_BOUNCED",
+  "CATALOG_LINK",
+  "CATALOG_VIEWED",
+  "LINKEDIN_TOUCH",
   "VIDEO_CALL",
   "CALL_WHATSAPP",
   "MEETING_VISIT",
@@ -308,6 +312,21 @@ export function computeDaysSinceContact(
 /**
  * Compact badge label for elapsed days since last contact (`0d`, `1d`, `5d`, ...).
  */
+export function doesCardNeedFollowUp(card: {
+  trackingStage?: string | null;
+  hasUnreadReply?: boolean;
+  lastReplyAt?: string | null;
+  lastEmailSentAt?: string | null;
+  nextFollowUpAt?: string | null;
+  isFollowUpDue?: boolean;
+}): boolean {
+  if (card.trackingStage === "DROPPED") return false;
+  if (doesCardNeedEmailReply(card)) return false;
+  if (typeof card.isFollowUpDue === "boolean") return card.isFollowUpDue;
+  const urgency = evaluateFollowUpUrgency(card.nextFollowUpAt);
+  return urgency === "OVERDUE" || urgency === "TODAY";
+}
+
 export function formatDaysSinceContact(days: number | null): string {
   if (days === null) return "—";
   return `${days}d`;
@@ -456,6 +475,11 @@ export interface TrackingCardDto {
   activityCount: number;
   interactionCount: number;
   lastContactedAt: string | null;
+  outboundTouchCount?: number;
+  hasBouncedEmail?: boolean;
+  catalogViewCount?: number;
+  isFollowUpDue?: boolean;
+  isRoleInboxOnly?: boolean;
   recentActivities?: TrackingActivityDto[];
   tags: Array<{ id: string; name: string; color: string }>;
   // Enriched intel from ExportEntity

@@ -118,6 +118,7 @@ export interface TrackingAiAdvisorDrawerProps {
     inReplyTo?: string | null;
     references?: string | null;
     quotedText?: string | null;
+    isColdOutreach?: boolean;
   }) => Promise<void>;
   onLogActivity: (payload: {
     activityType: TrackingActivityType;
@@ -439,6 +440,7 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
           inReplyTo: turn.draftAction.emailInReplyTo ?? null,
           references: turn.draftAction.emailReferences ?? null,
           quotedText: turn.draftAction.emailQuotedText ?? null,
+          isColdOutreach: !turn.draftAction.emailThreadId,
         });
         setTurns((prev) =>
           prev.map((t) =>
@@ -779,6 +781,29 @@ export const TrackingAiAdvisorDrawer = React.memo(function TrackingAiAdvisorDraw
                     />
                   )
                 )}
+
+                {!turn.draftAction &&
+                  turn.suggestedNextAction === "SEND_EMAIL_REPLY" && (
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        disabled={isAsking}
+                        onClick={() =>
+                          void runAsk(
+                            "Draft the recommended follow-up email based on your analysis above.",
+                            {
+                              requestedActionType: "SEND_EMAIL_REPLY",
+                              displayLabel: "Draft recommended email",
+                            }
+                          )
+                        }
+                        className="h-8 px-3.5 rounded-full bg-[#C7F33C]/12 border border-[#C7F33C]/30 hover:bg-[#C7F33C]/20 text-xs font-semibold text-[#C7F33C] inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <GeminiIcon className="w-3.5 h-3.5 shrink-0" />
+                        <span>Draft Recommended Email</span>
+                      </button>
+                    </div>
+                  )}
               </div>
             )}
           </div>

@@ -359,6 +359,7 @@ export async function resolveDealUnknownProductForActor(
         scopedOverviewVersions: cached.scopedOverviewVersions,
         scopedFingerprints: cached.scopedFingerprints,
         dismissedUnknownPhrases: nextDismissed,
+        activitySyncState: cached.activitySyncState,
       } as unknown as Prisma.InputJsonValue,
     },
     create: {
@@ -369,6 +370,7 @@ export async function resolveDealUnknownProductForActor(
         scopedOverviewVersions: cached.scopedOverviewVersions,
         scopedFingerprints: cached.scopedFingerprints,
         dismissedUnknownPhrases: nextDismissed,
+        activitySyncState: cached.activitySyncState,
       } as unknown as Prisma.InputJsonValue,
     },
   });

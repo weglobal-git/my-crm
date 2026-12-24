@@ -43,10 +43,17 @@ export interface AccountLivingProfilePatch {
 }
 
 /**
- * Deal-scoped Fast Working Memory stored inside existing `DealIntelligenceState.openCommitmentsJson`.
- * Tracks unanswered customer questions and confirmed deal-specific facts learned from Sales.
+ * Deal-scoped Core & Working Memory stored inside existing `DealIntelligenceState.openCommitmentsJson`.
+ * Bounded overwrite-only slots (~250 tokens max) so AI knows the card's living goal and latest specs
+ * without re-reading months of raw history or accumulating contradicting append-only numbers.
  */
 export interface DealWorkingMemory {
+  /** Dynamic living objective of this deal card (may pivot away from original card title). */
+  dealGoal?: string | null;
+  /** Single overwrite slot for latest confirmed SKU/qty/MOQ/price/payment terms. */
+  currentSpecs?: string | null;
+  /** Provenance tag showing source & date of last Core Memory update (e.g. "Activity + LINE · 21 ธ.ค. 2569"). */
+  goalSource?: string | null;
   openCustomerQuestions: string[];
   knownDealFacts: string[];
   updatedAt: string | null;
@@ -310,10 +317,20 @@ export function formatAccountLivingProfileForPrompt(
  */
 export function parseDealWorkingMemory(raw: unknown): DealWorkingMemory {
   if (!raw || typeof raw !== 'object') {
-    return { openCustomerQuestions: [], knownDealFacts: [], updatedAt: null };
+    return {
+      dealGoal: null,
+      currentSpecs: null,
+      goalSource: null,
+      openCustomerQuestions: [],
+      knownDealFacts: [],
+      updatedAt: null,
+    };
   }
   if (Array.isArray(raw)) {
     return {
+      dealGoal: null,
+      currentSpecs: null,
+      goalSource: null,
       openCustomerQuestions: dedupeBoundedStrings(raw, 5, 140),
       knownDealFacts: [],
       updatedAt: null,
@@ -321,6 +338,9 @@ export function parseDealWorkingMemory(raw: unknown): DealWorkingMemory {
   }
   const rec = raw as Record<string, unknown>;
   return {
+    dealGoal: cleanShortString(rec.dealGoal, 220),
+    currentSpecs: cleanShortString(rec.currentSpecs, 260),
+    goalSource: cleanShortString(rec.goalSource, 80),
     openCustomerQuestions: dedupeBoundedStrings(
       Array.isArray(rec.openCustomerQuestions) ? rec.openCustomerQuestions : [],
       5,
@@ -328,7 +348,7 @@ export function parseDealWorkingMemory(raw: unknown): DealWorkingMemory {
     ),
     knownDealFacts: dedupeBoundedStrings(
       Array.isArray(rec.knownDealFacts) ? rec.knownDealFacts : [],
-      8,
+      5,
       160
     ),
     updatedAt: cleanShortString(rec.updatedAt, 32),
@@ -349,22 +369,42 @@ function questionMatchesResolved(question: string, resolved: string): boolean {
 }
 
 /**
- * Updates Deal Working Memory in bounded overwrite style:
- * - Ticks off resolved questions
- * - Replaces or adds new open questions (max 5)
- * - Prepends newly confirmed deal facts from Sales (max 8)
+ * Updates Deal Core & Working Memory in bounded overwrite style:
+ * - Overwrites `dealGoal` / `currentSpecs` / `goalSource` when authorized (anti-poisoning guard)
+ * - Ticks off resolved questions & replaces/adds open questions (max 5)
+ * - Replaces or prepends durable deal constraints (max 5 — never piles up contradicting prices)
  */
 export function mergeDealWorkingMemory(
   existingRaw: unknown,
   updates: {
+    dealGoal?: string | null;
+    currentSpecs?: string | null;
+    goalSource?: string | null;
+    /** Anti-poisoning guard: false blocks overwriting dealGoal from unverified multi-deal shared chats. */
+    allowGoalOverwrite?: boolean;
     replaceOpenQuestions?: string[];
     addOpenQuestions?: string[];
     resolvedQuestions?: string[];
+    replaceKnownFacts?: string[];
     newDealFacts?: string[];
   },
   nowIso: string = new Date().toISOString()
 ): DealWorkingMemory {
   const existing = parseDealWorkingMemory(existingRaw);
+  const canOverwriteGoal = updates.allowGoalOverwrite !== false;
+
+  const incomingGoal = cleanShortString(updates.dealGoal, 220);
+  const incomingSpecs = cleanShortString(updates.currentSpecs, 260);
+  const incomingSource = cleanShortString(updates.goalSource, 80);
+
+  const nextDealGoal =
+    canOverwriteGoal && incomingGoal ? incomingGoal : existing.dealGoal ?? null;
+  const nextCurrentSpecs =
+    canOverwriteGoal && incomingSpecs ? incomingSpecs : existing.currentSpecs ?? null;
+  const nextGoalSource =
+    canOverwriteGoal && (incomingGoal || incomingSpecs) && incomingSource
+      ? incomingSource
+      : existing.goalSource ?? null;
 
   let nextQuestions =
     updates.replaceOpenQuestions !== undefined
@@ -388,16 +428,22 @@ export function mergeDealWorkingMemory(
     );
   }
 
-  const nextFacts = dedupeBoundedStrings(
-    [
-      ...(Array.isArray(updates.newDealFacts) ? updates.newDealFacts : []),
-      ...existing.knownDealFacts,
-    ],
-    8,
-    160
-  );
+  const nextFacts =
+    updates.replaceKnownFacts !== undefined
+      ? dedupeBoundedStrings(updates.replaceKnownFacts, 5, 160)
+      : dedupeBoundedStrings(
+          [
+            ...(Array.isArray(updates.newDealFacts) ? updates.newDealFacts : []),
+            ...existing.knownDealFacts,
+          ],
+          5,
+          160
+        );
 
   return {
+    dealGoal: nextDealGoal,
+    currentSpecs: nextCurrentSpecs,
+    goalSource: nextGoalSource,
     openCustomerQuestions: nextQuestions,
     knownDealFacts: nextFacts,
     updatedAt: nowIso,
@@ -405,10 +451,28 @@ export function mergeDealWorkingMemory(
 }
 
 export function formatDealWorkingMemoryForPrompt(memory: DealWorkingMemory): string | null {
-  if (memory.openCustomerQuestions.length === 0 && memory.knownDealFacts.length === 0) {
+  const hasCore = Boolean(memory.dealGoal || memory.currentSpecs);
+  if (
+    !hasCore &&
+    memory.openCustomerQuestions.length === 0 &&
+    memory.knownDealFacts.length === 0
+  ) {
     return null;
   }
   const lines: string[] = [];
+  if (memory.dealGoal) {
+    lines.push(
+      `- เป้าหมายจริงปัจจุบันของการ์ด (Living Goal${memory.goalSource ? ` · ${memory.goalSource}` : ''}): ${memory.dealGoal}`
+    );
+  }
+  if (memory.currentSpecs) {
+    lines.push(`- สเปก/เงื่อนไขล่าสุด (Current Specs): ${memory.currentSpecs}`);
+  }
+  if (hasCore) {
+    lines.push(
+      '  (หมายเหตุ: Core Memory เป็นเข็มทิศนำทางเท่านั้น — หากข้อมูลดิบใน Activity/Quotation/แชทล่าสุดใหม่กว่าหรือขัดแย้ง ให้ยึดหลักฐานดิบเป็นหลักเสมอ)'
+    );
+  }
   if (memory.openCustomerQuestions.length > 0) {
     lines.push('รายการที่ลูกค้ายังรอคำตอบ (Open Customer Questions):');
     for (const q of memory.openCustomerQuestions) {
@@ -416,7 +480,7 @@ export function formatDealWorkingMemoryForPrompt(memory: DealWorkingMemory): str
     }
   }
   if (memory.knownDealFacts.length > 0) {
-    lines.push('ข้อเท็จจริงและเงื่อนไขที่ทีมขายยืนยันไว้แล้วในการ์ดนี้:');
+    lines.push('ข้อจำกัดและเงื่อนไขระยะยาวของดีลนี้:');
     for (const f of memory.knownDealFacts) {
       lines.push(`- [✓] ${f}`);
     }

@@ -7,6 +7,7 @@ import { useDialog } from "@/providers/DialogProvider";
 import type { ExportPlanSnapshot } from "@/lib/plan/plan-snapshot";
 import type { ExportMapPin } from "../ExportLocationMap";
 import {
+  doesCardNeedFollowUp,
   fetchTrackingActivities,
   trackingActivitiesKey,
   type ActiveTrackingStage,
@@ -95,6 +96,7 @@ export function PlanProgressTrackingView({
     useState<ExportTrackingSnapshot>(initialTracking);
   const [targetYear, setTargetYear] = useState<number>(initialTracking.targetYear);
   const [onlyUnreadReplies, setOnlyUnreadReplies] = useState(false);
+  const [onlyFollowUpDue, setOnlyFollowUpDue] = useState(false);
   const [activeCardId, setActiveCardId] = useState<string | null>(null);
   const [drawerInitialTab, setDrawerInitialTab] = useState<"activity" | "gmail" | "intel" | null>(null);
   const [hasOpenedDrawer, setHasOpenedDrawer] = useState(false);
@@ -474,6 +476,16 @@ export function PlanProgressTrackingView({
     await fetchTracking();
   };
 
+  const followUpDueCount = useMemo(
+    () =>
+      tracking.cards.filter(
+        (c) =>
+          (!selectedCountryCode || c.countryCode === selectedCountryCode) &&
+          doesCardNeedFollowUp(c)
+      ).length,
+    [tracking.cards, selectedCountryCode]
+  );
+
   const activeCard: TrackingCardDto | null = useMemo(
     () => tracking.cards.find((c) => c.id === activeCardId) ?? null,
     [tracking.cards, activeCardId]
@@ -560,7 +572,16 @@ export function PlanProgressTrackingView({
         onHoverMarketsTab={onHoverMarketsTab}
         gmailConnected={tracking.gmailStatus.connected}
         onlyUnreadReplies={onlyUnreadReplies}
-        onToggleUnreadReplies={() => setOnlyUnreadReplies((v) => !v)}
+        onToggleUnreadReplies={() => {
+          setOnlyUnreadReplies((v) => !v);
+          setOnlyFollowUpDue(false);
+        }}
+        followUpDueCount={followUpDueCount}
+        onlyFollowUpDue={onlyFollowUpDue}
+        onToggleFollowUpDue={() => {
+          setOnlyFollowUpDue((v) => !v);
+          setOnlyUnreadReplies(false);
+        }}
         targetYear={targetYear}
         onChangeTargetYear={handleChangeTargetYear}
         selectedHsCode={selectedHsCode}
@@ -606,6 +627,7 @@ export function PlanProgressTrackingView({
             cards={tracking.cards}
             selectedCountryCode={selectedCountryCode}
             onlyUnreadReplies={onlyUnreadReplies}
+            onlyFollowUpDue={onlyFollowUpDue}
             onMoveCardStage={handleMoveCardStage}
             onOpenCard={handleOpenCard}
             onCardIntent={handleCardIntent}

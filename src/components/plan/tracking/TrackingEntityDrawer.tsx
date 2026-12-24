@@ -321,6 +321,8 @@ export const TrackingEntityDrawer = React.memo(function TrackingEntityDrawer({
     inReplyTo?: string | null;
     references?: string | null;
     quotedText?: string | null;
+    enableOpenTracking?: boolean;
+    isColdOutreach?: boolean;
   }) => {
     if (!entityId) return;
     const res = await fetch("/api/plan/gmail/send", {

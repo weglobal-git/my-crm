@@ -644,9 +644,43 @@
     animation: crmAiSparkleGlint 3.6s ease-in-out infinite;
   }
 
+  .crm-ai-shimmer-card {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+    background: linear-gradient(
+      125deg,
+      rgba(66, 133, 244, 0.11) 0%,
+      rgba(155, 114, 203, 0.14) 52%,
+      rgba(217, 101, 112, 0.09) 100%
+    );
+    border: 1px solid rgba(167, 139, 250, 0.42);
+    animation: crmAiBorderBreathe 3.8s ease-in-out infinite;
+  }
+
+  .crm-ai-shimmer-card::before {
+    content: "";
+    position: absolute;
+    inset: -2px auto -2px 0;
+    width: 38%;
+    pointer-events: none;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(138, 180, 248, 0.14) 36%,
+      rgba(255, 255, 255, 0.18) 50%,
+      rgba(184, 150, 248, 0.14) 64%,
+      transparent 100%
+    );
+    transform: translateX(-150%) skewX(-18deg);
+    animation: crmAiShimmerSweep 4.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .crm-ai-shimmer-btn,
     .crm-ai-shimmer-btn::before,
+    .crm-ai-shimmer-card,
+    .crm-ai-shimmer-card::before,
     .crm-ai-shimmer-star {
       animation: none !important;
     }

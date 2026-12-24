@@ -37,6 +37,12 @@ import { createDealEmailBilingualHandlers } from '@/lib/gmail/unified-gmail-bili
 import { BilingualDraftEditor } from '@/components/pipeline/BilingualDraftEditor';
 import { DealUnknownProductsMapper } from '@/components/pipeline/DealUnknownProductsMapper';
 import {
+  actionBadgeLabel,
+  approveButtonLabel,
+  buildOverviewSeedHistoryText,
+  DealAiSuggestedActionBar,
+} from '@/components/pipeline/DealAiAdvisorFreshnessStrip';
+import {
   AiModeDraftActionCard,
   AiModeFormattedText,
   AiModeSlideContainer,
@@ -130,62 +136,12 @@ export interface DealAiAdvisorDrawerProps {
   }) => void;
 }
 
-function actionBadgeLabel(draft: AiAdvisorDraftAction): string {
-  switch (draft.actionType) {
-    case 'LOG_ACTIVITY':
-      return 'Activity Update Draft';
-    case 'CREATE_TODO':
-      return 'To-Do Draft';
-    case 'SET_DUE_DATE':
-      return draft.dueDateIso ? `Due Date · ${draft.dueDateIso}` : 'Due Date Draft';
-    case 'SEND_EXTERNAL_REPLY':
-      return draft.channel === 'EMAIL'
-        ? 'Gmail Reply Draft'
-        : draft.channel === 'WHATSAPP_COEX'
-        ? 'WhatsApp Reply Draft'
-        : draft.channel === 'LINE_GROUP'
-        ? 'LINE Reply Draft (Read-only)'
-        : 'Customer Reply Draft';
-  }
-}
-
-function approveButtonLabel(draft: AiAdvisorDraftAction): string {
-  switch (draft.actionType) {
-    case 'LOG_ACTIVITY':
-      return 'Approve & Post';
-    case 'CREATE_TODO':
-      return 'Approve & Save To-Do';
-    case 'SET_DUE_DATE':
-      return 'Approve Due Date';
-    case 'SEND_EXTERNAL_REPLY':
-      return draft.channel === 'EMAIL'
-        ? 'Send via Gmail'
-        : draft.channel === 'WHATSAPP_COEX'
-        ? 'Send to WhatsApp'
-        : draft.channel === 'LINE_GROUP'
-        ? 'Copy for LINE'
-        : 'Confirm Reply';
-  }
-}
-
-function buildOverviewSeedHistoryText(overview: DealAiOverviewDTO): string {
-  const lead = [
-    overview.leadBeforeHighlight,
-    overview.highlightedPhrase,
-    overview.leadAfterHighlight,
-  ]
-    .filter(Boolean)
-    .join(' ');
-  const bullets = overview.bullets.map((b) => `- ${b.label}: ${b.text}`).join('\n');
-  return [lead, bullets, overview.closingNote || ''].filter(Boolean).join('\n');
-}
-
 export function DealAiAdvisorDrawer({
   isOpen,
   onClose,
   dealId,
   dealTopic,
-  scope = 'activity',
+  scope = 'all',
   companyId,
   companyName,
   overview,
@@ -202,13 +158,8 @@ export function DealAiAdvisorDrawer({
 }: DealAiAdvisorDrawerProps) {
   const [question, setQuestion] = useState('');
   const [askingScope, setAskingScope] = useState<AiOverviewScope | null>(null);
-  const isAsking = askingScope === scope;
   const [pendingAnnotations, setPendingAnnotations] = useState<AiHighlightAnnotation[]>([]);
   const highlightLayerRef = useRef<AiHighlightLayerHandle | null>(null);
-
-  const setTurns = (updater: React.SetStateAction<AiAdvisorTurn[]>) => {
-    setTurnsForScope(scope, updater);
-  };
 
   const scopeResetKey = `${dealId}:${scope}`;
   const [prevScopeResetKey, setPrevScopeResetKey] = useState(scopeResetKey);
@@ -216,6 +167,13 @@ export function DealAiAdvisorDrawer({
     setPrevScopeResetKey(scopeResetKey);
     setPendingAnnotations([]);
   }
+
+  const activeChatScope: AiOverviewScope = scope;
+  const isAsking = askingScope === activeChatScope;
+
+  const setTurns = (updater: React.SetStateAction<AiAdvisorTurn[]>) => {
+    setTurnsForScope(activeChatScope, updater);
+  };
 
   const { mutate: globalMutate } = useSWRConfig();
   const [activeEmailCtx, setActiveEmailCtx] = useState<AiAdvisorEmailContext | null>(null);
@@ -228,7 +186,8 @@ export function DealAiAdvisorDrawer({
     displayLabel?: string,
     snapshotTurns: AiAdvisorTurn[] = turns,
     emailContext?: AiAdvisorEmailContext | null,
-    annotations?: AiHighlightAnnotation[]
+    annotations?: AiHighlightAnnotation[],
+    scopeOverride?: AiOverviewScope
   ) => {
     const trimmed = rawPrompt.trim();
     const attachedAnnotations = annotations && annotations.length > 0 ? annotations : undefined;
@@ -246,7 +205,7 @@ export function DealAiAdvisorDrawer({
     const baseSeq = snapshotTurns.length + 1;
     const userTurnId = `u_${baseSeq}_${userText.length}`;
 
-    const requestScope = scope;
+    const requestScope: AiOverviewScope = scopeOverride ?? activeChatScope;
     const overviewSeed =
       snapshotTurns.length === 0 && overview && (!overview.scope || overview.scope === requestScope)
         ? [{ role: 'assistant' as const, text: buildOverviewSeedHistoryText(overview) }]
@@ -574,7 +533,9 @@ export function DealAiAdvisorDrawer({
         ? 'WhatsApp'
         : scope === 'line'
           ? 'LINE'
-          : 'Activity';
+          : scope === 'activity'
+            ? 'Activity'
+            : 'All Channels';
   const scopedOverview =
     overview && (!overview.scope || overview.scope === scope) ? overview : null;
 
@@ -589,7 +550,7 @@ export function DealAiAdvisorDrawer({
       splitLayout
       title={dealTopic}
       scopeBadge={channelLabel}
-      backAriaLabel={`Back to ${channelLabel}`}
+      backAriaLabel="Close AI Mode"
       canReset={turns.length > 0}
       onReset={() => {
         setTurns([]);
@@ -603,13 +564,13 @@ export function DealAiAdvisorDrawer({
         scopedOverview ? (
           <AiOverviewShell
             variant="bubble"
-            scopeBadge={scope === 'activity' ? null : channelLabel}
+            scopeBadge={null}
             content={scopedOverview}
             isLoading={false}
             onRefresh={onRefreshOverview ? () => void onRefreshOverview() : undefined}
             resetKey={`${dealId}:${scope}:docked`}
           />
-        ) : undefined
+        ) : null
       }
       wrapStream={(stream) => (
         <AiHighlightAnnotationLayer
@@ -629,10 +590,10 @@ export function DealAiAdvisorDrawer({
           <GeminiIcon className="w-6 h-6 text-[#8AB4F8]" />
           <div className="space-y-1 max-w-sm">
             <h3 className="text-[14.5px] font-medium text-[#E8EAED]">
-              Ask anything about {channelLabel}
+              Ask anything about this deal
             </h3>
             <p className="text-[12.5px] text-[#9AA0A6] leading-relaxed">
-              Isolated to this {channelLabel} channel — highlight text above to pin questions or ask AI to summarize or draft replies.
+              Unified across Activity, LINE, WhatsApp &amp; Gmail — mention a specific channel to narrow focus, or highlight text to ask.
             </p>
           </div>
         </div>
@@ -712,6 +673,18 @@ export function DealAiAdvisorDrawer({
                       </ol>
                     </div>
                   )}
+
+                  {isLatestAssistant &&
+                    !isAsking &&
+                    !turn.draftAction && (
+                      <DealAiSuggestedActionBar
+                        suggestedNextCommand={turn.suggestedNextCommand}
+                        isAsking={isAsking}
+                        onTriggerAction={(actionType, promptText, label) =>
+                          void runAsk(promptText, actionType, label)
+                        }
+                      />
+                    )}
 
                   {isLatestAssistant &&
                     !isAsking &&

@@ -27,23 +27,23 @@ describe("pitch-blocks (20/40/20/20 Commercial Email Patterns)", () => {
     assert.equal(isGeneralInboxEmail("margaret.lee@lifestrong.com.ph"), false);
   });
 
-  it("auto-selects OBM-only blocks by default (OEM OFF) and adds sourcing routing CTA for general inbox", () => {
+  it("auto-selects lean 1-CTA OBM-only blocks by default (OEM OFF) with routing CTA for general inbox and evaluation CTA for direct buyer", () => {
     const generalIds = getDefaultActiveBlockIds(DEFAULT_PITCH_BLOCKS, false);
     assert.ok(generalIds.includes("sb_obm_distribution"));
     assert.equal(generalIds.includes("sb_oem_option"), false, "OEM block must stay OFF by default");
     assert.ok(generalIds.includes("cta_routing"));
-    assert.ok(generalIds.includes("cta_evaluation"));
-    assert.ok(generalIds.includes("cta_whatsapp_viber"));
+    assert.equal(generalIds.includes("cta_evaluation"), false, "Avoid stacking multiple CTAs on role inbox");
+    assert.equal(generalIds.includes("cta_whatsapp_viber"), false, "WhatsApp CTA stays optional");
 
     const directIds = getDefaultActiveBlockIds(DEFAULT_PITCH_BLOCKS, true);
     assert.ok(directIds.includes("sb_obm_distribution"));
     assert.equal(directIds.includes("sb_oem_option"), false);
     assert.ok(directIds.includes("cta_evaluation"));
-    assert.ok(directIds.includes("cta_whatsapp_viber"));
+    assert.equal(directIds.includes("cta_whatsapp_viber"), false);
     assert.equal(directIds.includes("cta_routing"), false);
   });
 
-  it("assembles pure OBM factory-direct email (no OEM confusion) with curated categories, ATIGA, routing, and Boy signature", () => {
+  it("assembles pure OBM factory-direct email (no OEM confusion) with curated categories, ATIGA, single CTA, and Boy signature", () => {
     const activeIds = getDefaultActiveBlockIds(DEFAULT_PITCH_BLOCKS, false);
     const email = assembleEmailFromBlocks({
       greeting: "Hi Margaret and the Lifestrong Marketing Inc. team,",
@@ -70,9 +70,7 @@ describe("pitch-blocks (20/40/20/20 Commercial Email Patterns)", () => {
     assert.ok(email.includes("body scrubs, massage oils, shower creams"));
     assert.ok(email.includes("factory-direct pricing"));
     assert.ok(email.includes("Form D under ASEAN ATIGA"));
-    assert.ok(email.includes("MOQ details"));
     assert.ok(email.includes("new brand sourcing or business development"));
-    assert.ok(email.includes("WhatsApp"));
     assert.ok(email.includes("Jakkaphan (Boy) Jindarug"));
     assert.equal(/\b(OEM|Private Label)\b/i.test(email), false, "Default OBM email must not confuse buyer with OEM");
     assert.equal(email.includes("{{"), false);

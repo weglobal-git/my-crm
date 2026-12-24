@@ -13,6 +13,9 @@ import {
 } from './snapshot-codec';
 
 export const EMPTY_SCOPED_MEMORY = {
+  dealGoal: null as string | null,
+  currentSpecs: null as string | null,
+  goalSource: null as string | null,
   openCustomerQuestions: [] as string[],
   knownDealFacts: [] as string[],
   updatedAt: null,
@@ -122,8 +125,10 @@ export function buildOverviewPromptInputs(args: {
   scopedCtx: DealIntelligenceContext;
   productBrainPromptBlock: string;
   playbookText: string;
+  verifiedDeltaBlock?: string | null;
 }): { systemInstruction: string; prompt: string } {
-  const { scope, dealTopic, scopedCtx, productBrainPromptBlock, playbookText } = args;
+  const { scope, dealTopic, scopedCtx, productBrainPromptBlock, playbookText, verifiedDeltaBlock } =
+    args;
 
   const compactScopedCtx: DealIntelligenceContext = {
     ...scopedCtx,
@@ -139,7 +144,9 @@ export function buildOverviewPromptInputs(args: {
 
   const scopeDirective =
     scope === 'all'
-      ? `โหมด "ภาพรวมทั้งการ์ด (All Channels)": เชื่อมข้อมูลจริงจากทุกช่องทาง (Activity Logs, ใบเสนอราคา, Gmail, WhatsApp, LINE, Due Date และ To-Do) ของการ์ด "${dealTopic}" เข้าด้วยกันเป็นภาพเดียว แยกโปรเจกต์อื่นออกตาม siblingOpenDeals และระบุให้ชัดว่า Action สำคัญที่สุดที่ต้องทำต่อคืออะไร`
+      ? `โหมด "ภาพรวมทั้งการ์ด (Unified Deal Brain)": เชื่อมข้อมูลจริงจาก Activity Logs, ใบเสนอราคา, Due Date และเฉพาะข้อความใหม่ล่าสุดที่ยืนยันแล้วจาก LINE/WhatsApp/Gmail (Verified Delta) ของการ์ด "${dealTopic}" เข้าด้วยกันเป็นภาพเดียว
+- แยกโปรเจกต์อื่นออกอย่างเคร่งครัดตาม siblingOpenDeals (ห้ามเอาเรื่องของดีลอื่นมาปน)
+- อัปเดต \`dealGoal\` ให้สะท้อนเป้าหมายจริง ณ ปัจจุบัน (หากบริบทพัฒนาจากชื่อการ์ดเดิม เช่น จากสอบถาม packaging เป็นผลิต OEM หรือสั่ง FG ให้ระบุร่องรอยสั้นๆ "เดิม: ... → ปัจจุบัน: ...") และอัปเดต \`currentSpecs\` ด้วยตัวเลข/สเปกล่าสุดแบบเขียนทับของเก่า`
       : scope === 'activity'
       ? 'โฟกัสเฉพาะแท็บ "Activity" ของการ์ดนี้: สรุปความคืบหน้าจาก Activity Logs, ใบเสนอราคา, Due Date และสถานะดีลเท่านั้น'
       : scope === 'gmail'
@@ -159,7 +166,7 @@ export function buildOverviewPromptInputs(args: {
 5. ใส่ bullets ไม่เกิน 3-4 ข้อ ข้อละ 1-2 ประโยค พร้อมแท็กแหล่งที่มา (LINE, WHATSAPP, EMAIL, ACTIVITY, QUOTATION, CATALOG)`;
 
   const prompt = `${formattedContext}
-
+${verifiedDeltaBlock ? `\n${verifiedDeltaBlock}\n` : ''}
 === แค็ตตาล็อกสินค้าจริงและพจนานุกรม AI Quick Quote (Shared Product Brain) ===
 ${productBrainPromptBlock}
 

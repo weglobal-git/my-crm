@@ -14,6 +14,7 @@ export interface EditDealMainBarProps {
   companyDisplayName?: string | null;
   onAccountClick?: () => void;
   hasActions?: boolean;
+  aiOverviewSlot?: React.ReactNode;
   showProductionFlowButton?: boolean;
   isProductionFlowActive?: boolean;
   onProductionFlowClick?: () => void;
@@ -33,6 +34,7 @@ export function EditDealMainBar({
   companyDisplayName,
   onAccountClick,
   hasActions = true,
+  aiOverviewSlot,
   showProductionFlowButton = false,
   isProductionFlowActive = false,
   onProductionFlowClick,
@@ -157,8 +159,9 @@ export function EditDealMainBar({
         )}
       </div>
 
-      {/* Right: Team Members + Production Flow + Hamburger Menu & Close Button */}
+      {/* Right: Unified AI Overview + Team Members + Production Flow + Menu & Close */}
       <div className="flex items-center gap-1.5 shrink-0 relative">
+        {aiOverviewSlot}
         {onOpenMembers && typeof memberCount === "number" && (
           <button
             type="button"

@@ -14,6 +14,7 @@ import {
 import { Plus } from "lucide-react";
 import {
   doesCardNeedEmailReply,
+  doesCardNeedFollowUp,
   TRACKING_STAGE_IDS,
   TRACKING_STAGES,
   type ActiveTrackingStage,
@@ -26,6 +27,7 @@ interface TrackingKanbanBoardProps {
   cards: TrackingCardDto[];
   selectedCountryCode: string | null;
   onlyUnreadReplies: boolean;
+  onlyFollowUpDue?: boolean;
   onMoveCardStage: (cardId: string, nextStage: ActiveTrackingStage) => Promise<void>;
   onOpenCard: (card: TrackingCardDto) => void;
   onCardIntent?: (cardId: string) => void;
@@ -36,6 +38,7 @@ export const TrackingKanbanBoard = React.memo(function TrackingKanbanBoard({
   cards,
   selectedCountryCode,
   onlyUnreadReplies,
+  onlyFollowUpDue = false,
   onMoveCardStage,
   onOpenCard,
   onCardIntent,
@@ -52,9 +55,10 @@ export const TrackingKanbanBoard = React.memo(function TrackingKanbanBoard({
       if (c.trackingStage === "DROPPED") return false;
       if (selectedCountryCode && c.countryCode !== selectedCountryCode) return false;
       if (onlyUnreadReplies && !doesCardNeedEmailReply(c)) return false;
+      if (onlyFollowUpDue && !doesCardNeedFollowUp(c)) return false;
       return true;
     });
-  }, [cards, selectedCountryCode, onlyUnreadReplies]);
+  }, [cards, selectedCountryCode, onlyUnreadReplies, onlyFollowUpDue]);
 
   const cardsByStage = useMemo(() => {
     const map: Record<ActiveTrackingStage, TrackingCardDto[]> = {

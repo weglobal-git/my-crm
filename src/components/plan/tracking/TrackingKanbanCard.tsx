@@ -3,7 +3,7 @@
 import React from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Clock, MessageSquare } from "lucide-react";
+import { AlertTriangle, Clock, Eye, MessageSquare } from "lucide-react";
 import {
   computeDaysSinceContact,
   doesCardNeedEmailReply,
@@ -78,7 +78,7 @@ export const TrackingKanbanCard = React.memo(function TrackingKanbanCard({
 
   const statusBarClass = needsEmailReply
     ? "bg-[#C7F33C]"
-    : urgency === "OVERDUE" || isStaleFollowUp
+    : card.hasBouncedEmail || urgency === "OVERDUE" || isStaleFollowUp
       ? "bg-rose-500"
       : urgency === "TODAY" || isWarmFollowUp
         ? "bg-[#FACC15]"
@@ -88,7 +88,7 @@ export const TrackingKanbanCard = React.memo(function TrackingKanbanCard({
     ? "bg-[#3A3B3C] rounded-lg"
     : needsEmailReply
       ? "bg-[#C7F33C]/[0.06] hover:bg-[#C7F33C]/[0.12]"
-      : urgency === "OVERDUE" || isStaleFollowUp
+      : card.hasBouncedEmail || urgency === "OVERDUE" || isStaleFollowUp
         ? "bg-rose-500/[0.05] hover:bg-rose-500/[0.10]"
         : "bg-transparent hover:bg-[#3A3B3C]/45";
 
@@ -164,6 +164,26 @@ export const TrackingKanbanCard = React.memo(function TrackingKanbanCard({
           </div>
 
           <div className="flex items-center gap-2 shrink-0 text-[11px] tabular-nums">
+            {card.hasBouncedEmail && (
+              <span
+                className="inline-flex items-center gap-0.5 px-1.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-300 text-[9.5px] font-semibold leading-4 shrink-0"
+                title="Last email bounced — open card to update recipient"
+              >
+                <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                <span>Bounce</span>
+              </span>
+            )}
+
+            {(card.catalogViewCount ?? 0) > 0 && (
+              <span
+                className="inline-flex items-center gap-0.5 text-[#C7F33C] font-semibold shrink-0"
+                title={`Prospect viewed 1-Page Carebeau Catalog (${card.catalogViewCount}x)`}
+              >
+                <Eye className="w-3 h-3 shrink-0" />
+                <span>{card.catalogViewCount}</span>
+              </span>
+            )}
+
             {needsEmailReply && (
               <span
                 className="inline-flex items-center justify-center shrink-0"

@@ -47,6 +47,9 @@ interface TrackingWorldMapProps {
   gmailConnected: boolean;
   onlyUnreadReplies: boolean;
   onToggleUnreadReplies: () => void;
+  followUpDueCount?: number;
+  onlyFollowUpDue?: boolean;
+  onToggleFollowUpDue?: () => void;
   targetYear: number;
   onChangeTargetYear: (year: number) => void;
   selectedHsCode: string;
@@ -101,6 +104,9 @@ export const TrackingWorldMap = React.memo(function TrackingWorldMap({
   gmailConnected,
   onlyUnreadReplies,
   onToggleUnreadReplies,
+  followUpDueCount = 0,
+  onlyFollowUpDue = false,
+  onToggleFollowUpDue,
   targetYear,
   onChangeTargetYear,
   selectedHsCode,
@@ -304,6 +310,9 @@ export const TrackingWorldMap = React.memo(function TrackingWorldMap({
         gmailConnected={gmailConnected}
         onlyUnreadReplies={onlyUnreadReplies}
         onToggleUnreadReplies={onToggleUnreadReplies}
+        followUpDueCount={followUpDueCount}
+        onlyFollowUpDue={onlyFollowUpDue}
+        onToggleFollowUpDue={onToggleFollowUpDue}
         mapViewMode={mapViewMode}
         onChangeMapViewMode={setMapViewMode}
         mappedPinCount={locationPins.length}

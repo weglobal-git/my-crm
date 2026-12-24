@@ -485,6 +485,7 @@ export function dealAiOverviewKey(
 }
 
 const VALID_OVERVIEW_SCOPES = new Set<AiOverviewScope>([
+  'all',
   'activity',
   'gmail',
   'whatsapp',

@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Clock,
   ExternalLink,
   Globe,
   Inbox,
@@ -41,6 +42,9 @@ interface TrackingMapToolbarProps {
   gmailConnected: boolean;
   onlyUnreadReplies: boolean;
   onToggleUnreadReplies: () => void;
+  followUpDueCount?: number;
+  onlyFollowUpDue?: boolean;
+  onToggleFollowUpDue?: () => void;
   mapViewMode: MapViewMode;
   onChangeMapViewMode: (mode: MapViewMode) => void;
   mappedPinCount: number;
@@ -82,6 +86,9 @@ export const TrackingMapToolbar = React.memo(function TrackingMapToolbar({
   gmailConnected,
   onlyUnreadReplies,
   onToggleUnreadReplies,
+  followUpDueCount = 0,
+  onlyFollowUpDue = false,
+  onToggleFollowUpDue,
   mapViewMode,
   onChangeMapViewMode,
   mappedPinCount,
@@ -435,6 +442,25 @@ export const TrackingMapToolbar = React.memo(function TrackingMapToolbar({
           />
           <span>{unreadRepliesCount}</span>
         </button>
+
+        {/* Follow-Up Due Queue Filter Pill */}
+        {onToggleFollowUpDue && (
+          <button
+            type="button"
+            onClick={onToggleFollowUpDue}
+            title="Filter companies due for next follow-up touch"
+            className={`h-8 px-2.5 rounded-full border inline-flex items-center gap-1.5 text-[11.5px] font-semibold tabular-nums transition-colors cursor-pointer shrink-0 ${
+              onlyFollowUpDue
+                ? "bg-[#1C1C1D] border-amber-400 text-amber-300"
+                : followUpDueCount > 0
+                  ? "bg-[#252728] border-amber-400/50 text-amber-300 hover:bg-amber-500/10"
+                  : "bg-[#252728] border-[#3A3B3C] text-slate-400 hover:border-[#4E4F50] hover:text-slate-200"
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span>Due {followUpDueCount}</span>
+          </button>
+        )}
 
         {/* Map View Mode Switcher Pill (matching /pipeline view switcher) */}
         <div

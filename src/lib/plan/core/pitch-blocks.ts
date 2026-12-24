@@ -45,8 +45,8 @@ export const DEFAULT_PITCH_BLOCKS: readonly PitchParagraphBlock[] = [
     id: "sb_credibility",
     title: "Direct Factory Credibility",
     category: "BODY",
-    body: "I'm Jakkaphan, Overseas Sales Manager at SB Interlab in Thailand. We're the direct factory behind our brands (no trading middlemen), with over 40 years in business, more than 300 products, and exports to over 40 countries.",
-    bodyTh: "ผมจักรพันธ์ ผู้จัดการฝ่ายขายต่างประเทศของ SB Interlab ที่ประเทศไทยครับ เราเป็นโรงงานผู้ผลิตโดยตรง (ไม่ผ่านตัวกลาง) ทำมาแล้วกว่า 40 ปี มีสินค้ากว่า 300 รายการ และส่งออกไปกว่า 40 ประเทศครับ",
+    body: "I'm Jakkaphan, Overseas Sales Manager at SB Interlab in Thailand, the direct factory behind Carebeau (no trading middlemen, 40+ years, more than 300 products, exported to over 40 countries).",
+    bodyTh: "ผมจักรพันธ์ ผู้จัดการฝ่ายขายต่างประเทศของ SB Interlab โรงงานผลิตแบรนด์ Carebeau โดยตรงจากไทย (ไม่ผ่านตัวกลาง กว่า 40 ปี สินค้ากว่า 300 รายการ ส่งออกไปกว่า 40 ประเทศครับ)",
     enabledByDefault: true,
     isSystemDefault: true,
   },
@@ -54,8 +54,8 @@ export const DEFAULT_PITCH_BLOCKS: readonly PitchParagraphBlock[] = [
     id: "sb_obm_distribution",
     title: "Carebeau Brand (OBM)",
     category: "BODY",
-    body: "Right now we're looking for a strong distributor in {{country}} for our main brand, Carebeau. For your market, I'd start with {{productCategories}}.",
-    bodyTh: "ตอนนี้เรากำลังมองหาตัวแทนจำหน่ายใน {{country}} สำหรับแบรนด์หลัก Carebeau ของเราครับ สำหรับตลาดฝั่งคุณ ผมแนะนำเริ่มจากกลุ่ม {{productCategories}}",
+    body: "For {{country}}, I'd start with {{productCategories}} from our main brand Carebeau.",
+    bodyTh: "สำหรับตลาด {{country}} ผมแนะนำเริ่มจากกลุ่ม {{productCategories}} ของแบรนด์ Carebeau ครับ",
     enabledByDefault: true,
     isSystemDefault: true,
   },
@@ -63,8 +63,8 @@ export const DEFAULT_PITCH_BLOCKS: readonly PitchParagraphBlock[] = [
     id: "sb_commercial_advantage",
     title: "Factory Pricing, MOQ & ATIGA",
     category: "BODY",
-    body: "Because you buy straight from our factory, we can offer factory-direct pricing, flexible starting MOQs, and {{dutyAdvantage}}. We also prepare the documents you need for local cosmetic registration.",
-    bodyTh: "เนื่องจากซื้อตรงจากโรงงาน เราจึงให้ราคาโรงงานโดยตรง เงื่อนไข MOQ เริ่มต้นที่ยืดหยุ่น และ {{dutyAdvantage}} พร้อมเตรียมเอกสารประกอบการจดแจ้ง อย. ในประเทศปลายทางให้ครบครับ",
+    body: "Because you buy straight from our factory, we offer factory-direct pricing, flexible starting MOQs, {{dutyAdvantage}}, and full local cosmetic registration docs.",
+    bodyTh: "เนื่องจากซื้อตรงจากโรงงาน เราให้ราคาโรงงานโดยตรง MOQ เริ่มต้นยืดหยุ่น {{dutyAdvantage}} พร้อมเตรียมเอกสารจดแจ้ง อย. ปลายทางให้ครบครับ",
     enabledByDefault: true,
     isSystemDefault: true,
   },
@@ -81,8 +81,8 @@ export const DEFAULT_PITCH_BLOCKS: readonly PitchParagraphBlock[] = [
     id: "cta_evaluation",
     title: "Selection, MOQ & Samples",
     category: "CTA",
-    body: "Happy to send over a short list of Carebeau items with rough prices, MOQ details, and samples if your team wants to try them.",
-    bodyTh: "ผมยินดีส่งรายการสินค้า Carebeau ที่คัดให้เหมาะกับตลาด ราคาเบื้องต้น รายละเอียด MOQ และส่งตัวอย่างสินค้าไปให้ทีมคุณลองเทสต์ดูครับ",
+    body: "Mind if I send over a short Carebeau selection with rough MOQ details and free samples for your team to try?",
+    bodyTh: "สะดวกให้ผมส่งรายการสินค้า Carebeau ที่คัดให้เหมาะกับตลาด รายละเอียด MOQ เบื้องต้น และตัวอย่างสินค้าไปให้ทีมคุณลองเทสต์ดูไหมครับ",
     enabledByDefault: true,
     isSystemDefault: true,
   },
@@ -92,7 +92,7 @@ export const DEFAULT_PITCH_BLOCKS: readonly PitchParagraphBlock[] = [
     category: "CTA",
     body: "If someone else on your team handles new brand sourcing or business development, could you point me their way?",
     bodyTh: "หากมีท่านอื่นในทีมดูแลเรื่องการคัดเลือกแบรนด์ใหม่หรือพัฒนาธุรกิจ รบกวนช่วยส่งต่อหรือแนะนำช่องทางติดต่อให้ผมทีนะครับ",
-    enabledByDefault: true,
+    enabledByDefault: false,
     isSystemDefault: true,
   },
   {
@@ -101,7 +101,7 @@ export const DEFAULT_PITCH_BLOCKS: readonly PitchParagraphBlock[] = [
     category: "CTA",
     body: "Feel free to message me on WhatsApp too if that's easier.",
     bodyTh: "หรือถ้าสะดวกคุยทาง WhatsApp หรือ Viber ทักมาคุยกันได้ตลอดเลยครับ",
-    enabledByDefault: true,
+    enabledByDefault: false,
     isSystemDefault: true,
   },
   {
@@ -155,9 +155,9 @@ export function resolvePitchBlockTokens(
 }
 
 /**
- * Selects sensible default active block IDs for a target company:
- * - General inbox (`admin@`) or C-level without direct buyer email -> includes `cta_routing`
- * - Direct buyer email -> keeps `cta_evaluation` & `cta_whatsapp_viber` ON and turns `cta_routing` OFF (toggleable)
+ * Selects lean 1-CTA default active block IDs for a target company:
+ * - General inbox (`admin@`) without direct buyer email -> prioritizes `cta_routing` (1 CTA, zero CTA stacking)
+ * - Direct buyer email -> keeps `cta_evaluation` ON and leaves `cta_routing` & `cta_whatsapp_viber` OFF (toggleable)
  */
 export function getDefaultActiveBlockIds(
   blocks: readonly PitchParagraphBlock[],
@@ -166,6 +166,8 @@ export function getDefaultActiveBlockIds(
   return blocks
     .filter((b) => {
       if (b.id === "cta_routing") return !hasDirectBuyerEmail;
+      if (b.id === "cta_evaluation") return hasDirectBuyerEmail;
+      if (b.id === "cta_whatsapp_viber") return false;
       return b.enabledByDefault;
     })
     .map((b) => b.id);

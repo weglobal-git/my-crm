@@ -4,6 +4,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { BellRing, Clock, FileText, Loader2, Star } from "lucide-react";
 import { GeminiIcon } from "@/components/ui/GeminiIcon";
+import { KanbanAiSyncBadgeButton } from "@/components/ui/AiOverviewTriggerButton";
 import { TargetPaceBar } from "@/components/ui/TargetPaceBar";
 import { DealTypeIcon } from "./DealTypeBadge";
 import { usePermissions } from "@/providers/PermissionProvider";
@@ -253,6 +254,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
   );
   const hasWhatsappAlert = Boolean(canShowChannelAlerts && deal.channelAlerts?.whatsapp);
   const hasLineAlert = Boolean(canShowChannelAlerts && deal.channelAlerts?.line);
+  const hasActivitySyncAlert = Boolean(canShowChannelAlerts && deal.channelAlerts?.activitySync);
   void pendingCount;
 
   const latestLog = useMemo(() => {
@@ -396,6 +398,17 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              {hasActivitySyncAlert && (
+                <KanbanAiSyncBadgeButton
+                  compact
+                  channelsLabel={deal.channelAlerts?.activitySyncChannels}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenPanel?.('activity');
+                  }}
+                />
+              )}
+
               {hasGmailAlert && (
                 <button
                   type="button"
@@ -862,6 +875,16 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
           className="flex items-center gap-1 ml-auto shrink-0 min-h-[24px]" 
           onClick={(e) => e.stopPropagation()}
         >
+          {hasActivitySyncAlert && (
+            <KanbanAiSyncBadgeButton
+              channelsLabel={deal.channelAlerts?.activitySyncChannels}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenPanel?.('activity');
+              }}
+            />
+          )}
+
           {hasGmailAlert && (
             <button
               type="button"

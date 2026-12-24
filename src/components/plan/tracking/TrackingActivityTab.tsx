@@ -73,6 +73,30 @@ function getBadgeStyle(type: TrackingActivityType): {
         bubbleCls: "bg-[#3A3B3C]",
         tagCls: "bg-sky-500/20 text-sky-300",
       };
+    case "EMAIL_BOUNCED":
+      return {
+        label: "Bounced",
+        bubbleCls: "bg-[#3A2326]",
+        tagCls: "bg-rose-500/25 text-rose-300",
+      };
+    case "CATALOG_VIEWED":
+      return {
+        label: "Catalog Viewed",
+        bubbleCls: "bg-[#2A331C]",
+        tagCls: "bg-[#C7F33C] text-black",
+      };
+    case "CATALOG_LINK":
+      return {
+        label: "Catalog Link",
+        bubbleCls: "bg-[#1C1C1D]",
+        tagCls: "bg-[#3A3B3C] text-slate-300",
+      };
+    case "LINKEDIN_TOUCH":
+      return {
+        label: "LinkedIn",
+        bubbleCls: "bg-[#3A3B3C]",
+        tagCls: "bg-sky-500/20 text-sky-300",
+      };
     case "VIDEO_CALL":
       return {
         label: "Video Call",
@@ -141,7 +165,9 @@ export const TrackingActivityTab = React.memo(function TrackingActivityTab({
   const filteredActivities = useMemo(() => {
     const byTab = activities.filter((a) => {
       const isSystem =
-        a.activityType === "STAGE_CHANGE" || a.activityType === "SYSTEM";
+        a.activityType === "STAGE_CHANGE" ||
+        a.activityType === "SYSTEM" ||
+        a.activityType === "CATALOG_LINK";
       return subTab === "system" ? isSystem : !isSystem;
     });
     const q = searchQuery.trim().toLowerCase();

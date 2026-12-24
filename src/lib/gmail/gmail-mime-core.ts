@@ -339,6 +339,7 @@ export function buildRichRawMimeMessage(params: {
   attachments?: GmailOutgoingAttachment[] | null;
   inReplyTo?: string | null;
   references?: string | null;
+  trackingPixelHtml?: string | null;
 }): string {
   const cleanBody = params.body.trim();
   const cleanQuote = params.quotedText?.trim() || "";
@@ -352,10 +353,13 @@ export function buildRichRawMimeMessage(params: {
     ...(cleanQuote ? [cleanQuote] : []),
   ];
   const plainWire = plainParts.join("\n\n");
-  const htmlWire = formatEmailBodyToHtml(cleanBody, {
+  const baseHtmlWire = formatEmailBodyToHtml(cleanBody, {
     signatureHtml: appendSig ? params.signatureHtml ?? null : null,
     quotedText: cleanQuote || null,
   });
+  const htmlWire = params.trackingPixelHtml?.trim()
+    ? `${baseHtmlWire}${params.trackingPixelHtml.trim()}`
+    : baseHtmlWire;
 
   const attachments = sanitizeOutgoingAttachments(params.attachments);
   const referencesHeader = buildReferencesChain(params.references, params.inReplyTo);

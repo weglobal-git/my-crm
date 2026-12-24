@@ -3,6 +3,10 @@ import type {
   AiOverviewSourceKind,
   DealAiOverviewDTO,
 } from '../types';
+import {
+  parseActivitySyncStoredState,
+  type ActivitySyncStoredState,
+} from '../activity-sync-core';
 
 export const VALID_SOURCES = new Set<AiOverviewSourceKind>([
   'LINE',
@@ -32,7 +36,7 @@ export const ALLOWED_SOURCES_BY_SCOPE: Record<
   all: VALID_SOURCES,
 };
 
-export const SCOPED_OVERVIEW_CACHE_VERSION = 3;
+export const SCOPED_OVERVIEW_CACHE_VERSION = 4;
 
 export const AI_OVERVIEW_SCHEMA = {
   type: 'object',
@@ -115,6 +119,18 @@ export const AI_OVERVIEW_SCHEMA = {
         'รายการสั้นๆ 0-4 ข้อ ของสิ่งที่ลูกค้ากำลังรอคำตอบหรือข้อมูลสำคัญที่ยังขาดอยู่ในการ์ดนี้ — ส่ง [] หากไม่มีคำถามค้าง',
       items: { type: 'string' },
     },
+    dealGoal: {
+      type: 'string',
+      nullable: true,
+      description:
+        'เป้าหมายจริง ณ ปัจจุบันของการ์ดนี้ 1-2 บรรทัด (ไม่ยึดติดชื่อการ์ดถ้าบริบทเปลี่ยนไปแล้ว เช่น "เดิม: สอบถาม packaging → ปัจจุบัน: ผลิต OEM ครีมรักแร้ 88 รอโอนมัดจำ 50%") — หากมี siblingOpenDeals ห้ามนำเรื่องของดีลอื่นมาใส่',
+    },
+    currentSpecs: {
+      type: 'string',
+      nullable: true,
+      description:
+        'สเปก/ตัวเลข/เงื่อนไขหลักล่าสุดของการ์ดนี้ 1 บรรทัดแบบเขียนทับของเก่า (เช่น "ครีมรักแร้ 88 · 10,008 ชิ้น (139 ลัง) · กระปุกส้ม 30ml · 36.6 บ./ชิ้น · 50/50") ส่ง null หากยังไม่ระบุ',
+    },
     riskLevel: {
       type: 'string',
       enum: ['NONE', 'WARNING', 'CRITICAL'],
@@ -143,6 +159,8 @@ export interface OverviewLlmResponse {
   closingNote?: string | null;
   unknownProducts?: Array<{ rawPhrase: string; contextNote?: string | null }>;
   openCustomerQuestions?: string[];
+  dealGoal?: string | null;
+  currentSpecs?: string | null;
   riskLevel: 'NONE' | 'WARNING' | 'CRITICAL';
 }
 
@@ -152,6 +170,7 @@ export interface CachedOverviewSnapshot {
   scopedOverviewVersions: Partial<Record<AiOverviewScope, number>>;
   scopedFingerprints: Partial<Record<AiOverviewScope, string>>;
   dismissedUnknownPhrases: string[];
+  activitySyncState: ActivitySyncStoredState;
 }
 
 export function parseJsonObject(val: unknown): Record<string, unknown> {
@@ -229,6 +248,7 @@ export function parseCachedSnapshot(raw: unknown): CachedOverviewSnapshot {
     scopedOverviewVersions,
     scopedFingerprints,
     dismissedUnknownPhrases,
+    activitySyncState: parseActivitySyncStoredState(obj.activitySyncState),
   };
 }
 
