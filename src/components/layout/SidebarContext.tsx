@@ -77,7 +77,7 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
     }
   }, [pathname]);
 
-  // Handle Escape key to close open overlays
+  // Handle Escape key and global search shortcuts (Cmd+F / Ctrl+F / Cmd+K / Ctrl+K / plain F)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -85,11 +85,33 @@ export function SidebarProvider({ children }: { children: React.ReactNode }) {
         else if (isSearchModalOpen) setIsSearchModalOpen(false);
         else if (isMobileMenuOpen) setIsMobileMenuOpen(false);
         else if (isTabletSidebarOpen) setIsTabletSidebarOpen(false);
+        return;
       }
-      // Global shortcut: Press 'F' or Cmd+K / Ctrl+K when not typing in an input to open search
+
+      const lowerKey = e.key.toLowerCase();
+      const isCmdOrCtrlSearch =
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (lowerKey === "f" || lowerKey === "k" || e.code === "KeyF" || e.code === "KeyK");
+
+      if (isCmdOrCtrlSearch) {
+        e.preventDefault();
+        setIsSearchModalOpen(true);
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const isTypingTarget =
+        Boolean(target?.isContentEditable) ||
+        ["INPUT", "TEXTAREA", "SELECT"].includes(target?.tagName || "");
+
       if (
-        (e.key === "f" || e.key === "F" || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k")) &&
-        !["INPUT", "TEXTAREA", "SELECT"].includes((e.target as HTMLElement)?.tagName)
+        !isTypingTarget &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        (lowerKey === "f" || e.key === "/")
       ) {
         e.preventDefault();
         setIsSearchModalOpen(true);

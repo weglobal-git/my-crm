@@ -9,7 +9,11 @@
  * - Bounded Executive State-Change Summary prompt builder (3-5 Thai bullets, never bloats over 30 days)
  */
 
-import { isNoiseOnlyCrossChannelText, type CrossChannelSourceKind } from './cross-channel-core';
+import {
+  isNoiseOnlyCrossChannelText,
+  type CrossChannelSourceKind,
+  type CrossChannelTruncationInfo,
+} from './cross-channel-core';
 
 export type ActivitySyncSourceChannel = CrossChannelSourceKind;
 
@@ -39,6 +43,8 @@ export interface ActivitySyncDraftCache {
   hasSiblingWarning: boolean;
   /** True when messages reference an off-system WhatsApp Group or phone call. */
   hasOffSystemWarning?: boolean;
+  /** Honest Thai notice when high-volume chats exceeded the 120-message/budget window. */
+  truncationNotice?: string | null;
   siblingCount: number;
   unscannedMediaLabels: string[];
   generatedAtIso: string;
@@ -66,6 +72,31 @@ export interface ActivitySyncStatusDTO {
 export const SYNC_CUTOFF_GRACE_MS = 60_000;
 export const MAX_BOARD_SYNC_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;
 export const DRAFT_CATCHUP_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
+export const ACTIVITY_SYNC_MAX_MESSAGES_QUERY = 120;
+export const ACTIVITY_SYNC_MAX_PROMPT_TURNS = 60;
+export const ACTIVITY_SYNC_MAX_PROMPT_CHARS = 9000;
+export const ACTIVITY_SYNC_MAX_LINE_CHARS = 450;
+
+export function formatActivitySyncTruncationNotice(
+  truncatedChannels: readonly CrossChannelTruncationInfo[]
+): string | null {
+  if (!truncatedChannels || truncatedChannels.length === 0) return null;
+  const parts = truncatedChannels.map((item) => {
+    const d = new Date(item.coveredFromIso);
+    const dateLabel = Number.isNaN(d.getTime())
+      ? item.coveredFromIso.slice(0, 16)
+      : d.toLocaleString('th-TH', {
+          day: 'numeric',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+          timeZone: 'Asia/Bangkok',
+        });
+    return `${item.label} (ตั้งแต่ ${dateLabel} เป็นต้นมา · ก่อนหน้านั้นอีก ${item.omittedCount} ข้อความไม่ได้รวม)`;
+  });
+  return `ช่วงนี้มีแชทปริมาณมาก ร่างนี้สรุปเฉพาะช่วงล่าสุดใน ${parts.join(' และ ')}`;
+}
 
 const VALID_SYNC_CHANNELS = new Set<ActivitySyncSourceChannel>(['LINE', 'WHATSAPP', 'GMAIL']);
 
@@ -138,11 +169,12 @@ export function computePerChannelDraftLookbackMs(params: {
   latestSubstantiveActivityAtIso: string | null;
   dismissedUntilIso: string | null;
   syncedThroughByChannel?: SyncedThroughByChannel;
+  ignoreDismiss?: boolean;
   nowMs?: number;
 }): number {
   const nowMs = params.nowMs ?? Date.now();
   const fourteenDaysAgo = Math.max(0, nowMs - MAX_BOARD_SYNC_LOOKBACK_MS);
-  const disMs = parseSafeMs(params.dismissedUntilIso);
+  const disMs = params.ignoreDismiss ? 0 : parseSafeMs(params.dismissedUntilIso);
   const chSyncedMs = parseSafeMs(params.syncedThroughByChannel?.[params.channel]);
   const hardFloor = Math.max(fourteenDaysAgo, disMs, chSyncedMs);
 
@@ -266,6 +298,47 @@ export function evaluateBoardCardActivitySync(params: {
   return { hasSyncUpdate: true, channelsLabel: labels.join(' · ') };
 }
 
+/**
+ * Pure check for whether an open deal has a Gmail message newer than its GMAIL watermark
+ * (used by the async `board-gmail-alerts` endpoint so Gmail sync stars match the Activity drawer).
+ */
+export function evaluateBoardCardGmailSync(params: {
+  latestGmailMs: number;
+  latestActivityAtIso: string | null;
+  storedState: ActivitySyncStoredState;
+  nowMs?: number;
+}): boolean {
+  const { latestGmailMs, latestActivityAtIso, storedState, nowMs } = params;
+  if (!Number.isFinite(latestGmailMs) || latestGmailMs <= 0) return false;
+
+  const gmailCutoffMs = computePerChannelSyncCutoffMs({
+    channel: 'GMAIL',
+    latestSubstantiveActivityAtIso: latestActivityAtIso,
+    dismissedUntilIso: storedState.dismissedUntilIso,
+    syncedThroughByChannel: storedState.syncedThroughByChannel,
+    nowMs,
+  });
+  if (latestGmailMs <= gmailCutoffMs + SYNC_CUTOFF_GRACE_MS) return false;
+
+  const validDraft = storedState.cachedDraft;
+  if (validDraft && !validDraft.isRelevantToDeal) {
+    const genMs = parseSafeMs(validDraft.generatedAtIso);
+    const actMs = parseSafeMs(latestActivityAtIso);
+    const disMs = parseSafeMs(storedState.dismissedUntilIso);
+    const draftThroughMs = parseSafeMs(validDraft.draftedThroughIso);
+    if (
+      genMs > 0 &&
+      genMs >= actMs &&
+      genMs >= disMs &&
+      draftThroughMs > 0 &&
+      latestGmailMs <= draftThroughMs + SYNC_CUTOFF_GRACE_MS
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function mergeSyncedThroughByChannel(
   existing: SyncedThroughByChannel | undefined,
   channels: readonly ActivitySyncSourceChannel[],
@@ -327,6 +400,10 @@ export function parseActivitySyncStoredState(raw: unknown): ActivitySyncStoredSt
         irrelevanceReason: typeof d.irrelevanceReason === 'string' ? d.irrelevanceReason : null,
         hasSiblingWarning: Boolean(d.hasSiblingWarning),
         hasOffSystemWarning: Boolean(d.hasOffSystemWarning),
+        truncationNotice:
+          typeof d.truncationNotice === 'string' && d.truncationNotice.trim()
+            ? d.truncationNotice.trim()
+            : null,
         siblingCount: typeof d.siblingCount === 'number' ? d.siblingCount : 0,
         unscannedMediaLabels: Array.isArray(d.unscannedMediaLabels)
           ? d.unscannedMediaLabels.filter((x): x is string => typeof x === 'string').slice(0, 6)

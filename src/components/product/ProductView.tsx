@@ -37,6 +37,7 @@ import { ProductFilterSidebar } from "./ProductFilterSidebar";
 import { ProductCardList } from "./ProductCardList";
 import { ProductSearch } from "./ProductSearch";
 import { ProductFiltersDrawer, ProductFilterContent } from "./ProductFiltersDrawer";
+import { clearUrlSearchParams } from "@/lib/search/global-search-dto";
 
 
 const loadProductCatalogPrintModal = () =>
@@ -77,6 +78,7 @@ interface ProductViewProps {
   initialCategories?: { id?: string; category: string; count: number; order?: number; isDefault?: boolean }[];
   initialBrands?: { id?: string; brand: string; count: number; order?: number; isDefault?: boolean }[];
   initialCardDensity?: ProductCardDensity;
+  initialProductId?: string | null;
   actorId?: string;
 }
 
@@ -87,6 +89,7 @@ export function ProductView({
   initialCategories = [],
   initialBrands = [],
   initialCardDensity,
+  initialProductId = null,
   actorId = "default-actor",
 }: ProductViewProps) {
   const { setPageSearchConfig, setPageManageContent, setHasActiveFilters } = useSidebar();
@@ -147,11 +150,22 @@ export function ProductView({
   const [isFiltersOpen, setIsFiltersOpen] = useState(false);
   const [isManageOpen, setIsManageOpen] = useState(false);
   const [isCreateProductOpen, setIsCreateProductOpen] = useState(false);
-  const [isEditProductOpen, setIsEditProductOpen] = useState(false);
+  const [isEditProductOpen, setIsEditProductOpen] = useState(Boolean(initialProductId));
   const [editInitialTab, setEditInitialTab] = useState<"details" | "pricing" | "customer_prices">("details");
   const [selectedProductId, setSelectedProductId] = useState<string | null>(
-    initialProducts[0]?.id || null
+    initialProductId || initialProducts[0]?.id || null
   );
+  const [prevDeepLinkProductId, setPrevDeepLinkProductId] = useState<string | null>(
+    initialProductId
+  );
+  if (initialProductId !== prevDeepLinkProductId) {
+    setPrevDeepLinkProductId(initialProductId);
+    if (initialProductId) {
+      setEditInitialTab("details");
+      setSelectedProductId(initialProductId);
+      setIsEditProductOpen(true);
+    }
+  }
 
   // Print, Quotation, AI Quick Quote Drawer & Overview Report modal state
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
@@ -1097,7 +1111,10 @@ export function ProductView({
             products.find((p) => p.id === selectedProductId) ||
             null
           }
-          onClose={() => setIsEditProductOpen(false)}
+          onClose={() => {
+            setIsEditProductOpen(false);
+            clearUrlSearchParams(["productId"]);
+          }}
           availableCategories={availableCategories}
           availableBrands={availableBrands}
           onProductUpdated={(updated) => {

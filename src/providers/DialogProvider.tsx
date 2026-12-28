@@ -17,11 +17,17 @@ import {
 
 export type ToastType = "success" | "error" | "info" | "warning";
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastOptions {
   title: string;
   description?: string;
   type?: ToastType;
   duration?: number;
+  action?: ToastAction;
 }
 
 export interface ConfirmOptions {
@@ -76,8 +82,8 @@ export function DialogProvider({ children }: { children: ReactNode }) {
 
   const toast = useCallback(
     (options: ToastOptions) => {
-      // Suppress routine success & info toasts to keep UI calm and non-intrusive
-      if (options.type !== "error" && options.type !== "warning") {
+      // Suppress routine success & info toasts unless they carry an explicit recovery action (e.g. Undo)
+      if (options.type !== "error" && options.type !== "warning" && !options.action) {
         return;
       }
 
@@ -151,6 +157,19 @@ export function DialogProvider({ children }: { children: ReactNode }) {
                   <p className="text-xs text-slate-400 mt-1 leading-relaxed">
                     {t.description}
                   </p>
+                )}
+                {t.action && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fn = t.action?.onClick;
+                      dismissToast(t.id);
+                      fn?.();
+                    }}
+                    className="mt-2 h-7 px-2.5 rounded-lg bg-[#3A3B3C] hover:bg-[#4E4F50] border border-[#4E4F50] text-xs font-semibold text-[#C7F33C] transition-colors cursor-pointer"
+                  >
+                    {t.action.label}
+                  </button>
                 )}
               </div>
               <button

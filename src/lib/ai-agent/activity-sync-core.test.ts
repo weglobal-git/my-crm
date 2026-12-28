@@ -6,6 +6,8 @@ import {
   computePerChannelSyncCutoffMs,
   detectExternalOffSystemReferences,
   evaluateBoardCardActivitySync,
+  evaluateBoardCardGmailSync,
+  formatActivitySyncTruncationNotice,
   isMeaningfulSyncCandidate,
   isSubstantiveSyncActivityLog,
   mergeSyncedThroughByChannel,
@@ -309,5 +311,102 @@ describe('Activity Sync Core (Pre-Cutoff 3-Layer Fix, Per-Channel Watermarks & B
     assert.equal(parsed.cachedDraft?.hasOffSystemWarning, true);
     assert.deepEqual(parsed.cachedDraft?.sources, ['LINE']);
     assert.ok(normalizeActivitySyncDraftText('a\n\n\n\nb'.repeat(300)).length <= 900);
+  });
+
+  it('evaluates async board Gmail sync badge with parity to Activity drawer', () => {
+    const nowMs = Date.parse('2026-12-24T05:00:00Z');
+    // Gena Order No.15 case: Activity on 17 Dec, Gmail on 21 Dec -> show purple star!
+    assert.equal(
+      evaluateBoardCardGmailSync({
+        latestGmailMs: Date.parse('2026-12-21T10:00:00Z'),
+        latestActivityAtIso: '2026-12-17T08:27:00Z',
+        storedState: { dismissedUntilIso: null, syncedThroughByChannel: {}, cachedDraft: null },
+        nowMs,
+      }),
+      true
+    );
+
+    // After syncing Gmail through 21 Dec -> hide purple star
+    assert.equal(
+      evaluateBoardCardGmailSync({
+        latestGmailMs: Date.parse('2026-12-21T10:00:00Z'),
+        latestActivityAtIso: '2026-12-17T08:27:00Z',
+        storedState: {
+          dismissedUntilIso: null,
+          syncedThroughByChannel: { GMAIL: '2026-12-21T10:00:00Z' },
+          cachedDraft: null,
+        },
+        nowMs,
+      }),
+      false
+    );
+
+    // Email older than 14-day ceiling -> hide purple star
+    assert.equal(
+      evaluateBoardCardGmailSync({
+        latestGmailMs: Date.parse('2026-12-01T10:00:00Z'),
+        latestActivityAtIso: null,
+        storedState: { dismissedUntilIso: null, syncedThroughByChannel: {}, cachedDraft: null },
+        nowMs,
+      }),
+      false
+    );
+  });
+
+  it('supports ignoreDismiss recovery without crossing syncedThroughByChannel and formats truncationNotice', () => {
+    const nowMs = Date.parse('2026-12-27T08:00:00Z');
+    const dismissedAt = '2026-12-24T10:00:00Z';
+    const syncedMorning = { LINE: '2026-12-24T03:00:00Z' };
+
+    // Normal draft respects dismissedUntilIso
+    assert.equal(
+      computePerChannelDraftLookbackMs({
+        channel: 'LINE',
+        latestSubstantiveActivityAtIso: '2026-12-24T03:00:00Z',
+        dismissedUntilIso: dismissedAt,
+        syncedThroughByChannel: syncedMorning,
+        nowMs,
+      }),
+      Date.parse(dismissedAt)
+    );
+
+    // Manual recovery (`Actions -> Draft Activity Update`) ignores dismiss while keeping morning watermark
+    assert.equal(
+      computePerChannelDraftLookbackMs({
+        channel: 'LINE',
+        latestSubstantiveActivityAtIso: '2026-12-24T03:00:00Z',
+        dismissedUntilIso: dismissedAt,
+        syncedThroughByChannel: syncedMorning,
+        ignoreDismiss: true,
+        nowMs,
+      }),
+      Date.parse('2026-12-24T03:00:00Z')
+    );
+
+    const notice = formatActivitySyncTruncationNotice([
+      {
+        channel: 'LINE',
+        label: 'LINE',
+        coveredFromIso: '2026-12-25T03:15:00Z',
+        omittedCount: 18,
+      },
+    ]);
+    assert.ok(notice && notice.includes('LINE') && notice.includes('18 ข้อความ'));
+
+    const parsed = parseActivitySyncStoredState({
+      cachedDraft: {
+        cutoffIso: null,
+        draftedThroughIso: '2026-12-27T07:00:00Z',
+        draftText: 'test',
+        sources: ['LINE'],
+        isRelevantToDeal: true,
+        hasSiblingWarning: false,
+        truncationNotice: notice,
+        siblingCount: 0,
+        unscannedMediaLabels: [],
+        generatedAtIso: '2026-12-27T07:05:00Z',
+      },
+    });
+    assert.equal(parsed.cachedDraft?.truncationNotice, notice);
   });
 });

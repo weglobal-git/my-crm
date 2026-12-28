@@ -32,6 +32,8 @@ import {
   dismissDealActivitySyncDraftForDeal,
   generateDealActivitySyncDraftForDeal,
   getDealActivitySyncStatusForDeal,
+  restoreDealActivitySyncDraftForDeal,
+  type DismissedActivitySyncSnapshot,
 } from '@/lib/ai-agent/activity-sync-server';
 import type {
   ActivitySyncDraftCache,
@@ -367,7 +369,8 @@ export async function getDealActivitySyncStatus(
 }
 
 export async function generateDealActivitySyncDraft(
-  dealId: string
+  dealId: string,
+  options?: { ignoreDismiss?: boolean }
 ): Promise<{ success: boolean; data?: ActivitySyncDraftCache; error?: string }> {
   try {
     const context = await resolveAccessContext();
@@ -376,7 +379,7 @@ export async function generateDealActivitySyncDraft(
       capability: 'deal:view',
     });
     await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
-    return await generateDealActivitySyncDraftForDeal(dealId);
+    return await generateDealActivitySyncDraftForDeal(dealId, options);
   } catch (err) {
     return {
       success: false,
@@ -388,6 +391,31 @@ export async function generateDealActivitySyncDraft(
 export async function dismissDealActivitySyncDraft(
   dealId: string,
   dismissThroughIso?: string | null
+): Promise<{
+  success: boolean;
+  previousState?: DismissedActivitySyncSnapshot;
+  error?: string;
+}> {
+  try {
+    const context = await resolveAccessContext();
+    const { actor } = await requireOpportunityAccess(dealId, {
+      context,
+      capability: 'deal:view',
+    });
+    await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
+    const previousState = await dismissDealActivitySyncDraftForDeal(dealId, dismissThroughIso);
+    return { success: true, previousState };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to dismiss Activity sync draft',
+    };
+  }
+}
+
+export async function restoreDealActivitySyncDraft(
+  dealId: string,
+  previousState: DismissedActivitySyncSnapshot
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const context = await resolveAccessContext();
@@ -396,12 +424,12 @@ export async function dismissDealActivitySyncDraft(
       capability: 'deal:view',
     });
     await requireAnyMenuPermission(actor.id, actor.role, ['pipeline.activity']);
-    await dismissDealActivitySyncDraftForDeal(dealId, dismissThroughIso);
+    await restoreDealActivitySyncDraftForDeal(dealId, previousState);
     return { success: true };
   } catch (err) {
     return {
       success: false,
-      error: err instanceof Error ? err.message : 'Failed to dismiss Activity sync draft',
+      error: err instanceof Error ? err.message : 'Failed to restore Activity sync draft',
     };
   }
 }

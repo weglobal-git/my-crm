@@ -36,6 +36,7 @@ import { AccountFilterSidebar } from "./AccountFilterSidebar";
 import { AccountCardList } from "./AccountCardList";
 import { AccountSearch } from "./AccountSearch";
 import { AccountFiltersDrawer, AccountFilterContent } from "./AccountFiltersDrawer";
+import { clearUrlSearchParams } from "@/lib/search/global-search-dto";
 
 const loadEditAccountPanel = () =>
   import("./EditAccountPanel").then((mod) => mod.EditAccountPanel);
@@ -56,6 +57,7 @@ interface ContactViewProps {
   initialTypes?: { type: ContactType; count: number }[];
   initialCountries?: { country: string; count: number }[];
   initialCardDensity?: AccountCardDensity;
+  initialDeepLink?: { accountId: string; tab?: string; contactId?: string } | null;
   actorId?: string;
 }
 
@@ -66,6 +68,7 @@ export function ContactView({
   initialTypes,
   initialCountries,
   initialCardDensity,
+  initialDeepLink = null,
   actorId = "default-actor",
 }: ContactViewProps) {
   const { setPageSearchConfig, setPageManageContent, setHasActiveFilters } = useSidebar();
@@ -119,14 +122,18 @@ export function ContactView({
     initialCountries || []
   );
 
-  // Modals & Drawers state
   const [isFiltersOpen, setIsFiltersOpen] = useState(false);
   const [isCreateAccountOpen, setIsCreateAccountOpen] = useState(false);
-  const [isEditAccountOpen, setIsEditAccountOpen] = useState(false);
-  const [editAccountInitialTab, setEditAccountInitialTab] = useState<string>("account");
-  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(
-    initialCompanies[0]?.id || null
-  );
+  const [isEditAccountOpen, setIsEditAccountOpen] = useState(Boolean(initialDeepLink?.accountId));
+  const [editAccountInitialTab, setEditAccountInitialTab] = useState<string>(initialDeepLink?.tab || "account");
+  const [selectedContactId, setSelectedContactId] = useState<string | null>(initialDeepLink?.contactId || null);
+  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(initialDeepLink?.accountId || initialCompanies[0]?.id || null);
+  const deepLinkKey = initialDeepLink ? `${initialDeepLink.accountId}:${initialDeepLink.tab || ""}:${initialDeepLink.contactId || ""}` : "";
+  const [prevDeepLinkKey, setPrevDeepLinkKey] = useState(deepLinkKey);
+  if (deepLinkKey !== prevDeepLinkKey) {
+    setPrevDeepLinkKey(deepLinkKey);
+    if (initialDeepLink?.accountId) { setSelectedAccountId(initialDeepLink.accountId); setEditAccountInitialTab(initialDeepLink.tab || "account"); setSelectedContactId(initialDeepLink.contactId || null); setIsEditAccountOpen(true); }
+  }
 
   // Active filter count for Filters badge
   const activeFilterCount = useMemo(() => {
@@ -457,21 +464,14 @@ export function ContactView({
     void loadCreateAccountPanel();
   }, []);
 
-  // Card select -> lights up in lime + opens EditAccountPanel
   const handleSelectAccount = useCallback((companyId: string) => {
     setSelectedAccountId(companyId);
     setEditAccountInitialTab("account");
+    setSelectedContactId(null);
     setIsEditAccountOpen(true);
     void loadEditAccountPanel();
   }, []);
-
-  // AI badge click -> opens EditAccountPanel directly to unified Account Profile (with AI Living Profile strip)
-  const handleOpenAISummary = useCallback((companyId: string) => {
-    setSelectedAccountId(companyId);
-    setEditAccountInitialTab("account");
-    setIsEditAccountOpen(true);
-    void loadEditAccountPanel();
-  }, []);
+  const handleOpenAISummary = handleSelectAccount;
 
   // Selected account for instant slide-over preview (0ms direct object passing)
   const selectedAccount = useMemo(() => {
@@ -1318,13 +1318,12 @@ export function ContactView({
       {/* Edit Account Slide-over Panel */}
       {isEditAccountOpen && effectiveSelectedAccountId && (
         <EditAccountPanel
-          key={`${effectiveSelectedAccountId}-${editAccountInitialTab}`}
+          key={`${effectiveSelectedAccountId}-${editAccountInitialTab}-${selectedContactId || ""}`}
           isOpen={isEditAccountOpen}
           companyId={effectiveSelectedAccountId}
           initialOverview={initialOverviewForSelected}
-          onClose={() => {
-            setIsEditAccountOpen(false);
-          }}
+          selectedContactId={selectedContactId}
+          onClose={() => { setIsEditAccountOpen(false); clearUrlSearchParams(["accountId", "tab", "contactId"]); }}
           onAccountUpdated={handleAccountUpdated}
           onBusinessSummaryUpdated={(summary) => {
             setAccounts((prev) =>

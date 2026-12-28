@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildVerifiedCrossChannelDeltaBlock,
+  mergeConsecutiveChatBubbles,
   resolvePipelineAllowedDraftAction,
   resolveVerifiedReplyChannel,
 } from './cross-channel-core';
@@ -160,5 +161,110 @@ describe('pipeline cross-channel-core (Verified Cross-Channel & Draft Guard)', (
       }),
       'WHATSAPP_COEX'
     );
+  });
+
+  it('merges rapid-fire same-sender TEXT bubbles within 3 min without merging media or other senders', () => {
+    const merged = mergeConsecutiveChatBubbles([
+      {
+        occurredAtIso: '2026-12-24T07:00:00Z',
+        direction: 'INBOUND',
+        sender: 'Namwhan',
+        messageType: 'TEXT',
+        text: 'สวัสดีค่ะคุณยุ้ย',
+        hasUnscannedMedia: false,
+      },
+      {
+        occurredAtIso: '2026-12-24T07:01:00Z',
+        direction: 'INBOUND',
+        sender: 'Namwhan',
+        messageType: 'TEXT',
+        text: 'ขอเลื่อนโหลดตู้เป็นต้นเดือนมกราค่ะ',
+        hasUnscannedMedia: false,
+      },
+      {
+        occurredAtIso: '2026-12-24T07:02:00Z',
+        direction: 'INBOUND',
+        sender: 'Namwhan',
+        messageType: 'IMAGE',
+        text: '[IMAGE]',
+        hasUnscannedMedia: true,
+        mediaLabel: 'LINE IMAGE (2026-12-24)',
+      },
+      {
+        occurredAtIso: '2026-12-24T07:02:30Z',
+        direction: 'OUTBOUND',
+        sender: 'YUI',
+        messageType: 'TEXT',
+        text: 'รับทราบค่ะ',
+        hasUnscannedMedia: false,
+      },
+      {
+        occurredAtIso: '2026-12-24T07:10:00Z',
+        direction: 'OUTBOUND',
+        sender: 'YUI',
+        messageType: 'TEXT',
+        text: 'แจ้งวันหยุดปีใหม่ให้แล้วนะคะ',
+        hasUnscannedMedia: false,
+      },
+    ]);
+
+    assert.equal(merged.length, 4);
+    assert.equal(merged[0]?.text, 'สวัสดีค่ะคุณยุ้ย | ขอเลื่อนโหลดตู้เป็นต้นเดือนมกราค่ะ');
+    assert.equal(merged[1]?.messageType, 'IMAGE');
+    assert.equal(merged[2]?.text, 'รับทราบค่ะ');
+    assert.equal(merged[3]?.text, 'แจ้งวันหยุดปีใหม่ให้แล้วนะคะ');
+  });
+
+  it('reports honest truncation metadata when high-volume post-cutoff chats exceed query or turn cap', () => {
+    const cutoffMs = Date.parse('2026-12-20T00:00:00Z');
+    const built = buildVerifiedCrossChannelDeltaBlock({
+      dealTopic: 'Order 11/26',
+      dealType: 'SALES',
+      siblingOpenDeals: [],
+      latestActivityAtIso: '2026-12-20T00:00:00Z',
+      maxMessagesPerChannel: 2,
+      mergeConsecutiveBubbles: false,
+      buckets: [
+        {
+          channel: 'LINE',
+          displayName: 'Namwhan Group',
+          totalMessagesInChannel: 140,
+          cutoffMs,
+          queryOverflowCount: 15,
+          messages: [
+            {
+              occurredAtIso: '2026-12-21T08:00:00Z',
+              direction: 'INBOUND',
+              sender: 'Namwhan',
+              messageType: 'TEXT',
+              text: 'Message 1 after cutoff',
+              hasUnscannedMedia: false,
+            },
+            {
+              occurredAtIso: '2026-12-22T09:00:00Z',
+              direction: 'INBOUND',
+              sender: 'Namwhan',
+              messageType: 'TEXT',
+              text: 'Message 2 after cutoff',
+              hasUnscannedMedia: false,
+            },
+            {
+              occurredAtIso: '2026-12-23T10:00:00Z',
+              direction: 'INBOUND',
+              sender: 'Namwhan',
+              messageType: 'TEXT',
+              text: 'Message 3 after cutoff',
+              hasUnscannedMedia: false,
+            },
+          ],
+        },
+      ],
+    });
+
+    assert.equal(built.truncatedChannels.length, 1);
+    assert.equal(built.truncatedChannels[0]?.channel, 'LINE');
+    assert.equal(built.truncatedChannels[0]?.omittedCount, 16);
+    assert.equal(built.truncatedChannels[0]?.coveredFromIso, '2026-12-22T09:00:00Z');
+    assert.match(built.promptBlock, /TRUNCATED: 16 newer messages/);
   });
 });

@@ -20,9 +20,10 @@ import { getOrGenerateDealAiOverviewForActor } from "@/lib/ai-agent/overview";
 import { listAgentLearningRulesForActor } from "@/lib/ai-agent/service";
 import {
   fetchAccountGmailHistory,
-  fetchPipelineBoardGmailAlertCompanyIds,
+  fetchPipelineBoardGmailSignals,
   getAccountGmailStatus,
 } from "@/lib/gmail/account-gmail";
+import { resolveBoardGmailSyncDealIds } from "@/lib/ai-agent/cross-channel-server";
 import { fetchAccountChatInbox, fetchDealChannelSummary } from "@/lib/inbox/account-inbox";
 import type { AiOverviewScope } from "@/lib/ai-agent/types";
 
@@ -370,9 +371,13 @@ export async function GET(
           .map((s) => s.trim())
           .filter(Boolean)
           .slice(0, 200);
-        const alertCompanyIds = await fetchPipelineBoardGmailAlertCompanyIds(companyIds);
+        const { alertCompanyIds, latestGmailMsByCompanyId } =
+          await fetchPipelineBoardGmailSignals(companyIds);
+        const gmailSyncDealIds = await resolveBoardGmailSyncDealIds(
+          latestGmailMsByCompanyId
+        );
         return NextResponse.json(
-          { success: true, companyIds: alertCompanyIds },
+          { success: true, companyIds: alertCompanyIds, gmailSyncDealIds },
           { headers: NO_STORE_HEADERS }
         );
       }

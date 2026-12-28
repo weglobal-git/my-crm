@@ -1134,8 +1134,6 @@ export const AccountUnifiedTab = React.memo(function AccountUnifiedTab({
                 onDeleteShippingMark={(markId, mark) =>
                   void handleDeleteShippingMark(markId, mark)
                 }
-                aiLivingProfile={overview.aiLivingProfile ?? null}
-                legacyBusinessSummary={overview.businessSummary}
                 peopleSection={
                   <AccountPeopleSection
                     embedded

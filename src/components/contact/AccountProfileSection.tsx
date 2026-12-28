@@ -14,7 +14,6 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { GeminiIcon } from "@/components/ui/GeminiIcon";
 import { CountrySelect } from "@/components/ui/CountrySelect";
 import { AccountTypeSelect } from "@/components/ui/AccountTypeSelect";
 import { AddressTypeSelect } from "@/components/ui/AddressTypeSelect";
@@ -30,16 +29,6 @@ const TONAL_INPUT_CLASS =
 const FIELD_LABEL_CLASS = "text-[11px] font-medium text-slate-400";
 const SECTION_TITLE_CLASS =
   "text-[11px] font-semibold uppercase tracking-wider text-slate-400";
-
-export interface AccountAiLivingProfileSummary {
-  relationshipSummary: string | null;
-  buyerType: string | null;
-  marketRegion: string | null;
-  communicationStyle: string | null;
-  preferredProducts: string[];
-  specialRequirements: string[];
-  lastRefreshedAt: string | null;
-}
 
 export interface AccountProfileSectionProps {
   displayName: string;
@@ -71,8 +60,6 @@ export interface AccountProfileSectionProps {
   onAddShippingMark?: (mark: string) => Promise<boolean>;
   onSetDefaultShippingMark?: (markId: string) => void;
   onDeleteShippingMark?: (markId: string, mark: string) => void;
-  aiLivingProfile?: AccountAiLivingProfileSummary | null;
-  legacyBusinessSummary?: string | null;
   peopleSection?: React.ReactNode;
   channelsSection?: React.ReactNode;
 }
@@ -115,8 +102,6 @@ export const AccountProfileSection = React.memo(function AccountProfileSection({
   onAddShippingMark,
   onSetDefaultShippingMark,
   onDeleteShippingMark,
-  aiLivingProfile,
-  legacyBusinessSummary,
   peopleSection,
   channelsSection,
 }: AccountProfileSectionProps) {
@@ -178,48 +163,10 @@ export const AccountProfileSection = React.memo(function AccountProfileSection({
     });
   };
 
-  const aiSummaryText =
-    aiLivingProfile?.relationshipSummary || legacyBusinessSummary || null;
-  const aiMetaPills = [
-    aiLivingProfile?.buyerType,
-    aiLivingProfile?.marketRegion,
-    ...(aiLivingProfile?.preferredProducts ?? []).slice(0, 3),
-    ...(aiLivingProfile?.specialRequirements ?? []).slice(0, 2),
-  ].filter((v): v is string => Boolean(v && v.trim()));
-
   return (
     <div className="flex flex-col px-4 py-3.5 pb-8 space-y-4">
-      {/* Compact 0-Token AI Living Profile Strip (Flat /radar Qualification Rhythm) */}
-      {(aiSummaryText || aiMetaPills.length > 0) && (
-        <section className="space-y-2">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-400">
-            <span className="inline-flex items-center gap-1 font-semibold text-[#8AB4F8]">
-              <GeminiIcon className="w-3 h-3 shrink-0" />
-              <span>AI Profile</span>
-            </span>
-            {aiMetaPills.map((pill) => (
-              <React.Fragment key={pill}>
-                <span className="text-slate-600">·</span>
-                <span className="text-slate-300">{pill}</span>
-              </React.Fragment>
-            ))}
-          </div>
-          {aiSummaryText && (
-            <p className="text-[12.5px] leading-relaxed text-slate-200 line-clamp-3">
-              {aiSummaryText}
-            </p>
-          )}
-        </section>
-      )}
-
       {/* Company Identity (Flat /radar Canvas + Hairline) */}
-      <section
-        className={
-          aiSummaryText || aiMetaPills.length > 0
-            ? "pt-3.5 border-t border-[#3A3B3C]/60 space-y-2.5"
-            : "space-y-2.5"
-        }
-      >
+      <section className="space-y-2.5">
         <h3 className={SECTION_TITLE_CLASS}>Company Profile</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div className="space-y-1">

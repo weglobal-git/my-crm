@@ -40,6 +40,7 @@ import {
   MIN_DUE_DATE_REASON_LENGTH,
 } from './ActivityCommentItem';
 import { ActivityAiSyncDraftCard } from './ActivityAiSyncDraftCard';
+import type { ToastOptions } from '@/providers/DialogProvider';
 import {
   ActivityUpdateQualityBar,
   type PostSendCoachingFeedback,
@@ -99,7 +100,7 @@ export interface ActivityFeedTabProps {
   activitySearchQuery?: string;
   canEditDueDate: boolean;
   onOpenPreview?: (url: string, index?: number, allUrls?: string[]) => void;
-  toast: (options: { title: string; description: string; type: 'success' | 'error' | 'warning' | 'info' }) => void;
+  toast: (options: ToastOptions) => void;
 }
 
 function buildPostSendCoachingMessage(

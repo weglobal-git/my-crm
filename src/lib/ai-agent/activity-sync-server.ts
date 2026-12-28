@@ -11,9 +11,14 @@ import { loadVerifiedCrossChannelDeltaForDeal } from './cross-channel-server';
 import { parseCachedSnapshot } from './overview/snapshot-codec';
 import {
   ACTIVITY_SYNC_DRAFT_SCHEMA,
+  ACTIVITY_SYNC_MAX_LINE_CHARS,
+  ACTIVITY_SYNC_MAX_MESSAGES_QUERY,
+  ACTIVITY_SYNC_MAX_PROMPT_CHARS,
+  ACTIVITY_SYNC_MAX_PROMPT_TURNS,
   buildActivitySyncPromptInputs,
   computePerChannelDraftLookbackMs,
   computePerChannelSyncCutoffMs,
+  formatActivitySyncTruncationNotice,
   isMeaningfulSyncCandidate,
   isSubstantiveSyncActivityLog,
   mergeSyncedThroughByChannel,
@@ -29,7 +34,7 @@ import {
 
 aiGateway.registerAdapter('GOOGLE_GEMINI', new GoogleGeminiAdapter());
 
-const MAX_SCAN_MSGS_PER_THREAD = 40;
+const MAX_SCAN_MSGS_PER_THREAD = 120;
 const GMAIL_STATUS_TIMEOUT_MS = 1800;
 
 const SUBSTANTIVE_ACTIVITY_WHERE: Prisma.ActivityLogWhereInput = {
@@ -297,7 +302,8 @@ export async function getDealActivitySyncStatusForDeal(
  * against the last 5 substantive Activity logs to deduplicate and catch missed cross-channel updates.
  */
 export async function generateDealActivitySyncDraftForDeal(
-  dealId: string
+  dealId: string,
+  options?: { ignoreDismiss?: boolean }
 ): Promise<{ success: boolean; data?: ActivitySyncDraftCache; error?: string }> {
   const apiKey =
     process.env.GOOGLE_GEMINI_API_KEY ||
@@ -325,30 +331,20 @@ export async function generateDealActivitySyncDraftForDeal(
 
   const nowMs = Date.now();
   const stored = parseCachedSnapshot(intelligenceRow?.commercialSnapshotJson).activitySyncState;
-
-  // 7-day Catch-Up Lookback per channel with strict Hard Floor (dismissedUntil / syncedThrough / 14d cap)
+  const ignoreDismiss = Boolean(options?.ignoreDismiss);
+  const cutoffFor = (channel: ActivitySyncSourceChannel) =>
+    computePerChannelDraftLookbackMs({
+      channel,
+      latestSubstantiveActivityAtIso: status.latestActivityAtIso,
+      dismissedUntilIso: stored.dismissedUntilIso,
+      syncedThroughByChannel: stored.syncedThroughByChannel,
+      ignoreDismiss,
+      nowMs,
+    });
   const channelCutoffsMs = {
-    LINE: computePerChannelDraftLookbackMs({
-      channel: 'LINE',
-      latestSubstantiveActivityAtIso: status.latestActivityAtIso,
-      dismissedUntilIso: stored.dismissedUntilIso,
-      syncedThroughByChannel: stored.syncedThroughByChannel,
-      nowMs,
-    }),
-    WHATSAPP: computePerChannelDraftLookbackMs({
-      channel: 'WHATSAPP',
-      latestSubstantiveActivityAtIso: status.latestActivityAtIso,
-      dismissedUntilIso: stored.dismissedUntilIso,
-      syncedThroughByChannel: stored.syncedThroughByChannel,
-      nowMs,
-    }),
-    GMAIL: computePerChannelDraftLookbackMs({
-      channel: 'GMAIL',
-      latestSubstantiveActivityAtIso: status.latestActivityAtIso,
-      dismissedUntilIso: stored.dismissedUntilIso,
-      syncedThroughByChannel: stored.syncedThroughByChannel,
-      nowMs,
-    }),
+    LINE: cutoffFor('LINE'),
+    WHATSAPP: cutoffFor('WHATSAPP'),
+    GMAIL: cutoffFor('GMAIL'),
   };
 
   const verifiedDelta = await loadVerifiedCrossChannelDeltaForDeal({
@@ -361,7 +357,18 @@ export async function generateDealActivitySyncDraftForDeal(
     ),
     latestActivityAtIso: status.latestActivityAtIso,
     channelCutoffsMs,
+    maxMessagesQuery: ACTIVITY_SYNC_MAX_MESSAGES_QUERY,
+    maxPromptTurnsPerChannel: ACTIVITY_SYNC_MAX_PROMPT_TURNS,
+    maxPromptCharsPerChannel: ACTIVITY_SYNC_MAX_PROMPT_CHARS,
+    maxLineChars: ACTIVITY_SYNC_MAX_LINE_CHARS,
   });
+
+  if (verifiedDelta.includedChannels.length === 0) {
+    return {
+      success: false,
+      error: 'ไม่พบความเคลื่อนไหวใหม่ใน LINE / WhatsApp / Gmail ที่ยังไม่ได้อัปเดตในช่วง 14 วันที่ผ่านมา',
+    };
+  }
 
   const coreMemoryBlock = formatDealWorkingMemoryForPrompt(ctx.dealWorkingMemory);
   const substantiveActivities = ctx.activities
@@ -438,13 +445,14 @@ export async function generateDealActivitySyncDraftForDeal(
     irrelevanceReason: parsed.irrelevanceReason?.trim() || null,
     hasSiblingWarning: Boolean(parsed.hasSiblingWarning && ctx.siblingOpenDeals.length > 0),
     hasOffSystemWarning: Boolean(parsed.hasOffSystemWarning || verifiedDelta.offSystemRefDetected),
+    truncationNotice: formatActivitySyncTruncationNotice(verifiedDelta.truncatedChannels),
     siblingCount: ctx.siblingOpenDeals.length,
     unscannedMediaLabels: verifiedDelta.unscannedMediaLabels.slice(0, 6),
     generatedAtIso: nowIso,
   };
 
   await persistActivitySyncState(dealId, {
-    dismissedUntilIso: stored.dismissedUntilIso,
+    dismissedUntilIso: ignoreDismiss && draft.isRelevantToDeal ? null : stored.dismissedUntilIso,
     syncedThroughByChannel: stored.syncedThroughByChannel,
     cachedDraft: draft,
   });
@@ -452,15 +460,24 @@ export async function generateDealActivitySyncDraftForDeal(
   return { success: true, data: draft };
 }
 
+export interface DismissedActivitySyncSnapshot {
+  previousDismissedUntilIso: string | null;
+  previousCachedDraft: ActivitySyncDraftCache | null;
+}
+
 export async function dismissDealActivitySyncDraftForDeal(
   dealId: string,
   dismissThroughIso?: string | null
-): Promise<void> {
+): Promise<DismissedActivitySyncSnapshot> {
   const existingRow = await prisma.dealIntelligenceState.findUnique({
     where: { opportunityId: dealId },
     select: { commercialSnapshotJson: true },
   });
   const stored = parseCachedSnapshot(existingRow?.commercialSnapshotJson).activitySyncState;
+  const previous: DismissedActivitySyncSnapshot = {
+    previousDismissedUntilIso: stored.dismissedUntilIso,
+    previousCachedDraft: stored.cachedDraft,
+  };
   const nextCutoff =
     dismissThroughIso && Number.isFinite(Date.parse(dismissThroughIso))
       ? dismissThroughIso
@@ -469,6 +486,23 @@ export async function dismissDealActivitySyncDraftForDeal(
     dismissedUntilIso: nextCutoff,
     syncedThroughByChannel: stored.syncedThroughByChannel,
     cachedDraft: null,
+  });
+  return previous;
+}
+
+export async function restoreDealActivitySyncDraftForDeal(
+  dealId: string,
+  previous: DismissedActivitySyncSnapshot
+): Promise<void> {
+  const existingRow = await prisma.dealIntelligenceState.findUnique({
+    where: { opportunityId: dealId },
+    select: { commercialSnapshotJson: true },
+  });
+  const stored = parseCachedSnapshot(existingRow?.commercialSnapshotJson).activitySyncState;
+  await persistActivitySyncState(dealId, {
+    dismissedUntilIso: previous.previousDismissedUntilIso,
+    syncedThroughByChannel: stored.syncedThroughByChannel,
+    cachedDraft: previous.previousCachedDraft,
   });
 }
 

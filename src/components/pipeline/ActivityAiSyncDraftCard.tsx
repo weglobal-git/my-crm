@@ -15,7 +15,9 @@ import {
   dismissDealActivitySyncDraft,
   generateDealActivitySyncDraft,
   getDealActivitySyncStatus,
+  restoreDealActivitySyncDraft,
 } from '@/lib/actions/ai-agent';
+import type { ToastOptions } from '@/providers/DialogProvider';
 import { addActivityLog } from '@/lib/actions/opportunity';
 import type {
   ActivitySyncDraftCache,
@@ -33,11 +35,7 @@ interface ActivityAiSyncDraftCardProps {
   latestActivityId: string | null;
   authorName: string | null;
   onPosted: (persistedLog: ActivityLogWithRelations | null) => void;
-  toast: (options: {
-    title: string;
-    description: string;
-    type: 'success' | 'error' | 'warning' | 'info';
-  }) => void;
+  toast: (options: ToastOptions) => void;
 }
 
 const fetchSyncStatus = async (
@@ -123,7 +121,21 @@ export const ActivityAiSyncDraftCard = React.memo(function ActivityAiSyncDraftCa
     setHiddenKey(null);
   }
 
-  if (hiddenKey === resetKey || !status) return null;
+  const serverDraftGenIso = status?.cachedDraft?.generatedAtIso ?? null;
+  const [prevServerDraftGenIso, setPrevServerDraftGenIso] = useState<string | null>(
+    serverDraftGenIso
+  );
+  if (serverDraftGenIso !== prevServerDraftGenIso) {
+    setPrevServerDraftGenIso(serverDraftGenIso);
+    if (serverDraftGenIso && localDraft?.generatedAtIso !== serverDraftGenIso) {
+      setLocalDraft(null);
+      setEditedText(null);
+      setHiddenKey(null);
+    }
+  }
+
+  const visibleToken = `${resetKey}:${serverDraftGenIso ?? 'none'}`;
+  if (hiddenKey === visibleToken || !status) return null;
 
   const activeDraft = localDraft ?? status.cachedDraft;
   if (!status.hasNewerUpdates && !activeDraft) return null;
@@ -167,16 +179,62 @@ export const ActivityAiSyncDraftCard = React.memo(function ActivityAiSyncDraftCa
   const handleDismiss = async () => {
     if (isDismissing) return;
     setIsDismissing(true);
-    setHiddenKey(resetKey);
+    const snapshotStatus = status;
+    const snapshotLocalDraft = localDraft;
+    const snapshotEditedText = editedText;
+    setLocalDraft(null);
+    setEditedText(null);
+    setHiddenKey(`${resetKey}:none`);
     clearPipelineCardActivitySync(globalMutate, dealId);
     try {
-      await dismissDealActivitySyncDraft(dealId, status.latestExternalAtIso);
+      const res = await dismissDealActivitySyncDraft(dealId, status.latestExternalAtIso);
+      if (!res.success) {
+        throw new Error(res.error || 'Dismiss failed');
+      }
       void mutateStatus(
         (prev) => (prev ? { ...prev, hasNewerUpdates: false, cachedDraft: null } : prev),
         false
       );
+      if (res.previousState) {
+        const previousState = res.previousState;
+        toast({
+          title: 'ซ่อนแจ้งเตือน AI Sync แล้ว',
+          description: 'สามารถกด Undo หรือเรียกคืนได้จากเมนู Actions ด้านบน',
+          type: 'info',
+          duration: 8000,
+          action: {
+            label: 'Undo',
+            onClick: () => {
+              setHiddenKey(null);
+              setLocalDraft(snapshotLocalDraft);
+              setEditedText(snapshotEditedText);
+              void mutateStatus(snapshotStatus, false);
+              void restoreDealActivitySyncDraft(dealId, previousState).then((restoreRes) => {
+                if (restoreRes.success) {
+                  void globalMutate(
+                    (key) => Array.isArray(key) && key[0] === 'deal-activity-sync-status' && key[1] === dealId
+                  );
+                  void globalMutate(
+                    (key) =>
+                      Array.isArray(key) &&
+                      (key[0] === 'pipeline-deals' || key[0] === 'board-gmail-alerts')
+                  );
+                } else {
+                  toast({
+                    title: 'กู้คืนไม่สำเร็จ',
+                    description: restoreRes.error || 'ลองเรียกใหม่จากเมนู Actions ด้านบน',
+                    type: 'error',
+                  });
+                }
+              });
+            },
+          },
+        });
+      }
     } catch {
       setHiddenKey(null);
+      setLocalDraft(snapshotLocalDraft);
+      setEditedText(snapshotEditedText);
       toast({
         title: 'Dismiss ไม่สำเร็จ',
         description: 'ลองใหม่อีกครั้ง',
@@ -206,9 +264,13 @@ export const ActivityAiSyncDraftCard = React.memo(function ActivityAiSyncDraftCa
         dealId,
         shouldClearSiblings ? companyId : null
       );
-      setHiddenKey(resetKey);
+      setHiddenKey(`${resetKey}:none`);
       setLocalDraft(null);
       setEditedText(null);
+      void mutateStatus(
+        (prev) => (prev ? { ...prev, hasNewerUpdates: false, cachedDraft: null } : prev),
+        false
+      );
 
       if (persisted) {
         const persistedTier = parseTierPrefix(persisted.content).tier;
@@ -257,7 +319,10 @@ export const ActivityAiSyncDraftCard = React.memo(function ActivityAiSyncDraftCa
   // Stage 1 (0-token): Compact purple shimmer strip prompting the user to draft
   if (!activeDraft) {
     return (
-      <div className="crm-ai-shimmer-card rounded-2xl p-3.5 mt-4 flex flex-col gap-2.5">
+      <div
+        id="activity-ai-sync-card"
+        className="crm-ai-shimmer-card rounded-2xl p-3.5 mt-4 flex flex-col gap-2.5"
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-2.5 min-w-0">
             <ShimmerGeminiStar className="w-4 h-4 mt-0.5" />
@@ -321,7 +386,10 @@ export const ActivityAiSyncDraftCard = React.memo(function ActivityAiSyncDraftCa
   // Stage 2A: AI checked and determined newer external messages belong to another deal / noise
   if (!activeDraft.isRelevantToDeal) {
     return (
-      <div className="crm-ai-shimmer-card rounded-2xl p-3.5 mt-4 flex flex-col gap-2.5">
+      <div
+        id="activity-ai-sync-card"
+        className="crm-ai-shimmer-card rounded-2xl p-3.5 mt-4 flex flex-col gap-2.5"
+      >
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-start gap-2 min-w-0">
             <ShimmerGeminiStar className="w-4 h-4 mt-0.5" />
@@ -368,7 +436,10 @@ export const ActivityAiSyncDraftCard = React.memo(function ActivityAiSyncDraftCa
 
   // Stage 2B: Editable Thai Executive Summary Draft Card (Review -> Edit -> Post / Dismiss)
   return (
-    <div className="crm-ai-shimmer-card rounded-2xl p-4 mt-4 flex flex-col gap-3">
+    <div
+      id="activity-ai-sync-card"
+      className="crm-ai-shimmer-card rounded-2xl p-4 mt-4 flex flex-col gap-3"
+    >
       {/* Header */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 min-w-0">
@@ -430,6 +501,14 @@ export const ActivityAiSyncDraftCard = React.memo(function ActivityAiSyncDraftCa
           <span>
             แชทมีการอ้างถึงกลุ่ม WhatsApp หรือการโทรคุยที่ระบบไม่ได้บันทึกเนื้อหา — โปรดตรวจสอบและเติมรายละเอียดเพิ่มเอง
           </span>
+        </div>
+      )}
+
+      {/* Honest High-Volume Truncation Notice (Zero Silent Truncation) */}
+      {activeDraft.truncationNotice && (
+        <div className="flex items-center gap-2 rounded-xl bg-amber-500/10 border border-amber-500/30 px-2.5 py-1.5 text-[11px] text-amber-200">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-300" />
+          <span>{activeDraft.truncationNotice}</span>
         </div>
       )}
 

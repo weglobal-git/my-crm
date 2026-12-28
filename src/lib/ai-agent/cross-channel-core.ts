@@ -32,6 +32,77 @@ export interface CrossChannelDeltaBucket {
   displayName: string;
   totalMessagesInChannel: number;
   messages: CrossChannelRawMessage[];
+  /** Optional channel-specific cutoff (ms) used to measure post-cutoff truncation accurately. */
+  cutoffMs?: number;
+  /** Number of newer post-cutoff messages already omitted by the DB query cap (if any). */
+  queryOverflowCount?: number;
+}
+
+export interface CrossChannelTruncationInfo {
+  channel: CrossChannelSourceKind;
+  label: string;
+  coveredFromIso: string;
+  omittedCount: number;
+}
+
+const DEFAULT_TURN_MERGE_GAP_MS = 3 * 60 * 1000;
+const MAX_MERGED_TURN_CHARS = 700;
+const MAX_MERGED_TURN_BUBBLES = 8;
+
+/**
+ * Merges rapid-fire consecutive TEXT chat bubbles from the same sender within 3 minutes
+ * (common in LINE / WhatsApp where people press Enter per phrase) into single coherent turns.
+ * Never merges EMAIL messages or IMAGE/FILE/AUDIO items so attachments and timestamps stay intact.
+ */
+export function mergeConsecutiveChatBubbles(
+  messages: readonly CrossChannelRawMessage[],
+  options?: { maxGapMs?: number; maxChars?: number; maxBubbles?: number }
+): CrossChannelRawMessage[] {
+  if (messages.length <= 1) return [...messages];
+  const maxGapMs = options?.maxGapMs ?? DEFAULT_TURN_MERGE_GAP_MS;
+  const maxChars = options?.maxChars ?? MAX_MERGED_TURN_CHARS;
+  const maxBubbles = options?.maxBubbles ?? MAX_MERGED_TURN_BUBBLES;
+
+  const merged: CrossChannelRawMessage[] = [];
+  let prevLastMs = 0;
+  let prevBubbleCount = 0;
+
+  for (const msg of messages) {
+    const msgMs = Date.parse(msg.occurredAtIso);
+    const isMergeableText = msg.messageType === 'TEXT' && !msg.hasUnscannedMedia;
+    const prev = merged.length > 0 ? merged[merged.length - 1] : null;
+    const prevIsMergeableText = Boolean(
+      prev && prev.messageType === 'TEXT' && !prev.hasUnscannedMedia
+    );
+
+    const canMerge =
+      Boolean(prev) &&
+      isMergeableText &&
+      prevIsMergeableText &&
+      prev!.direction === msg.direction &&
+      prev!.sender.trim().toLowerCase() === msg.sender.trim().toLowerCase() &&
+      Number.isFinite(msgMs) &&
+      Number.isFinite(prevLastMs) &&
+      msgMs >= prevLastMs &&
+      msgMs - prevLastMs <= maxGapMs &&
+      prevBubbleCount < maxBubbles &&
+      prev!.text.length + msg.text.length + 3 <= maxChars;
+
+    if (canMerge && prev) {
+      const nextText = msg.text.trim();
+      if (nextText) {
+        prev.text = prev.text.trim() ? `${prev.text.trim()} | ${nextText}` : nextText;
+      }
+      prevLastMs = msgMs;
+      prevBubbleCount += 1;
+    } else {
+      merged.push({ ...msg });
+      prevLastMs = msgMs;
+      prevBubbleCount = 1;
+    }
+  }
+
+  return merged;
 }
 
 const NOISE_ONLY_TEXT_RE =
@@ -146,15 +217,21 @@ export function buildVerifiedCrossChannelDeltaBlock(params: {
   buckets: readonly CrossChannelDeltaBucket[];
   maxMessagesPerChannel?: number;
   maxCharsPerChannel?: number;
+  maxLineChars?: number;
+  mergeConsecutiveBubbles?: boolean;
 }): {
   promptBlock: string;
   unscannedMediaLabels: string[];
   includedChannels: CrossChannelSourceKind[];
+  truncatedChannels: CrossChannelTruncationInfo[];
 } {
   const maxMsgs = params.maxMessagesPerChannel ?? 30;
   const maxChars = params.maxCharsPerChannel ?? 3800;
+  const maxLineChars = params.maxLineChars ?? 260;
+  const shouldMerge = params.mergeConsecutiveBubbles !== false;
   const unscannedMediaLabels: string[] = [];
   const includedChannels: CrossChannelSourceKind[] = [];
+  const truncatedChannels: CrossChannelTruncationInfo[] = [];
   const sections: string[] = [];
 
   sections.push(`=== VERIFIED CROSS-CHANNEL DELTA (ข้อมูลใหม่กว่า Activity ล่าสุด) ===`);
@@ -182,10 +259,15 @@ export function buildVerifiedCrossChannelDeltaBlock(params: {
     if (bucket.messages.length === 0) continue;
     includedChannels.push(bucket.channel);
 
+    const prepared =
+      shouldMerge && bucket.channel !== 'GMAIL'
+        ? mergeConsecutiveChatBubbles(bucket.messages)
+        : bucket.messages;
+
     // Keep all meaningful/media messages; collapse runs of trivial greetings/stickers
     const selected: CrossChannelRawMessage[] = [];
     let consecutiveNoise = 0;
-    for (const msg of bucket.messages) {
+    for (const msg of prepared) {
       const isNoise =
         msg.messageType === 'TEXT' &&
         !msg.hasUnscannedMedia &&
@@ -208,30 +290,59 @@ export function buildVerifiedCrossChannelDeltaBlock(params: {
     }
 
     const bounded = selected.slice(-maxMsgs);
+    const droppedByTurnCap = selected.slice(0, Math.max(0, selected.length - bounded.length));
     const lines: string[] = [];
     let charBudget = 0;
     // Walk newest-first to guarantee freshest messages always fit, then reverse to chronological
     const keptNewestFirst: string[] = [];
+    let firstKeptIdx = bounded.length;
     for (let i = bounded.length - 1; i >= 0; i--) {
       const m = bounded[i];
       const tag = m.hasUnscannedMedia ? ' [UNSCANNED_MEDIA]' : '';
       const line = `- ${m.occurredAtIso.slice(0, 16).replace('T', ' ')} [${m.direction} · ${m.sender}]${tag}: ${m.text
         .replace(/\s+/g, ' ')
         .trim()
-        .slice(0, 260)}`;
+        .slice(0, maxLineChars)}`;
       if (charBudget + line.length > maxChars && keptNewestFirst.length >= 6) {
         break;
       }
       keptNewestFirst.push(line);
+      firstKeptIdx = i;
       charBudget += line.length + 1;
     }
     lines.push(...keptNewestFirst.reverse());
 
-    const olderCount = Math.max(0, bucket.totalMessagesInChannel - bounded.length);
+    const droppedByCharCap = bounded.slice(0, firstKeptIdx);
+    const cutoffMs = bucket.cutoffMs ?? 0;
+    const droppedPostCutoff = [...droppedByTurnCap, ...droppedByCharCap].filter((m) => {
+      if (cutoffMs <= 0) return true;
+      const ms = Date.parse(m.occurredAtIso);
+      return Number.isFinite(ms) && ms > cutoffMs + 60_000;
+    }).length;
+    const totalOmittedPostCutoff = (bucket.queryOverflowCount ?? 0) + droppedPostCutoff;
+    const earliestKeptMsg = bounded[firstKeptIdx] ?? bounded[0];
+    if (totalOmittedPostCutoff > 0 && earliestKeptMsg) {
+      const chLabel =
+        bucket.channel === 'WHATSAPP'
+          ? 'WhatsApp'
+          : bucket.channel === 'GMAIL'
+            ? 'Gmail'
+            : 'LINE';
+      truncatedChannels.push({
+        channel: bucket.channel,
+        label: chLabel,
+        coveredFromIso: earliestKeptMsg.occurredAtIso,
+        omittedCount: totalOmittedPostCutoff,
+      });
+    }
+
+    const olderCount = Math.max(0, bucket.totalMessagesInChannel - keptNewestFirst.length);
     const olderNote =
-      olderCount > 0
-        ? ` (${olderCount} older messages exist — use search_deal_messages / search_account_gmail if origin context is missing)`
-        : '';
+      totalOmittedPostCutoff > 0 && earliestKeptMsg
+        ? ` (TRUNCATED: ${totalOmittedPostCutoff} newer messages before ${earliestKeptMsg.occurredAtIso.slice(0, 16).replace('T', ' ')} omitted due to high chat volume)`
+        : olderCount > 0
+          ? ` (${olderCount} older messages exist — use search_deal_messages / search_account_gmail if origin context is missing)`
+          : '';
     sections.push(
       `\n[${bucket.channel} · ${bucket.displayName}${olderNote}]\n${lines.join('\n')}`
     );
@@ -255,6 +366,7 @@ export function buildVerifiedCrossChannelDeltaBlock(params: {
     promptBlock: sections.join('\n'),
     unscannedMediaLabels,
     includedChannels,
+    truncatedChannels,
   };
 }
 

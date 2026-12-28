@@ -15,6 +15,8 @@ import {
   type DealAiOverviewDTO,
 } from "@/lib/ai-agent/types";
 import { readCachedDealOverview, writeCachedDealOverview } from "@/lib/ai-agent/overview-client-cache";
+import { generateDealActivitySyncDraft } from "@/lib/actions/ai-agent";
+import type { ActivitySyncStatusDTO } from "@/lib/ai-agent/activity-sync-core";
 import { dealChannelSummaryKey } from "@/lib/inbox/account-inbox-core";
 import dynamic from "next/dynamic";
 import { requestDealTransfer } from "@/lib/actions/notification";
@@ -496,6 +498,7 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
   );
   const aiOverview: DealAiOverviewDTO | null = aiOverviewResponse?.data ?? null;
   const [isGeneratingAiPlan, setIsGeneratingAiPlan] = useState(false);
+  const [isDraftingActivitySync, setIsDraftingActivitySync] = useState(false);
 
   const handleRefreshAiOverview = async () => {
     setForceShowOverviewDealId(deal.id);
@@ -527,6 +530,55 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
       await handleRefreshAiOverview();
     } finally {
       setIsGeneratingAiPlan(false);
+    }
+  };
+
+  const handleManualActivitySyncDraft = async () => {
+    if (isDraftingActivitySync) return;
+    setIsDraftingActivitySync(true);
+    try {
+      const res = await generateDealActivitySyncDraft(deal.id, { ignoreDismiss: true });
+      if (res.success && res.data) {
+        const nextDraft = res.data;
+        setActiveTab('activity');
+        if (!nextDraft.isRelevantToDeal) {
+          toast({
+            title: 'AI ตรวจสอบช่องทางอื่นแล้ว',
+            description:
+              nextDraft.irrelevanceReason || 'ข้อความล่าสุดอาจไม่เกี่ยวกับการ์ดนี้',
+            type: 'warning',
+            duration: 6000,
+          });
+        }
+        void mutate(
+          (key) => Array.isArray(key) && key[0] === 'deal-activity-sync-status' && key[1] === deal.id,
+          (prev: ActivitySyncStatusDTO | null | undefined) => ({
+            hasNewerUpdates: true,
+            latestActivityAtIso: prev?.latestActivityAtIso ?? nextDraft.cutoffIso,
+            latestExternalAtIso: prev?.latestExternalAtIso ?? nextDraft.draftedThroughIso,
+            newerChannels: prev?.newerChannels ?? [],
+            totalNewerCount: prev?.totalNewerCount ?? 0,
+            unscannedMediaCount: prev?.unscannedMediaCount ?? nextDraft.unscannedMediaLabels.length,
+            siblingOpenDealsCount: prev?.siblingOpenDealsCount ?? nextDraft.siblingCount,
+            cachedDraft: nextDraft,
+            additionalNewerAfterDraftCount: 0,
+          }),
+          { revalidate: false }
+        );
+        requestAnimationFrame(() => {
+          document
+            .getElementById('activity-ai-sync-card')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+        });
+      } else {
+        toast({
+          title: 'ไม่พบอัปเดตใหม่สำหรับร่าง Activity',
+          description: res.error || 'ไม่มีข้อความใหม่ในช่องทางอื่นในช่วง 14 วันที่ผ่านมา',
+          type: 'warning',
+        });
+      }
+    } finally {
+      setIsDraftingActivitySync(false);
     }
   };
 
@@ -1084,6 +1136,14 @@ export function EditDealPanel({ deal, initialTab = 'activity', isOpen, onClose, 
                 activeTab,
               });
               const actions: SubBarActionItem[] = [];
+              actions.push({
+                id: 'ai-activity-sync-draft',
+                label: isDraftingActivitySync ? 'Drafting Activity Update...' : 'Draft Activity Update',
+                icon: GeminiIcon,
+                loading: isDraftingActivitySync,
+                disabled: isDraftingActivitySync,
+                onClick: () => void handleManualActivitySyncDraft(),
+              });
               if (canDecideAiPlan) {
                 actions.push({
                   id: 'ai-agent-plan',

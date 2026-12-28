@@ -11,7 +11,11 @@ import { getStoredProductCardDensityServer } from "@/lib/product/product-card-de
 
 export const dynamic = "force-dynamic";
 
-export default async function ProductPage() {
+export default async function ProductPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ [key: string]: string | string[] | undefined }>;
+}) {
   const session = await getCachedServerSession();
 
   if (!session?.user) {
@@ -32,12 +36,19 @@ export default async function ProductPage() {
     }
   }
 
-  // Run taxonomy preload and density preference in parallel
-  const [categories, brands, initialCardDensity] = await Promise.all([
+  // Run taxonomy preload, density preference, and searchParams in parallel
+  const [categories, brands, initialCardDensity, resolvedSearchParams] = await Promise.all([
     getProductCategories(),
     getProductBrands(),
     getStoredProductCardDensityServer(userId),
+    searchParams ?? Promise.resolve({} as Record<string, string | string[] | undefined>),
   ]);
+
+  const rawProductId = resolvedSearchParams.productId;
+  const initialProductId =
+    typeof rawProductId === "string" && rawProductId.trim()
+      ? rawProductId.trim()
+      : null;
 
   const defaultCategories = categories.filter((c) => c.isDefault).map((c) => c.category);
   const defaultBrands = brands.filter((b) => b.isDefault).map((b) => b.brand);
@@ -57,6 +68,7 @@ export default async function ProductPage() {
       initialCategories={categories}
       initialBrands={brands}
       initialCardDensity={initialCardDensity}
+      initialProductId={initialProductId}
       actorId={userId}
     />
   );

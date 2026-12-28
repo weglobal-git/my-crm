@@ -82,7 +82,14 @@ export const PinnedDealsContext = createContext<PinnedDealsContextType>({
 });
 
 export const CardDensityContext = createContext<PipelineCardDensity>("compact");
-export const BoardGmailAlertsContext = createContext<ReadonlySet<string>>(new Set());
+export interface BoardGmailAlertsContextValue {
+  alertCompanyIds: ReadonlySet<string>;
+  syncDealIds: ReadonlySet<string>;
+}
+export const BoardGmailAlertsContext = createContext<BoardGmailAlertsContextValue>({
+  alertCompanyIds: new Set(),
+  syncDealIds: new Set(),
+});
 
 interface KanbanCardProps {
   deal: OpportunityWithRelations;
@@ -245,16 +252,25 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
     ? "AI Agent"
     : (deal.owner.name || deal.owner.email || "Unknown Contact");
   const targetOwnerId = deal.ownerId || deal.owner?.id;
-  const boardGmailAlertCompanyIds = useContext(BoardGmailAlertsContext);
+  const boardGmailAlerts = useContext(BoardGmailAlertsContext);
   const canShowChannelAlerts = canView('activity');
   const hasGmailAlert = Boolean(
     canShowChannelAlerts &&
       (deal.channelAlerts?.gmail ||
-        (deal.company?.id && boardGmailAlertCompanyIds.has(deal.company.id)))
+        (deal.company?.id && boardGmailAlerts.alertCompanyIds.has(deal.company.id)))
   );
   const hasWhatsappAlert = Boolean(canShowChannelAlerts && deal.channelAlerts?.whatsapp);
   const hasLineAlert = Boolean(canShowChannelAlerts && deal.channelAlerts?.line);
-  const hasActivitySyncAlert = Boolean(canShowChannelAlerts && deal.channelAlerts?.activitySync);
+  const hasGmailSyncAlert = Boolean(
+    canShowChannelAlerts && boardGmailAlerts.syncDealIds.has(deal.id)
+  );
+  const hasActivitySyncAlert = Boolean(
+    canShowChannelAlerts && (deal.channelAlerts?.activitySync || hasGmailSyncAlert)
+  );
+  const activitySyncChannelsLabel =
+    [deal.channelAlerts?.activitySyncChannels, hasGmailSyncAlert ? 'Gmail' : null]
+      .filter(Boolean)
+      .join(' · ') || undefined;
   void pendingCount;
 
   const latestLog = useMemo(() => {
@@ -401,7 +417,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
               {hasActivitySyncAlert && (
                 <KanbanAiSyncBadgeButton
                   compact
-                  channelsLabel={deal.channelAlerts?.activitySyncChannels}
+                  channelsLabel={activitySyncChannelsLabel}
                   onClick={(e) => {
                     e.stopPropagation();
                     onOpenPanel?.('activity');
@@ -877,7 +893,7 @@ const KanbanCardResolvedBody = React.memo(function KanbanCardResolvedBody({
         >
           {hasActivitySyncAlert && (
             <KanbanAiSyncBadgeButton
-              channelsLabel={deal.channelAlerts?.activitySyncChannels}
+              channelsLabel={activitySyncChannelsLabel}
               onClick={(e) => {
                 e.stopPropagation();
                 onOpenPanel?.('activity');

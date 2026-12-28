@@ -85,6 +85,8 @@ let gmailUnansweredSendersCache:
       expiresAt: number;
       emails: Set<string>;
       domains: Set<string>;
+      latestByEmail: Map<string, number>;
+      latestByDomain: Map<string, number>;
     }
   | null = null;
 
@@ -736,19 +738,24 @@ export async function getConnectedGmailClientEntries(): Promise<
 }
 
 /**
- * Lightweight 2-minute-cached check for unanswered inbound Gmail threads across
- * ALL connected `@carebeau-enjoy.com` mailboxes.
+ * Lightweight 2-minute-cached check across ALL connected `@carebeau-enjoy.com` mailboxes returning:
+ * 1) `alertCompanyIds`: companies with unanswered inbound Gmail threads (bouncing Gmail icon)
+ * 2) `latestGmailMsByCompanyId`: newest human email timestamp (inbound OR outbound) per company
+ *    for zero-extra-call Kanban purple AI Activity Sync star parity.
  */
-export async function fetchPipelineBoardGmailAlertCompanyIds(
+export async function fetchPipelineBoardGmailSignals(
   companyIds: string[]
-): Promise<string[]> {
+): Promise<{
+  alertCompanyIds: string[];
+  latestGmailMsByCompanyId: Record<string, number>;
+}> {
   const cleanIds = Array.from(
     new Set(companyIds.map((id) => id.trim()).filter(Boolean))
   ).slice(0, 200);
-  if (cleanIds.length === 0) return [];
+  if (cleanIds.length === 0) return { alertCompanyIds: [], latestGmailMsByCompanyId: {} };
 
   const { active: activeMailboxes } = await loadAllCompanyMailboxSnapshot();
-  if (activeMailboxes.length === 0) return [];
+  if (activeMailboxes.length === 0) return { alertCompanyIds: [], latestGmailMsByCompanyId: {} };
 
   const connectedEmails = activeMailboxes.map((m) => m.emailAddress);
   const internalDomains = Array.from(
@@ -762,10 +769,14 @@ export async function fetchPipelineBoardGmailAlertCompanyIds(
   const now = Date.now();
   let unansweredEmails: Set<string>;
   let unansweredDomains: Set<string>;
+  let latestByEmail: Map<string, number>;
+  let latestByDomain: Map<string, number>;
 
   if (gmailUnansweredSendersCache && gmailUnansweredSendersCache.expiresAt > now) {
     unansweredEmails = gmailUnansweredSendersCache.emails;
     unansweredDomains = gmailUnansweredSendersCache.domains;
+    latestByEmail = gmailUnansweredSendersCache.latestByEmail;
+    latestByDomain = gmailUnansweredSendersCache.latestByDomain;
   } else {
     const latestInboundByEmail = new Map<string, number>();
     const latestInboundByDomain = new Map<string, number>();
@@ -795,8 +806,8 @@ export async function fetchPipelineBoardGmailAlertCompanyIds(
           const gmail = createCachedGmailClientByKey(mb.key, mb.refreshToken);
           const listRes = await gmail.users.threads.list({
             userId: "me",
-            q: "(in:inbox OR in:sent) newer_than:21d -category:promotions -category:social",
-            maxResults: 40,
+            q: "(in:inbox OR in:sent) newer_than:14d -category:promotions -category:social",
+            maxResults: 100,
           });
           const threadIds = (listRes.data.threads || [])
             .map((t) => t.id)
@@ -805,7 +816,7 @@ export async function fetchPipelineBoardGmailAlertCompanyIds(
 
           const mailboxEmail = mb.emailAddress;
 
-          await mapWithConcurrency(threadIds, 8, async (tid) => {
+          await mapWithConcurrency(threadIds, 12, async (tid) => {
             try {
               const threadRes = await gmail.users.threads.get({
                 userId: "me",
@@ -893,15 +904,32 @@ export async function fetchPipelineBoardGmailAlertCompanyIds(
     });
     unansweredEmails = resolved.emails;
     unansweredDomains = resolved.domains;
+    latestByEmail = new Map(latestInboundByEmail);
+    for (const [k, ts] of latestOutboundByEmail) {
+      if (ts > (latestByEmail.get(k) ?? 0)) latestByEmail.set(k, ts);
+    }
+    latestByDomain = new Map(latestInboundByDomain);
+    for (const [k, ts] of latestOutboundByDomain) {
+      if (ts > (latestByDomain.get(k) ?? 0)) latestByDomain.set(k, ts);
+    }
 
     gmailUnansweredSendersCache = {
       expiresAt: now + GMAIL_UNANSWERED_SENDERS_TTL_MS,
       emails: unansweredEmails,
       domains: unansweredDomains,
+      latestByEmail,
+      latestByDomain,
     };
   }
 
-  if (unansweredEmails.size === 0 && unansweredDomains.size === 0) return [];
+  if (
+    unansweredEmails.size === 0 &&
+    unansweredDomains.size === 0 &&
+    latestByEmail.size === 0 &&
+    latestByDomain.size === 0
+  ) {
+    return { alertCompanyIds: [], latestGmailMsByCompanyId: {} };
+  }
 
   const companies = await prisma.company.findMany({
     where: { id: { in: cleanIds } },
@@ -917,6 +945,7 @@ export async function fetchPipelineBoardGmailAlertCompanyIds(
   });
 
   const matchedCompanyIds: string[] = [];
+  const latestGmailMsByCompanyId: Record<string, number> = {};
   for (const company of companies) {
     const contactEmails: Array<string | null> = [];
     for (const c of company.contacts) {
@@ -938,7 +967,25 @@ export async function fetchPipelineBoardGmailAlertCompanyIds(
       targets.externalEmails.some((e) => unansweredEmails.has(e)) ||
       targets.corporateDomains.some((d) => unansweredDomains.has(d));
     if (hasMatch) matchedCompanyIds.push(company.id);
+
+    let maxTs = 0;
+    for (const e of targets.externalEmails) {
+      const ts = latestByEmail.get(e) ?? 0;
+      if (ts > maxTs) maxTs = ts;
+    }
+    for (const d of targets.corporateDomains) {
+      const ts = latestByDomain.get(d) ?? 0;
+      if (ts > maxTs) maxTs = ts;
+    }
+    if (maxTs > 0) latestGmailMsByCompanyId[company.id] = maxTs;
   }
 
-  return matchedCompanyIds;
+  return { alertCompanyIds: matchedCompanyIds, latestGmailMsByCompanyId };
+}
+
+export async function fetchPipelineBoardGmailAlertCompanyIds(
+  companyIds: string[]
+): Promise<string[]> {
+  const { alertCompanyIds } = await fetchPipelineBoardGmailSignals(companyIds);
+  return alertCompanyIds;
 }

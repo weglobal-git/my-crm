@@ -13,7 +13,11 @@ import { getStoredAccountCardDensityServer } from "@/lib/contact/account-card-de
 // Preload and render Account & Person view with lightweight SSR
 export const dynamic = "force-dynamic";
 
-export default async function ContactPage() {
+export default async function ContactPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ [key: string]: string | string[] | undefined }>;
+}) {
   const session = await getCachedServerSession();
 
   if (!session?.user) {
@@ -30,13 +34,30 @@ export default async function ContactPage() {
     }
   }
 
-  // Preload companies, types, countries, and density preference concurrently
-  const [companiesResult, initialTypes, initialCountries, initialCardDensity] = await Promise.all([
-    getCachedInitialCompanies(actor),
-    getCompanyTypes(),
-    getCompanyCountries(),
-    getStoredAccountCardDensityServer(actor.id),
-  ]);
+  // Preload companies, types, countries, density preference, and searchParams concurrently
+  const [companiesResult, initialTypes, initialCountries, initialCardDensity, resolvedSearchParams] =
+    await Promise.all([
+      getCachedInitialCompanies(actor),
+      getCompanyTypes(),
+      getCompanyCountries(),
+      getStoredAccountCardDensityServer(actor.id),
+      searchParams ?? Promise.resolve({} as Record<string, string | string[] | undefined>),
+    ]);
+
+  const rawAccountId = resolvedSearchParams.accountId;
+  const rawTab = resolvedSearchParams.tab;
+  const rawContactId = resolvedSearchParams.contactId;
+  const initialDeepLink =
+    typeof rawAccountId === "string" && rawAccountId.trim()
+      ? {
+          accountId: rawAccountId.trim(),
+          tab: typeof rawTab === "string" && rawTab.trim() ? rawTab.trim() : undefined,
+          contactId:
+            typeof rawContactId === "string" && rawContactId.trim()
+              ? rawContactId.trim()
+              : undefined,
+        }
+      : null;
 
   const { companies, stats, total } = companiesResult;
 
@@ -48,6 +69,7 @@ export default async function ContactPage() {
       initialTypes={initialTypes}
       initialCountries={initialCountries}
       initialCardDensity={initialCardDensity}
+      initialDeepLink={initialDeepLink}
       actorId={actor.id}
     />
   );

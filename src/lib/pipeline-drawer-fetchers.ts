@@ -242,14 +242,14 @@ export async function fetchCrmUsersDirectory(): Promise<CrmUsersDirectoryResult>
 
 export async function fetchBoardGmailAlertsGet(
   companyIds: string[]
-): Promise<{ success: boolean; companyIds: string[] }> {
+): Promise<{ success: boolean; companyIds: string[]; gmailSyncDealIds?: string[] }> {
   const clean = Array.from(new Set(companyIds.map((id) => id.trim()).filter(Boolean))).slice(
     0,
     200
   );
-  if (clean.length === 0) return { success: true, companyIds: [] };
+  if (clean.length === 0) return { success: true, companyIds: [], gmailSyncDealIds: [] };
   const params = new URLSearchParams({ companyIds: clean.join(",") });
-  return fetchDrawerJson<{ success: boolean; companyIds: string[] }>(
+  return fetchDrawerJson<{ success: boolean; companyIds: string[]; gmailSyncDealIds?: string[] }>(
     `/api/pipeline/drawer/board-gmail-alerts?${params.toString()}`
   );
 }
